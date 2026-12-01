@@ -7157,7 +7157,8 @@ End of Part II.
 
 ### v2.4.0 checklist (Comptime SSR Engine)
 
-- [ ] Comptime template parser (H-1) validates models at compile time.
+- [x] Comptime template parser (H-1) validates models and HTML text contexts.
+      The `test-template-compile-errors` build step checks rejected templates.
 - [x] SIMD HTML escaper (H-2) beats scalar loops on plain and mixed text.
       The dense entity test and raw samples are in the
       [escape benchmark record](benchmarks/results/template_escape_v1/2026_12_01/README.md).

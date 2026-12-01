@@ -98,6 +98,8 @@ pub const fetch = @import("http/fetch.zig");
 pub const client = @import("client/client.zig");
 /// WHATWG Streams Standard (https://streams.spec.whatwg.org/) primitives.
 pub const streams = @import("http/streams.zig");
+/// Compile-time HTML templates with typed model access and automatic escaping.
+pub const template = @import("template/engine.zig");
 /// Cooperative WinterCG cancellation shared by transports and async work.
 pub const abort = @import("http/abort.zig");
 /// libdeflate-backed CompressionStream and DecompressionStream.
