@@ -93,6 +93,114 @@ test "http ownership: HTTP2 storage rejects empty and overflowing capacities" {
     }
 }
 
+const RenderCapture = struct {
+    const ResumeFn = *const fn (*anyopaque) void;
+
+    owner: *response.AsyncResponseState,
+    buffer: [16]u8 = undefined,
+    output: []const u8 = "",
+    wakes: usize = 0,
+    sleep_calls: usize = 0,
+
+    fn complete(_: *anyopaque, _: []const u8, _: []const u8, _: []const u8) !void {
+        return error.UnexpectedByteCompletion;
+    }
+
+    fn wake(context: *anyopaque) void {
+        const capture: *RenderCapture = @ptrCast(@alignCast(context));
+        capture.wakes += 1;
+    }
+
+    fn sleep(context: *anyopaque, _: u64, _: *anyopaque, _: ResumeFn) void {
+        const capture: *RenderCapture = @ptrCast(@alignCast(context));
+        capture.sleep_calls += 1;
+    }
+
+    fn on_resume(_: *anyopaque) void {}
+
+    fn complete_writer(
+        context: *anyopaque,
+        _: []const u8,
+        _: []const u8,
+        render_context: *anyopaque,
+        render_fn: response.AsyncRenderFn,
+    ) !void {
+        const capture: *RenderCapture = @ptrCast(@alignCast(context));
+        try std.testing.expectEqual(response.AsyncState.completing, capture.owner.state);
+        var writer: std.Io.Writer = .fixed(&capture.buffer);
+        try render_fn(render_context, &writer);
+        capture.output = writer.buffered();
+    }
+
+    fn render(context: *anyopaque, writer: *std.Io.Writer) !void {
+        const body: *const []const u8 = @ptrCast(@alignCast(context));
+        try writer.writeAll(body.*);
+    }
+};
+
+test "http ownership: async render commits only on success and wakes once" {
+    var owner = response.AsyncResponseState{};
+    var capture = RenderCapture{ .owner = &owner };
+    const token = owner.arm(.{
+        .context = &capture,
+        .complete_fn = RenderCapture.complete,
+        .optional_ops = &.{ .complete_writer = RenderCapture.complete_writer },
+        .wake_fn = RenderCapture.wake,
+    });
+    var body: []const u8 = "rendered response larger than the buffer";
+    try std.testing.expectError(error.WriteFailed, token.complete_with_writer("200 OK", "", @ptrCast(&body), RenderCapture.render));
+    try std.testing.expect(token.is_pending());
+    try std.testing.expectEqual(@as(usize, 0), capture.wakes);
+    body = "rendered";
+    try token.complete_with_writer("200 OK", "", @ptrCast(&body), RenderCapture.render);
+    try std.testing.expectEqualStrings("rendered", capture.output);
+    try std.testing.expectEqual(@as(usize, 1), capture.wakes);
+    try std.testing.expectError(error.AsyncResponseAlreadyCompleted, token.complete_with_writer("200 OK", "", @ptrCast(&body), RenderCapture.render));
+    owner.cancel();
+    try std.testing.expectError(error.AsyncResponseExpired, token.complete_with_writer("200 OK", "", @ptrCast(&body), RenderCapture.render));
+}
+
+test "http ownership: legacy async targets retain their timer callback" {
+    var owner = response.AsyncResponseState{};
+    var capture = RenderCapture{ .owner = &owner };
+    const token = owner.arm(.{
+        .context = &capture,
+        .complete_fn = RenderCapture.complete,
+        .wake_fn = RenderCapture.wake,
+        .sleep_fn = RenderCapture.sleep,
+    });
+    try token.sleep(1, &capture, RenderCapture.on_resume);
+    try std.testing.expectEqual(@as(usize, 1), capture.sleep_calls);
+    try std.testing.expectError(error.ResponseWriterUnavailable, token.complete_with_writer("200 OK", "", &capture, RenderCapture.render));
+    try std.testing.expect(token.is_pending());
+}
+
+test "http ownership: direct render writes into the ring and commits complete framing" {
+    var queue: [128]u8 = undefined;
+    var conn = support.tcp.TcpConnection{
+        .socket = undefined,
+        .write_queue = &queue,
+        .write_batch_depth = 1,
+    };
+    var body: []const u8 = "x" ** 128;
+    const headers = "Content-Type: text/html\r\n";
+    try std.testing.expectError(error.WriteFailed, response.write_http1_rendered(&conn, "200 OK", headers, @ptrCast(&body), RenderCapture.render));
+    try std.testing.expectEqual(@as(usize, 0), conn.write_len);
+    try std.testing.expectEqual(@as(usize, 0), conn.write_head);
+
+    body = "<p>text</p>";
+    try response.write_http1_rendered(&conn, "200 OK", headers, @ptrCast(&body), RenderCapture.render);
+    const expected = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n" ++ headers ++ "\r\n" ++ "<p>text</p>";
+    try std.testing.expectEqualStrings(expected, queue[conn.write_head..][0..conn.write_len]);
+    try std.testing.expectError(error.WouldBlock, response.write_http1_rendered(&conn, "200 OK", headers, @ptrCast(&body), RenderCapture.render));
+    try std.testing.expectEqualStrings(expected, queue[conn.write_head..][0..conn.write_len]);
+
+    conn.write_len = 0;
+    conn.suppress_response_body = true;
+    try response.write_http1_rendered(&conn, "200 OK", headers, @ptrCast(&body), RenderCapture.render);
+    try std.testing.expectEqualStrings(expected[0 .. expected.len - body.len], queue[conn.write_head..][0..conn.write_len]);
+}
+
 const AsyncCapture = struct {
     owner: *response.AsyncResponseState,
     completions: usize = 0,

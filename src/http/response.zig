@@ -53,6 +53,8 @@ pub const Http2AbortFn = *const fn (*anyopaque, u32) void;
 
 /// Deferred completion callback: status, response fields, and body bytes.
 pub const AsyncCompleteFn = async_response.AsyncCompleteFn;
+/// Synchronous body renderer used for direct async completion.
+pub const AsyncRenderFn = async_response.AsyncRenderFn;
 /// Wakes suspended transport dispatch after deferred completion.
 pub const AsyncWakeFn = async_response.AsyncWakeFn;
 
@@ -169,6 +171,44 @@ fn log_http_request(conn: *TcpConnection, status: u16) void {
             .status = status,
         } },
     });
+}
+
+/// Renders a prevalidated async response directly into an empty plaintext ring.
+pub fn write_http1_rendered(
+    conn: *TcpConnection,
+    status: []const u8,
+    headers: []const u8,
+    context: *anyopaque,
+    render: AsyncRenderFn,
+) !void {
+    if (conn.closing or conn.close_when_drained) return error.ConnectionClosed;
+    if (conn.ssl != null) return error.ResponseWriterUnavailable;
+    if (conn.write_len != 0 or conn.is_writing) return error.WouldBlock;
+    const code = status_code(status) orelse return error.InvalidStatus;
+    if (code < 300 and std.mem.eql(u8, conn.req.method, "CONNECT")) return error.BodyNotAllowed;
+
+    // Reserve enough room for any Content-Length. Backfill the shorter head
+    // against the first body byte so the rendered body never moves.
+    var framing_buffer: [128]u8 = undefined;
+    const largest_head = try http_status.format_http1_framing(&framing_buffer, status, std.math.maxInt(usize));
+    const framing_space = largest_head.len + "\r\n".len;
+    if (framing_space > conn.write_queue.len or headers.len > conn.write_queue.len - framing_space) return error.WouldBlock;
+    const body_start = framing_space + headers.len;
+    var writer: std.Io.Writer = .fixed(conn.write_queue[body_start..]);
+    try render(context, &writer);
+
+    const framing = try http_status.format_http1_framing(&framing_buffer, status, writer.end);
+    const header_start = body_start - (framing.len + headers.len + "\r\n".len);
+    const head_length = body_start - header_start;
+    @memcpy(conn.write_queue[header_start..][0..framing.len], framing);
+    @memcpy(conn.write_queue[header_start + framing.len ..][0..headers.len], headers);
+    @memcpy(conn.write_queue[body_start - "\r\n".len .. body_start], "\r\n");
+    conn.write_head = header_start;
+    conn.write_len = head_length + if (conn.suppress_response_body) 0 else writer.end;
+    if (conn.write_batch_depth == 0) tcp_file.flush_batched(conn);
+    if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
+    log_http_request(conn, code);
+    if (headers_have_token(headers, "Connection", "close")) tcp.close_after_flush(conn);
 }
 
 /// Transport-neutral synchronous response writer.

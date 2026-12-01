@@ -7161,6 +7161,8 @@ End of Part II.
 - [x] SIMD HTML escaper (H-2) beats scalar loops on plain and mixed text.
       The dense entity test and raw samples are in the
       [escape benchmark record](benchmarks/results/template_escape_v1/2026_12_01/README.md).
+- [x] Direct response rendering (H-3) writes to the connection slab without
+      allocating and commits only after successful rendering.
 - [ ] `/fortunes` (H-4) renders with exact byte accuracy.
 
 ### v2.5.0 checklist (`uz.proto` and gRPC)
