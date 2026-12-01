@@ -7158,7 +7158,9 @@ End of Part II.
 ### v2.4.0 checklist (Comptime SSR Engine)
 
 - [ ] Comptime template parser (H-1) validates models at compile time.
-- [ ] SIMD HTML escaper (H-2) beats scalar loops in a measured comparison.
+- [x] SIMD HTML escaper (H-2) beats scalar loops on plain and mixed text.
+      The dense entity test and raw samples are in the
+      [escape benchmark record](benchmarks/results/template_escape_v1/2026_12_01/README.md).
 - [ ] `/fortunes` (H-4) renders with exact byte accuracy.
 
 ### v2.5.0 checklist (`uz.proto` and gRPC)
