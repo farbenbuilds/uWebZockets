@@ -23,6 +23,7 @@ pub const timer = @import("core/timer.zig");
 pub const timer_wheel = @import("core/timer_wheel.zig");
 pub const signal = @import("core/signal.zig");
 pub const simd = @import("core/simd.zig");
+pub const template_escape = @import("template/escape.zig");
 pub const transport = @import("core/transport.zig");
 pub const ktls = @import("core/ktls.zig");
 pub const zero_copy = @import("core/zero_copy.zig");

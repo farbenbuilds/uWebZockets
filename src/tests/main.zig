@@ -1,4 +1,5 @@
 comptime {
+    _ = @import("template_escape_tests.zig");
     _ = @import("sql_migrate_tests.zig");
     _ = @import("sql_metrics_tests.zig");
     _ = @import("sql_fuzz_tests.zig");
