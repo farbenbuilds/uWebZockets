@@ -7169,6 +7169,8 @@ End of Part II.
       [HttpArena validation checks](benchmarks/results/template_fortunes_v1/2026_12_01/README.md).
 - [ ] The upstream HttpArena adapter subscribes to `fortunes` after the
       maintainer publishes the 2.4.0 release and the adapter pins it.
+      The [adapter proposal](benchmarks/httparena_fortunes_adapter.patch)
+      passes local seeded validation with the 2.4.0 source.
 
 ### v2.5.0 checklist (`uz.proto` and gRPC)
 

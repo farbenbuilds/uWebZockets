@@ -56,3 +56,35 @@ This run verifies local correctness. The official HttpArena adapter at the
 pinned commit uses µWebZockets 1.8.0 and its profile list omits `fortunes`.
 Upstream activation follows the maintainer's 2.4.0 release and an adapter
 update.
+
+## Upstream adapter preparation
+
+The proposal applies to HttpArena commit
+`42feb9fe376932753cb5a24c90ac9831bad7af14`. It imports the SDK's SQL HttpArena
+example, shares each worker's pool across its two database routes, and adds
+`fortunes` to the profile list. Database runs use the example's 64 KiB write
+queue and the adapter's existing WebSocket limits. The official runner sets
+`DATABASE_URL` for the database profiles. [Adapter patch](../../../httparena_fortunes_adapter.patch) · [Runner source](https://github.com/MDA2AV/HttpArena/blob/42feb9fe376932753cb5a24c90ac9831bad7af14/scripts/lib/framework.sh)
+
+The patched adapter built with Zig 0.16.0 in native ReleaseFast and the
+Dockerfile's static x86-64 musl ReleaseFast target. Both builds passed all
+18 build steps with a path dependency archived from SDK commit
+`0a58d4a87d37e8f06e91d101a356a3de50df2f7a`. Applying the recorded patch to
+the clean upstream files reproduced all three tested adapter files.
+
+The static executable ran on one logical CPU in an isolated Docker network
+namespace with the same PostgreSQL seed. It passed the six Fortunes
+validator checks and the byte-for-byte GET and HEAD checks. `/async-db`
+returned seven items in range. The database-enabled adapter also served
+the baseline route and echoed a 4,096-byte WebSocket message. A second run
+without `DATABASE_URL` served baseline and pipeline and returned 404 for
+`/fortunes`.
+
+Patch SHA-256 is
+`1ba51195a4131951e063220fb9525f3eaa3aa42c07412023d29cd296fd54e8ec`.
+The static executable SHA-256 is
+`67b752a8c95b61ead23831ad4d456732f3b177f8bade147efda64bac7323a560`.
+
+The release pin in the upstream build manifest still needs the published
+tag, full commit, and Zig package hash. Full upstream validation and
+benchmark publication remain open.
