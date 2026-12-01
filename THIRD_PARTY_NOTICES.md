@@ -8,7 +8,7 @@
 | libxev | b2b9304825fc8fe3c42a32d5308a554633bc8abf (farbenbuilds fork, base 9ce8e8e6ff89e583258a7f8e7adeeeaeae8611bf) | MIT |
 | BoringSSL | 0.20261020.0 (d3bf4795ad5b79d646cddf2fec687da5b9b502db) | ISC-style and component licenses |
 | Fiat Crypto (via BoringSSL) | BoringSSL revision above | Apache-2.0 |
-| lsquic | 85bd081c9103c077a7cc98271d09334d0f1043d4 (farbenbuilds fork, base 4.10.2 a9616720af78b9aab895145c1792d5305c480ae8) | MIT and bundled component licenses |
+| lsquic | e09014948172e96666c9f7a450bfcdfde834d7bb (farbenbuilds fork, base 4.10.2 a9616720af78b9aab895145c1792d5305c480ae8) | MIT and bundled component licenses |
 | ls-qpack | 2.7.0 | MIT |
 | ls-hpack | fda48e02491d865cce00612be8cc10c2622b8e55 | MIT |
 | libdeflate | 1.26 | MIT |
@@ -42,7 +42,7 @@ The maintained downstream forks are
 <https://github.com/farbenbuilds/lsquic>, and
 <https://github.com/farbenbuilds/h1spec>. `build.zig.zon` pins libxev at
 `b2b9304825fc8fe3c42a32d5308a554633bc8abf` on `uwz/zig-0.17` and lsquic at
-`85bd081c9103c077a7cc98271d09334d0f1043d4` on `uwz/main`; the h1spec
+`e09014948172e96666c9f7a450bfcdfde834d7bb` on `uwz/main`; the h1spec
 submodule points at `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main`.
 
 - libxev carries XEV-001 through XEV-005 and XEV-009. The patches cover IOCP

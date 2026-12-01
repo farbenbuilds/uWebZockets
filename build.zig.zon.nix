@@ -71,11 +71,11 @@ let
       rev = "91567706c41c0d97ab8dc576873ecd472d7869fa";
       hash = "sha256-kbwtvlEmWBA+qUUwYhpZuh5rvNxBum30d6RQDbAF5AM=";
     };
-    "N-V-__8AAHTbZwBjupXTEP40_CyE44mVS7bxW8RVOJfVt5eC" = fetchZigGit {
+    "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ" = fetchZigGit {
       name = "lsquic";
       url = "https://github.com/farbenbuilds/lsquic";
-      rev = "85bd081c9103c077a7cc98271d09334d0f1043d4";
-      hash = "sha256-ixhRWOc33LNTNa+G7agEmlr4vy50q7Vd7d+M/FVH4j8=";
+      rev = "e09014948172e96666c9f7a450bfcdfde834d7bb";
+      hash = "sha256-zCravW7kJR6jpuwYKeKh+6wc9PnvZL6x8VgjEjtHf28=";
     };
     "N-V-__8AAJ2cNgAgfBtAw33Bxfu1IWISDeKKSr3DAqoAysIJ" = fetchzip {
       name = "zlib";

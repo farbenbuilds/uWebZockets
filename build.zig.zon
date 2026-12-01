@@ -29,8 +29,8 @@
         // Base v4.10.2 (a9616720af78b9aab895145c1792d5305c480ae8)
         // plus LSQ-001 and LSQ-002.
         .lsquic = .{
-            .url = "git+https://github.com/farbenbuilds/lsquic#85bd081c9103c077a7cc98271d09334d0f1043d4",
-            .hash = "N-V-__8AAHTbZwBjupXTEP40_CyE44mVS7bxW8RVOJfVt5eC",
+            .url = "git+https://github.com/farbenbuilds/lsquic#e09014948172e96666c9f7a450bfcdfde834d7bb",
+            .hash = "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ",
         },
 
         // litespeedtech/ls-qpack — LiteSpeed Technologies Inc.

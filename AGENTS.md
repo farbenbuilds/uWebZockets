@@ -165,7 +165,8 @@ Vendored skills are pinned by `skills-lock.json`; do not hand-edit their
   changes with build/vendor and the owning domain specialist.
 - Current pins: libxev `b2b9304825fc8fe3c42a32d5308a554633bc8abf`
   (XEV-001 through XEV-005 and XEV-009), lsquic
-  `85bd081c9103c077a7cc98271d09334d0f1043d4` (LSQ-001, LSQ-002), and h1spec
+  `e09014948172e96666c9f7a450bfcdfde834d7bb` (LSQ-001, LSQ-002, LSQ-023 through LSQ-028),
+  and h1spec
   `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` (H1S-001).
 - `patches/` and `vendor/lsquic_overlay` are deleted. Do not reintroduce a
   local patch, overlay, or CI `patch` step for a maintained dependency.
