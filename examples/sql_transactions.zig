@@ -20,7 +20,7 @@ const Slot = struct {
 
 const Context = struct {
     sql: uz.sql.Sql,
-    slots: [capacity]Slot = [_]Slot{.{}} ** capacity,
+    slots: [capacity]Slot = @as([capacity]Slot, @splat(.{})),
 
     fn handler(context: *anyopaque, request: *uz.Request, token: uz.AsyncResponse) void {
         const self: *Context = @ptrCast(@alignCast(context));

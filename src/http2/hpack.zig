@@ -966,7 +966,7 @@ const HuffmanTree = struct {
 
 fn build_huffman_tree() HuffmanTree {
     @setEvalBranchQuota(100_000);
-    var tree = HuffmanTree{ .nodes = .{HuffmanNode{}} ** 513 };
+    var tree = HuffmanTree{ .nodes = @splat(HuffmanNode{}) };
     var node_len: usize = 1;
 
     for (huffman_codes, huffman_lengths, 0..) |code, length, symbol| {

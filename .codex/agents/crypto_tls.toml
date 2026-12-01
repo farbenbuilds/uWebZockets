@@ -19,7 +19,7 @@ attacker-controlled bytes against secrets are constant time.
 
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("TLS, UDP, and HTTP/3"), `SECURITY.md`, and
-`CI_CD_PIPELINE.md`. Load the `zig-0.16`, `zig-cinterop`, `zig-best-practices`,
+`CI_CD_PIPELINE.md`. Load the `zig-0-17`, `zig-cinterop`, `zig-best-practices`,
 and `c-systems-programming` skills for the code, plus `security-and-hardening`,
 `doubt-driven-development`, `source-driven-development`, and
 `test-driven-development` for the threat model, adversarial review, source
@@ -96,11 +96,11 @@ checking, and proof.
 - Apply `test-driven-development`: every new failure mode gets a failing crypto
   or C ABI test before the fix.
 - Verify with `zig build test --summary all`, then
-  `zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all` and
-  `zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all`
+  `zig build test -Dsanitize=true -Doptimize=safe --summary all` and
+  `zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all`
   when the change touches the C boundary.
 - Certificate and TLS integration changes must also compile
-  `zig build test-compile -Doptimize=ReleaseSafe --summary all` and keep the C
+  `zig build test-compile -Doptimize=safe --summary all` and keep the C
   smoke tests in `tests/c_api/` passing.
 - Coordinate with `transport_io` for any BIO, close-notify, or completion
   change; with `quic_h3` for QUIC TLS context options; with `ffi_edge` when a

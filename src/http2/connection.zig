@@ -135,17 +135,17 @@ pub fn stream_slab(comptime capacity: usize) type {
         const null_index = std.math.maxInt(u16);
 
         /// Stream IDs indexed by slot; callers must not mutate them.
-        stream_ids: [capacity]u32 = .{0} ** capacity,
+        stream_ids: [capacity]u32 = @splat(0),
         /// Lifecycle state parallel to `stream_ids`.
-        states: [capacity]StreamState = .{.idle} ** capacity,
+        states: [capacity]StreamState = @splat(.idle),
         /// Inbound windows parallel to `stream_ids`.
-        receive_windows: [capacity]i64 = .{default_window_size} ** capacity,
+        receive_windows: [capacity]i64 = @splat(default_window_size),
         /// Outbound windows parallel to `stream_ids`.
-        send_windows: [capacity]i64 = .{default_window_size} ** capacity,
+        send_windows: [capacity]i64 = @splat(default_window_size),
         /// Embedded freelist links initialized by `init`.
         next_free: [capacity]u16 = undefined,
         /// Slot occupancy flags parallel to `stream_ids`.
-        active: [capacity]bool = .{false} ** capacity,
+        active: [capacity]bool = @splat(false),
         /// Head of the freelist, or an internal sentinel when full.
         free_head: u16 = 0,
         /// Number of occupied slots.
@@ -385,7 +385,7 @@ pub fn connection(comptime max_streams: usize) type {
         /// Ordinarily closed stream whose block still needs CONTINUATION.
         closed_continuation_stream_id: ?u32 = null,
         /// Recently locally reset stream IDs retained for bounded race handling.
-        local_reset_stream_ids: [max_streams]u32 = .{0} ** max_streams,
+        local_reset_stream_ids: [max_streams]u32 = @splat(0),
         /// Next local-reset tombstone slot to replace.
         local_reset_cursor: u16 = 0,
         /// Number of validated client-preface bytes.
@@ -432,26 +432,26 @@ pub fn connection(comptime max_streams: usize) type {
             const payload = frame[9..];
 
             if (self.continuation_stream_id) |stream_id| {
-                if (header.frame_type != @intFromEnum(FrameType.continuation) or
+                if (header.frame_type != @backingInt(FrameType.continuation) or
                     header.stream_id != stream_id)
                 {
                     return error.ExpectedContinuation;
                 }
-            } else if (header.frame_type == @intFromEnum(FrameType.continuation)) {
+            } else if (header.frame_type == @backingInt(FrameType.continuation)) {
                 return error.UnexpectedContinuation;
             }
 
             return switch (header.frame_type) {
-                @intFromEnum(FrameType.data) => self.receive_data(header, payload),
-                @intFromEnum(FrameType.headers) => self.receive_headers(header, payload),
-                @intFromEnum(FrameType.priority) => receive_priority(header, payload),
-                @intFromEnum(FrameType.rst_stream) => self.receive_reset(header, payload),
-                @intFromEnum(FrameType.settings) => self.receive_settings(header, payload),
-                @intFromEnum(FrameType.push_promise) => error.ClientPushPromise,
-                @intFromEnum(FrameType.ping) => receive_ping(header, payload),
-                @intFromEnum(FrameType.goaway) => self.receive_goaway(header, payload),
-                @intFromEnum(FrameType.window_update) => self.receive_window_update(header, payload),
-                @intFromEnum(FrameType.continuation) => self.receive_continuation(header, payload),
+                @backingInt(FrameType.data) => self.receive_data(header, payload),
+                @backingInt(FrameType.headers) => self.receive_headers(header, payload),
+                @backingInt(FrameType.priority) => receive_priority(header, payload),
+                @backingInt(FrameType.rst_stream) => self.receive_reset(header, payload),
+                @backingInt(FrameType.settings) => self.receive_settings(header, payload),
+                @backingInt(FrameType.push_promise) => error.ClientPushPromise,
+                @backingInt(FrameType.ping) => receive_ping(header, payload),
+                @backingInt(FrameType.goaway) => self.receive_goaway(header, payload),
+                @backingInt(FrameType.window_update) => self.receive_window_update(header, payload),
+                @backingInt(FrameType.continuation) => self.receive_continuation(header, payload),
                 else => .ignored,
             };
         }

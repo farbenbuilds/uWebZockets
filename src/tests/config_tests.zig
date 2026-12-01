@@ -598,6 +598,32 @@ test "config: carve partitions one slab into disjoint aligned regions" {
     try std.testing.expectError(error.SlabTooSmall, config_module.carve(&small, config));
 }
 
+test "config: caller slab preserves allocation size and alignment" {
+    const config: ServerConfig = .{ .max_connections = 1 };
+    const App = app_module.app(1);
+    const allocator = std.testing.allocator;
+    const size = try config.slab_bytes();
+    const alignment = comptime std.mem.Alignment.fromByteUnits(2 * config.required_alignment());
+    const memory = try allocator.allocWithOptions(u8, size + 37, alignment, 0);
+    var app = App.init_from_slab(std.testing.io, allocator, memory, config) catch |err| {
+        allocator.free(memory);
+        return err;
+    };
+    defer app.deinit();
+    try std.testing.expectEqual(size + 37, app.slab.len);
+}
+
+test "config: caller slab retains ownership on rejected initialization" {
+    const config: ServerConfig = .{ .max_connections = 1 };
+    const App = app_module.app(1);
+    const allocator = std.testing.allocator;
+    const size = try config.slab_bytes();
+    const alignment = comptime std.mem.Alignment.fromByteUnits(config.required_alignment());
+    const memory = try allocator.alignedAlloc(u8, alignment, size - 1);
+    defer allocator.free(memory);
+    try std.testing.expectError(error.SlabTooSmall, App.init_from_slab(std.testing.io, allocator, memory, config));
+}
+
 test "config: builder builds one slab and reports its size" {
     const allocator = std.testing.allocator;
     const builder = builder_module.Server.builder(std.testing.io)

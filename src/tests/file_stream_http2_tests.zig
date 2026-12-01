@@ -205,19 +205,19 @@ fn trace_frames(bytes: []const u8, stream_id: u32) !Trace {
         const payload = bytes[offset..end];
         offset = end;
         if (header.stream_id != stream_id) continue;
-        if (header.frame_type == @intFromEnum(http2.FrameType.headers)) {
+        if (header.frame_type == @backingInt(http2.FrameType.headers)) {
             trace.headers += 1;
             if (payload.len > trace.header_block.len) return error.CaptureOverflow;
             @memcpy(trace.header_block[0..payload.len], payload);
             trace.header_len = payload.len;
         }
-        if (header.frame_type == @intFromEnum(http2.FrameType.data)) {
+        if (header.frame_type == @backingInt(http2.FrameType.data)) {
             if (payload.len > trace.body.len - trace.body_len) return error.CaptureOverflow;
             @memcpy(trace.body[trace.body_len..][0..payload.len], payload);
             trace.body_len += payload.len;
             trace.max_data = @max(trace.max_data, payload.len);
         }
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream)) trace.resets += 1;
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream)) trace.resets += 1;
         if (header.flags & 1 != 0 and (header.frame_type == 0 or header.frame_type == 1)) trace.ends += 1;
     }
     return trace;
@@ -277,7 +277,7 @@ fn expect_length(trace: *const Trace, expected: u64) !void {
 fn append_frame(output: []u8, length: *usize, kind: http2.FrameType, flags: u8, id: u32, payload: []const u8) !void {
     if (payload.len + 9 > output.len - length.*) return error.CaptureOverflow;
     var header: [9]u8 = undefined;
-    try (http2.FrameHeader{ .payload_length = @intCast(payload.len), .frame_type = @intFromEnum(kind), .flags = flags, .stream_id = id }).encode(&header);
+    try (http2.FrameHeader{ .payload_length = @intCast(payload.len), .frame_type = @backingInt(kind), .flags = flags, .stream_id = id }).encode(&header);
     @memcpy(output[length.*..][0..9], &header);
     @memcpy(output[length.* + 9 ..][0..payload.len], payload);
     length.* += 9 + payload.len;
@@ -710,7 +710,7 @@ fn read_tls_frames(client: *TlsClient, bytes: []u8, healthy_id: u32, reset_id: ?
             if (size > length - offset) break;
             if (head.stream_id == healthy_id and head.flags & 1 != 0 and (head.frame_type == 0 or head.frame_type == 1)) ended = true;
             if (reset_id) |id| {
-                if (head.stream_id == id and head.frame_type == @intFromEnum(http2.FrameType.rst_stream)) reset = true;
+                if (head.stream_id == id and head.frame_type == @backingInt(http2.FrameType.rst_stream)) reset = true;
             }
             offset += size;
         }

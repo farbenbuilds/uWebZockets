@@ -51,11 +51,6 @@ case "$rev" in
 esac
 [ "${#rev}" -eq 40 ] || fail "libxev revision must be a full 40-hex commit"
 
-# The mirror branch is never a valid pin.
-case "$zon_url" in
-    (*'#main'|*'#uwz/zig-0.16') fail "libxev must pin a commit, not a branch" ;;
-esac
-
 json_url=$(sed -n \
     's|^[[:space:]]*"url": "\(git+https://github.com/farbenbuilds/libxev#[0-9a-f]*\)",$|\1|p' \
     build.zig.zon.json)
@@ -96,16 +91,16 @@ if [ "$offline" -eq 0 ]; then
     git -C "$tmp_dir/repo" cat-file -e "$rev^{commit}" ||
         fail "pinned libxev revision is not a commit on farbenbuilds/libxev"
 
-    branch_tip=$(git ls-remote --exit-code https://github.com/farbenbuilds/libxev refs/heads/uwz/zig-0.16 2>/dev/null | sed -n '1s/[[:space:]].*//p') ||
-        fail "unable to resolve the uwz/zig-0.16 integration branch"
-    [ -n "$branch_tip" ] || fail "uwz/zig-0.16 has no tip"
+    branch_tip=$(git ls-remote --exit-code https://github.com/farbenbuilds/libxev "refs/heads/$libxev_integration_branch" 2>/dev/null | sed -n '1s/[[:space:]].*//p') ||
+        fail "unable to resolve the $libxev_integration_branch integration branch"
+    [ -n "$branch_tip" ] || fail "$libxev_integration_branch has no tip"
     if [ "$branch_tip" != "$rev" ]; then
         git -C "$tmp_dir/repo" fetch --quiet \
             https://github.com/farbenbuilds/libxev \
-            refs/heads/uwz/zig-0.16:refs/heads/uwz 2>/dev/null ||
-            fail "unable to fetch the uwz/zig-0.16 history"
+            "refs/heads/$libxev_integration_branch:refs/heads/uwz" 2>/dev/null ||
+            fail "unable to fetch the $libxev_integration_branch history"
         git -C "$tmp_dir/repo" merge-base --is-ancestor "$rev" refs/heads/uwz ||
-            fail "pinned libxev revision is not on uwz/zig-0.16"
+            fail "pinned libxev revision is not on $libxev_integration_branch"
     fi
 
     sh "$script_dir/check_mirror_state.sh" \

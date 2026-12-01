@@ -45,11 +45,11 @@
           then "${lib.removeSuffix "-linux" system}-linux-musl"
           else null;
 
-        zig = inputs.zig-overlay.packages.${system}."0.16.0" or pkgs.zig;
+        zig = inputs.zig-overlay.packages.${system}."0.17.0";
         # zon2nix does not publish packages for every supported Darwin system.
         zon2nixPackage = (inputs.zon2nix.packages.${system} or {}).zon2nix or null;
         zigPackages = pkgs.callPackage ./build.zig.zon.nix {
-          zig_0_16 = zig;
+          zig_0_17 = zig;
         };
 
         source = lib.cleanSourceWith {
@@ -70,27 +70,6 @@
         # directly, so the shell only provides Zig itself.
         nativeBuildInputs = [zig];
 
-        seedZigCache = ''
-          export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
-          mkdir -p "$ZIG_GLOBAL_CACHE_DIR/p"
-
-          for package in ${zigPackages}/*; do
-            package_name="$(basename "$package")"
-            if [ -d "$package" ]; then
-              fetched_hash="$(zig fetch \
-                --global-cache-dir "$ZIG_GLOBAL_CACHE_DIR" \
-                "$package")"
-              test "$fetched_hash" = "$package_name"
-              continue
-            fi
-
-            cp -L "$package" \
-              "$ZIG_GLOBAL_CACHE_DIR/p/$package_name.tar.gz"
-          done
-
-          chmod -R u+w "$ZIG_GLOBAL_CACHE_DIR"
-        '';
-
         mkPackage = packagePkgs: targetTriple:
           packagePkgs.stdenv.mkDerivation {
             pname = "uwebzockets";
@@ -101,10 +80,11 @@
             dontConfigure = true;
             buildPhase = ''
               runHook preBuild
-              ${seedZigCache}
+              export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
               zig build lib \
-                -Doptimize=ReleaseFast \
+                -Doptimize=fast \
                 -Dtarget=${targetTriple} \
+                --system ${zigPackages} \
                 --prefix "$out"
               runHook postBuild
             '';
@@ -121,10 +101,11 @@
             dontConfigure = true;
             buildPhase = ''
               runHook preBuild
-              ${seedZigCache}
+              export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
               zig build test-compile \
-                -Doptimize=ReleaseSafe \
+                -Doptimize=safe \
                 -Dtarget=${targetTriple} \
+                --system ${zigPackages} \
                 --prefix "$out"
               runHook postBuild
             '';
@@ -134,7 +115,7 @@
           };
 
         mkDevShell = packagePkgs: targetTriple: let
-          llvmCompilerRt = packagePkgs.llvmPackages_21.compiler-rt;
+          llvmCompilerRt = packagePkgs.llvmPackages_22.compiler-rt;
           supportsSanitizers =
             isLinux && packagePkgs.stdenv.hostPlatform.isGnu;
         in

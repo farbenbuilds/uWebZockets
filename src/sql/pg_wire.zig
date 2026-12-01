@@ -170,14 +170,14 @@ fn encode_parameter(encoder: *Encoder, value: types.Value) SqlError!void {
 fn encode_numeric(encoder: *Encoder, numeric: types.Numeric) SqlError!void {
     if (numeric.digits.len % 2 != 0 or numeric.digits.len / 2 > 32767) return error.NumericTooLarge;
     if (numeric.scale > 16383) return error.InvalidValue;
-    if (@intFromEnum(numeric.sign) >= 0xc000 and numeric.digits.len != 0) return error.InvalidValue;
+    if (@backingInt(numeric.sign) >= 0xc000 and numeric.digits.len != 0) return error.InvalidValue;
     var offset: usize = 0;
     while (offset < numeric.digits.len) : (offset += 2) {
         if (std.mem.readInt(u16, numeric.digits[offset..][0..2], .big) >= 10000) return error.InvalidValue;
     }
     try encoder.integer(u16, @intCast(numeric.digits.len / 2));
     try encoder.integer(i16, numeric.weight);
-    try encoder.integer(u16, @intFromEnum(numeric.sign));
+    try encoder.integer(u16, @backingInt(numeric.sign));
     try encoder.integer(u16, numeric.scale);
     try encoder.bytes(numeric.digits);
 }
@@ -186,7 +186,7 @@ fn encode_numeric(encoder: *Encoder, numeric: types.Numeric) SqlError!void {
 pub fn describe(buffer: []u8, target: Target, name: []const u8) SqlError!usize {
     var encoder = Encoder{ .buffer = buffer };
     try encoder.begin('D');
-    try encoder.byte(@intFromEnum(target));
+    try encoder.byte(@backingInt(target));
     try encoder.string(name);
     return encoder.finish();
 }
@@ -212,7 +212,7 @@ pub fn sync(buffer: []u8) SqlError!usize {
 pub fn close(buffer: []u8, target: Target, name: []const u8) SqlError!usize {
     var encoder = Encoder{ .buffer = buffer };
     try encoder.begin('C');
-    try encoder.byte(@intFromEnum(target));
+    try encoder.byte(@backingInt(target));
     try encoder.string(name);
     return encoder.finish();
 }

@@ -148,7 +148,7 @@ test "static files: init rejects an index that request normalization would rewri
 test "static files: oversized framed response hands off selected file and stable scratch" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const bytes = "static-bounded-source" ** 8;
+    const bytes = @import("test_support").repeat_fixture("static-bounded-source", 8);
     try create_file(tmp.dir, "asset.txt", bytes);
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
@@ -322,7 +322,7 @@ pub fn drain_stream(quic: *TestStream, wire: *Wire, scratch: []u8) !void {
 test "static files: HTTP3 adapter streams exact range larger than route scratch" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const bytes = "static-source-data-" ** 400;
+    const bytes = @import("test_support").repeat_fixture("static-source-data-", 400);
     try create_file(tmp.dir, "asset.txt", bytes);
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
@@ -489,8 +489,8 @@ test "static files: validators IfRange and unsatisfied ranges preserve source me
 test "static files: interleaved HTTP3 streams share only the handler read window" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const first = "first-file-" ** 70;
-    const second = "second-file-" ** 80;
+    const first = @import("test_support").repeat_fixture("first-file-", 70);
+    const second = @import("test_support").repeat_fixture("second-file-", 80);
     try create_file(tmp.dir, "first", first);
     try create_file(tmp.dir, "second", second);
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
@@ -739,7 +739,7 @@ fn verify_h2_headers(block: []const u8, expected: Expected) !void {
 fn append_frame(bytes: []u8, length: *usize, kind: support.http2.FrameType, flags: u8, id: u32, payload: []const u8) !void {
     if (9 + payload.len > bytes.len - length.*) return error.StaticRequestOverflow;
     var raw: [9]u8 = undefined;
-    try (support.http2.FrameHeader{ .payload_length = @intCast(payload.len), .frame_type = @intFromEnum(kind), .flags = flags, .stream_id = id }).encode(&raw);
+    try (support.http2.FrameHeader{ .payload_length = @intCast(payload.len), .frame_type = @backingInt(kind), .flags = flags, .stream_id = id }).encode(&raw);
     @memcpy(bytes[length.*..][0..9], &raw);
     @memcpy(bytes[length.* + 9 ..][0..payload.len], payload);
     length.* += 9 + payload.len;
@@ -1077,7 +1077,7 @@ test "static files: live HTTP2 100 MB upload streams through a route sink" {
     var storage: [16 * 1024]u8 = undefined;
     const server_settings = try read_h2_frame(&client, &storage);
     try std.testing.expectEqual(
-        @as(u8, @intFromEnum(support.http2.FrameType.settings)),
+        @as(u8, @backingInt(support.http2.FrameType.settings)),
         server_settings.header.frame_type,
     );
     var ack: [9]u8 = undefined;
@@ -1097,7 +1097,7 @@ test "static files: live HTTP2 100 MB upload streams through a route sink" {
         const count: usize = @intCast(@min(payload.len, total - sent));
         while (connection_window < count or stream_window < count) {
             const frame = try read_h2_frame(&client, &storage);
-            if (frame.header.frame_type != @intFromEnum(support.http2.FrameType.window_update)) continue;
+            if (frame.header.frame_type != @backingInt(support.http2.FrameType.window_update)) continue;
             const increment = std.mem.readInt(u32, frame.payload[0..4], .big) & 0x7fff_ffff;
             if (frame.header.stream_id == 0) {
                 connection_window += increment;
@@ -1124,10 +1124,10 @@ test "static files: live HTTP2 100 MB upload streams through a route sink" {
     while (true) {
         const frame = try read_h2_frame(&client, &storage);
         if (frame.header.stream_id != 1) continue;
-        if (frame.header.frame_type == @intFromEnum(support.http2.FrameType.rst_stream)) {
+        if (frame.header.frame_type == @backingInt(support.http2.FrameType.rst_stream)) {
             return error.UploadStreamReset;
         }
-        if (frame.header.frame_type != @intFromEnum(support.http2.FrameType.data)) continue;
+        if (frame.header.frame_type != @backingInt(support.http2.FrameType.data)) continue;
         if (frame.payload.len > body.len - body_length) return error.UploadResponseTooLarge;
         @memcpy(body[body_length..][0..frame.payload.len], frame.payload);
         body_length += frame.payload.len;

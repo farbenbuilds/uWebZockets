@@ -237,7 +237,7 @@ fn write_h2_request_frame(writer: *std.Io.Writer, frame_type: uz.http2.FrameType
     var encoded: [9]u8 = undefined;
     const header = uz.http2.FrameHeader{
         .payload_length = @intCast(payload.len),
-        .frame_type = @intFromEnum(frame_type),
+        .frame_type = @backingInt(frame_type),
         .flags = flags,
         .stream_id = stream_id,
     };
@@ -262,17 +262,17 @@ fn expect_h2_unary_reply(reader: *std.Io.Reader) !void {
         try std.testing.expect(header.payload_length <= bytes.len);
         const payload = bytes[0..header.payload_length];
         try reader.readSliceAll(payload);
-        if (header.stream_id == 0 or header.frame_type == @intFromEnum(uz.http2.FrameType.window_update)) continue;
+        if (header.stream_id == 0 or header.frame_type == @backingInt(uz.http2.FrameType.window_update)) continue;
         try std.testing.expectEqual(1, header.stream_id);
 
         if (stage == .message) {
-            try std.testing.expectEqual(@intFromEnum(uz.http2.FrameType.data), header.frame_type);
+            try std.testing.expectEqual(@backingInt(uz.http2.FrameType.data), header.frame_type);
             try std.testing.expectEqual(0, header.flags);
             try std.testing.expectEqualStrings("\x00\x00\x00\x00\x02\x08\x01", payload);
             stage = .trailers;
             continue;
         }
-        try std.testing.expectEqual(@intFromEnum(uz.http2.FrameType.headers), header.frame_type);
+        try std.testing.expectEqual(@backingInt(uz.http2.FrameType.headers), header.frame_type);
         var fields: [4]hpack.Header = undefined;
         var field_bytes: [128]u8 = undefined;
         const decoded = try decoder.decode_fields(payload, &fields, &field_bytes);

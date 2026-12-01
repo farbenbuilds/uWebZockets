@@ -132,21 +132,21 @@ pub const TcpConnection = struct {
     ws: WebSocket = .{},
     h2: Http2Session = .{},
     h2_async_states: [max_http2_streams]http_response.AsyncResponseState =
-        .{http_response.AsyncResponseState{}} ** max_http2_streams,
+        @splat(http_response.AsyncResponseState{}),
     h2_async_contexts: [max_http2_streams]Http2AsyncContext = undefined,
     // Drain-driven HTTP/2 bodies, parallel to the async slots. The producer
     // owns its stream until it reports done or the stream is reset.
     h2_stream_producers: [max_http2_streams]?http_response.StreamProducer =
-        .{null} ** max_http2_streams,
+        @splat(null),
     h2_stream_producer_contexts: [max_http2_streams]*anyopaque = undefined,
-    h2_stream_producer_close: [max_http2_streams]bool = .{false} ** max_http2_streams,
+    h2_stream_producer_close: [max_http2_streams]bool = @splat(false),
     // Status of the streaming response head committed per stream slot; zero
     // until `begin_response` succeeds. Completion logs read it before the
     // terminal frame releases the slot.
-    h2_response_status: [max_http2_streams]u16 = .{0} ** max_http2_streams,
-    h2_files: [max_http2_streams]file_transfer.FileTransfer = .{file_transfer.FileTransfer{}} ** max_http2_streams,
-    h2_file_stream_ids: [max_http2_streams]u32 = .{0} ** max_http2_streams,
-    h2_body_states: [max_http2_streams]H2BodyState = .{H2BodyState{}} ** max_http2_streams,
+    h2_response_status: [max_http2_streams]u16 = @splat(0),
+    h2_files: [max_http2_streams]file_transfer.FileTransfer = @splat(file_transfer.FileTransfer{}),
+    h2_file_stream_ids: [max_http2_streams]u32 = @splat(0),
+    h2_body_states: [max_http2_streams]H2BodyState = @splat(H2BodyState{}),
 
     // One wheel node per connection for keep-alive/header deadlines and the
     // parking slots used by deferred responses. All storage is in the pooled
@@ -155,7 +155,7 @@ pub const TcpConnection = struct {
     idle_timer: timer_wheel.TimerNode = .{},
     idle_timeout_ms: u64 = 0,
     header_timeout_ms: u64 = 0,
-    sleep_slots: [sleep_slot_capacity]parking.Slot = [_]parking.Slot{.{}} ** sleep_slot_capacity,
+    sleep_slots: [sleep_slot_capacity]parking.Slot = @as([sleep_slot_capacity]parking.Slot, @splat(.{})),
     /// Parked delayed responses. While non-zero, the connection idle deadline
     /// is suppressed so a long delay cannot be reaped mid-flight.
     parked_sleeps: u16 = 0,

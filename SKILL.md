@@ -19,7 +19,7 @@ fits the current step and never stack processes that do not apply.
 - **Ponytail Mode (`ponytail`)**: Embrace extreme laziness and simplicity. Ask "Do we even need this?" before writing any code. Prefer native Zig language features over dependencies. Keep solutions minimal.
 - **Caveman Mode (`caveman`)**: Keep communication dense and concise. High signal-to-noise ratio in documentation, commit messages, and PRs.
 
-## 2. Core Architecture (`zig-0.16`)
+## 2. Core Architecture (`zig-0-17`)
 - **Zero-Allocation Hot Paths**: The request/response cycle must not allocate memory dynamically. Allocate contiguous fixed-capacity connection, message, and output storage during application startup and reuse it for every callback.
 - **Event Loop & Dependencies**: Track `farbenbuilds/libxev`,
   `farbenbuilds/lsquic`, and `farbenbuilds/h1spec` as the maintained
@@ -28,7 +28,7 @@ fits the current step and never stack processes that do not apply.
   deleted ([policy](docs/dependency_forks.md)).
 - **Parsing**: Leverage the pinned `farbenbuilds/zslay` 0.2.1 frame state
   machine and keep µWebZockets' handshake, message, and UTF-8 limits explicit.
-- **Zig 0.16 Primitives (`zig-0.16`)**: Strictly adhere to the latest `std.io` patterns and deprecations.
+- **Zig 0.17 Primitives (`zig-0-17`)**: Strictly adhere to the supported `std.Io` interfaces.
 
 ## 3. Implementation & Build (`zig-best-practices`, `zig-comptime`, `zig-build-system`)
 - **Idiomatic Zig (`zig-best-practices`)**: Follow standard Zig naming, error handling (native error sets), and explicit memory management. Combine with our Linux-style coding conventions (early returns, minimal indentation, and strictly Linux file naming `snake_case`).
@@ -43,7 +43,7 @@ fits the current step and never stack processes that do not apply.
 
 ## 5. Debugging & QA (`zig-testing`, `zig-debugging`, `zig-compiler`)
 - **Zero-Leak Testing (`zig-testing`)**: Use `std.testing.allocator` whenever the code under test owns allocations. Exercise fixed-buffer paths with caller-owned storage, malformed-input corpora, Autobahn, and h1spec compliance tests.
-- **Compiler Optimization (`zig-compiler`)**: Distinguish between `ReleaseFast` and `ReleaseSafe`. Always ensure safe runtime checks during development, optimizing to `ReleaseFast` only for proven hot paths.
+- **Compiler Optimization (`zig-compiler`)**: Distinguish between `fast` and `safe`. Always ensure safe runtime checks during development, optimizing to `fast` only for proven hot paths.
 
 ## 6. Engineering Process (`using-agent-skills`, `interview-me`, `idea-refine`, `grill-me`, `grilling`, `improve-codebase-architecture`, `codebase-design`, `domain-modeling`, `spec-driven-development`, `planning-and-task-breakdown`, `incremental-implementation`, `test-driven-development`, `context-engineering`)
 - **Route first (`using-agent-skills`)**: Identify the phase before acting; a bug fix does not need a spec, a new protocol surface does.

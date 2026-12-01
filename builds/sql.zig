@@ -20,7 +20,7 @@ pub const Config = struct {
 pub fn configure(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     sanitizer: sanitizers.Config,
     options: *std.Build.Step.Options,
 ) Config {

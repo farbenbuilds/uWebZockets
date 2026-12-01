@@ -106,7 +106,7 @@ fn append_frame(
     var header: [9]u8 = undefined;
     try (support.http2.FrameHeader{
         .payload_length = @intCast(payload.len),
-        .frame_type = @intFromEnum(kind),
+        .frame_type = @backingInt(kind),
         .flags = flags,
         .stream_id = stream_id,
     }).encode(&header);

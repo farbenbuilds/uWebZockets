@@ -3,7 +3,7 @@ const pending = @import("test_support").webtransport_pending_datagrams;
 
 const Fixture = struct {
     entries: [4]pending.Entry = undefined,
-    payloads: [32]u8 = .{0xcc} ** 32,
+    payloads: [32]u8 = @splat(0xcc),
     terminals: [2]pending.Terminal = undefined,
 
     fn init(fixture: *Fixture, limit: usize, lifetime_us: u64) !pending.Store {
@@ -313,5 +313,5 @@ test "WebTransport pending datagrams validate storage geometry before mutation" 
     try std.testing.expectError(error.StorageOverflow, pending.Store.init(storage, invalid_policy));
     try std.testing.expectEqualDeep(original_entries, fixture.entries);
     try std.testing.expectEqualDeep(original_terminals, fixture.terminals);
-    try std.testing.expectEqualSlices(u8, &(.{0xcc} ** 32), &fixture.payloads);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0xcc)), &fixture.payloads);
 }

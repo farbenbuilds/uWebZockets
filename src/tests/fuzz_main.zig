@@ -444,7 +444,7 @@ test "fuzz: multipart streaming preserves bytes across relocated chunks and paus
             "\x00preamble\r\n--abc\r\nContent-Disposition: form-data; name=x\r\n\r\ndata\r\n--abc--\r\nepilogue",
             "\x00--abc\r\nContent-Disposition: form-data; name=x\r\n\r\n\r\n--abcX\r\r\n--abc--",
             "\x00--abc\r\nContent-Disposition: form-data; name=x\r\n\r\ntruncated",
-            "\x01--" ++ ("b" ** 70) ++ "--",
+            "\x01--" ++ (@import("test_support").repeat_fixture("b", 70)) ++ "--",
             "\x10--abc\r\nContent-Disposition: form-data; name=x\r\n\r\nx\r\n--abc--",
             "\x02--abc\r\nContent-Disposition: form-data; name=x\r\n\r\nx\r\n--abc--",
         },

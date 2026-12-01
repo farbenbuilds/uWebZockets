@@ -140,7 +140,7 @@ test "modules: capacity and readiness limits are enforced without allocation" {
 }
 
 fn long_readiness(_: *anyopaque) ?[]const u8 {
-    return "x" ** (service.max_reason_bytes + 1);
+    return @import("test_support").repeat_fixture("x", (service.max_reason_bytes + 1));
 }
 
 const TestApp = support.app.configured_app_with_timeout(1, 1024, 4096, 0);

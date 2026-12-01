@@ -289,7 +289,7 @@ test "streaming request: baseline response error memberships stay compatible" {
     const FileErrors = @typeInfo(@TypeOf(response.send_file("", "", undefined, 0, 0))).error_union.error_set;
     const allowed: FileErrors = error.BodyNotAllowed;
     try std.testing.expectEqualStrings("BodyNotAllowed", @errorName(allowed));
-    const members = @typeInfo(FileErrors).error_set.?;
+    const members = @typeInfo(FileErrors).error_set.error_names.?;
     try std.testing.expectEqual(@as(usize, 11), members.len);
-    for (members) |member| try std.testing.expect(!std.mem.eql(u8, member.name, "BodyNotComplete"));
+    for (members) |member| try std.testing.expect(!std.mem.eql(u8, member, "BodyNotComplete"));
 }

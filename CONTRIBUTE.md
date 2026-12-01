@@ -19,7 +19,7 @@ cd uWebZockets
 nix develop
 ```
 
-The flake pins Nixpkgs 26.05 and provides Zig 0.16.0 plus development tooling.
+The flake pins Nixpkgs 26.05 and provides Zig 0.17.0 plus development tooling.
 Every C and C++ dependency is fetched and compiled by Zig, so no CMake, Ninja,
 Go, Perl, Python, `patch`, or zlib installation is required.
 
@@ -115,12 +115,12 @@ sh scripts/check_dependency_forks.sh
 sh scripts/check_release_version.sh
 sh scripts/check_package_paths.sh
 zig build test --summary all
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build oss-fuzz -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build fuzz --fuzz=100K -Doptimize=safe
+zig build oss-fuzz -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
 ```
 
 Sanitizer commands require native Linux; MemorySanitizer additionally requires
@@ -131,7 +131,7 @@ pass `-Dsanitizer-lib-dir=/path/to/compiler/runtime/lib`. When that runtime
 uses a different glibc than the host, also pass matching
 `-Dsanitizer-libc-dir` and `-Dsanitizer-dynamic-linker` paths.
 
-On Windows, compile the ReleaseSafe test graph plus the ReleaseFast library
+On Windows, compile the safe test graph plus the fast library
 build with `-Dtarget=x86_64-windows-gnu`; the bundled zlib package supplies the
 MinGW static library.
 
@@ -171,6 +171,13 @@ malformed and capacity-exhaustion cases.
 - Keep commits concise and follow
   [.github/COMMIT_CONVENTION.md](.github/COMMIT_CONVENTION.md).
 
+Restore the project skills from the checked-in lock if the local copies are
+missing:
+
+```sh
+npx --yes skills@1.9.1 experimental_install --frozen-lockfile
+```
+
 ## Dependency updates
 
 For Zig dependencies, update all generated package views together:
@@ -195,7 +202,7 @@ open issues or pull requests, comment, or send patches there.
 
 | Dependency | Integration branch | Current pin | Downstream ledger |
 | --- | --- | --- | --- |
-| libxev | `uwz/zig-0.16` | `c49f6dfb83038c146232472c063e4b2681d098d8` | XEV-001 through XEV-005 |
+| libxev | `uwz/zig-0.17` | `b2b9304825fc8fe3c42a32d5308a554633bc8abf` | XEV-001 through XEV-005 and XEV-009 |
 | lsquic | `uwz/main` | `85bd081c9103c077a7cc98271d09334d0f1043d4` | LSQ-001, LSQ-002 |
 | h1spec | `uwz/main` | `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` | H1S-001 |
 
@@ -221,8 +228,8 @@ For every maintained dependency:
 5. Rebuild from an empty cache, run the owning gates, and update notices and
    provenance. Never rewrite a pinned commit; add a revert or follow-up commit.
 
-For libxev, keep `uwz/zig-0.16` on the newest upstream commit compatible with
-Zig 0.16.0 and run the native Windows runtime job. For lsquic, keep
+For libxev, keep `uwz/zig-0.17` on the newest upstream commit compatible with
+Zig 0.17.0 and run the native Windows runtime job. For lsquic, keep
 `lsquic_versions_to_string.c` committed in the fork, run the HTTP/3
 cross-implementation gate, and update the generated table with LSQ-002 when
 the upstream version enum changes. For h1spec, run the compliance job from the

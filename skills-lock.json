@@ -1,312 +1,316 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": {
     "Functional Programming Fundamentals": {
       "source": "whatiskadudoing/fp-ts-skills",
       "sourceType": "github",
       "skillPath": "skills/fp-fundamentals/SKILL.md",
-      "computedHash": "0da195e3bce1fe6b115b5b114eea8c564e1b652d5d32f2c1175a32ad97d9a2ee"
+      "computedHash": "dc0ae5a4ae3475df2258d821b2f9af50d0948f70c50b537061740648e0179282"
     },
     "api-and-interface-design": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/api-and-interface-design/SKILL.md",
-      "computedHash": "26f5a9e7abfd332d7a2e5887cf19bddd3393f47514c379b36bf227c1f15cdec4"
+      "computedHash": "9b156a19aa8cb049bec4df1ec0c602d34ae8ed3790dc33ce5f0f1a45b624c4a3"
     },
     "c-systems-programming": {
       "source": "thebushidocollective/han",
       "sourceType": "github",
       "skillPath": "plugins/languages/c/skills/c-systems-programming/SKILL.md",
-      "computedHash": "b94317463048c9b35768dbcb63065c715ff2ecf9ebcea5c063fc9cf4c526239c"
+      "computedHash": "14bb7a6d555e69e0a905cb14298dfb17b320f1fde0576ff2a3097456d7ce1507"
     },
     "caveman": {
       "source": "juliusbrussee/caveman",
       "sourceType": "github",
       "skillPath": "skills/caveman/SKILL.md",
-      "computedHash": "48646eeec87b27067502d8bd450484faf08af588df783706b1571ee72f2d918c"
+      "computedHash": "9c541147dd0e3fafde90ab431095221bac07872818ed4126909af3d6e21c9211"
     },
     "ci-cd-and-automation": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/ci-cd-and-automation/SKILL.md",
-      "computedHash": "578b098a7d2352ccdac8b8abdc40eb6803538e81cf8382f138da6188a655087c"
+      "computedHash": "80b7002a828a0ab619364172eb9cbcd7ff08ec39dc5a2fc2794fb3acc6c02cf3"
     },
     "cmake": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/build-systems/cmake/SKILL.md",
-      "computedHash": "ca5d2b6e4df8cc503ac624a44d61bf5d823abba1eb1fbc0de0d6969eba351db6"
+      "computedHash": "73b0f1e334e5e5d5cb50460fa71e35e6029fab5f56a4a91b83a5d0af597d7a52"
     },
     "code-review-and-quality": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/code-review-and-quality/SKILL.md",
-      "computedHash": "6231479cc74c7ed70a5618b81b3f94034d9806c0319a1a23d15f9b94a368c581"
+      "computedHash": "de3aa215d1d63b7a3aca00e8cb024f75d8e476772ace5535444cdad749db99f5"
     },
     "code-simplification": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/code-simplification/SKILL.md",
-      "computedHash": "7973e746e8e2ea5004d520da970c15a106824b8d6be1bcff48908aec021f3677"
+      "computedHash": "2fcb05c8539171b51d3ac967b3bb8e25a65d765036d8a9f3c295a7d73cf1da90"
     },
     "codebase-design": {
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/codebase-design/SKILL.md",
-      "computedHash": "b2888e4f4e8c0af3bfd557575a64b905c44e6248c3101d72077816882b3a92b9"
+      "computedHash": "721a6a709001482b70d4ecd3a7880a84ec158170236b999b1f14a8a321e20059"
     },
     "constraint-driven-development": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/constraint-driven-development/SKILL.md",
-      "computedHash": "0f760f914c6321cbdee7d47773ddb5b27a809f79049010b4aeead9084f38133b"
+      "computedHash": "e8ecfb126b38fb0115b88c107dc9752147c1068f0404e3ea816a7e616532445f"
     },
     "context-engineering": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/context-engineering/SKILL.md",
-      "computedHash": "807434a4b178635a5539a1da241815ba7228f00b71f8e3ccd529472ce3bcaf80"
+      "computedHash": "2a94634d9b648c733d6c25723a48784d8a5da0e55c3a743398eb3b22ea4dc329"
     },
     "context7": {
       "source": "intellectronica/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/context7/SKILL.md",
-      "computedHash": "fccbea654f8e35824a8bdce3e059e206efeb6c1fab9f6c096c3867e761081983"
+      "computedHash": "51cc1def928376ae10c8ad2044bf38fecf5a50d785fc63441a7a9092761a06fc"
     },
     "cpp-coding-standards": {
       "source": "affaan-m/ecc",
       "sourceType": "github",
       "skillPath": "skills/cpp-coding-standards/SKILL.md",
-      "computedHash": "e8c59d13fe23b088e24dcf6b77845823c5b5636b5c52434550f9b1837bc44ac3"
+      "computedHash": "324ceea2c562f3eff848d258ba84318caf1e353ccce862e85ab4275486e72f1e"
     },
     "cpp-modules": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/compilers/cpp-modules/SKILL.md",
-      "computedHash": "950016ec40aabfbe5ae63f2dad7c413abb089e83c196b8943f567e0227a4a96f"
+      "computedHash": "980574dff3c40e8bca38f0656089761a6bd250de3635f265a9a7caacf9e7921e"
     },
     "debugging-and-error-recovery": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/debugging-and-error-recovery/SKILL.md",
-      "computedHash": "6f437bc609eb8d0dc7f4768c17c9aeb85c9c7632bc36703af9f1367ffb47237a"
+      "computedHash": "493f4a0759a468ad963a7cd45713d28b23f4f9893ec7765f91f7c612ef5265b5"
     },
     "deprecation-and-migration": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/deprecation-and-migration/SKILL.md",
-      "computedHash": "0d7b2002e250c02a260f6bc502d7a798ab8e8ca0c020c54d7b0f16053935c72c"
+      "computedHash": "749bcd3b8a31fbe2f59d1dd27ab36909b3f9d3bc5a4e7057fc7fecad14f32e87"
     },
     "documentation-and-adrs": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/documentation-and-adrs/SKILL.md",
-      "computedHash": "f13054e8bd32a432df3e0e68240758cf61a9e8817aa8540f9d9831f427c47e0e"
+      "computedHash": "bec0b4b475646c617a4f911c5acaa9109577a3c66da918a6d9b9b141efaa9129"
     },
     "dod": {
       "source": "cielixer/my-skills",
       "sourceType": "github",
       "skillPath": "dod/SKILL.md",
-      "computedHash": "2746973a03ae09612ec1a5fe5f6160deac3de2beba11343e57fd442cd0e4a5bb"
+      "computedHash": "56240963490675738eaa6380162de33c5a7f1def19c14f08dac5b259deaf9636"
     },
     "domain-modeling": {
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
-      "computedHash": "b3eb40152b81f0c98fd2095a023c019452dbdce56f7540cc67fece2972db8369"
+      "computedHash": "b78689833404148c769077355e12dbe5ad996a158a1e21e58ddf169e439d9d8c"
     },
     "doubt-driven-development": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/doubt-driven-development/SKILL.md",
-      "computedHash": "b13f18a68abf2a1fd0c30adeac9bec0ee551adec9f2a1dc2700f1a6e3eb48092"
+      "computedHash": "66d08630b4bcda3ddc1e26b8cc32d8056291b7f8ac102f93533eb346d8dd853b"
     },
     "gcc": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/compilers/gcc/SKILL.md",
-      "computedHash": "8ec4b941ab86510681e77b21fee4b1abde2ef742235a950ec6a07a728852672e"
+      "computedHash": "711e3a561cdde5220f075b2d314a466c8c5386a323a16717a63ed1228647261a"
     },
     "git-workflow-and-versioning": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/git-workflow-and-versioning/SKILL.md",
-      "computedHash": "e8e0d1cc98c0a6b81d2979442ae92addae32cd5194fb5c4eac4ac5228b408770"
+      "computedHash": "3463db975b3bba5e7f9d117abfba3126b694085bdac50683072ee971fe56ae21"
     },
     "grill-me": {
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/productivity/grill-me/SKILL.md",
-      "computedHash": "9cdbb4b8f7a3aeaef82e6230c9e823500d4a8a1214c726cf342cf9829d34fc7d"
+      "computedHash": "ab1acb9fbd9eaee03da254abb8a8de228d1e7a07475fe959da4a5eefa34ea4b9"
     },
     "grilling": {
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/productivity/grilling/SKILL.md",
-      "computedHash": "ef1641a2047b71b60f1942cd35efb47d3afc9d584dff5a0b01f8c7db923aaa08"
+      "computedHash": "74de5501c2b0cec8410bf4ebc9eaddc84f6f7706e04d2c70a814872b1c44e410"
     },
     "idea-refine": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/idea-refine/SKILL.md",
-      "computedHash": "9fc0ae5d8a074872a636d22f9c6fe71e041b86cddc9fe5af90ef654f5032ec5d"
+      "computedHash": "d99d88702012055f82b3d3a2174ea467dfb51a9abd7c583020f91a2b7333836b"
     },
     "improve-codebase-architecture": {
       "source": "mattpocock/skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
-      "computedHash": "ac2c94885f34ff8492dc12aa4543182f661f32ea1722b8d6b6c2c7045af33ae3"
+      "computedHash": "5334eba3370c6124922f8819447b42fabd8df8d11008a242083b8527589a8686"
     },
     "incremental-implementation": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/incremental-implementation/SKILL.md",
-      "computedHash": "bb1198705f46dc9ff75fb5685a7a872de5924d743b44eb202135f5046750ab7e"
+      "computedHash": "62ef93c6389f110af49ed4fad1fe2c27d3d9dd2d8fe0d0f6db089489c3d4aac3"
     },
     "interview-me": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/interview-me/SKILL.md",
-      "computedHash": "efded91ac7f7626239b338ce8622afeb557151b86532b632f3c9eb5b2ff9048f"
+      "computedHash": "48a4bfbccbdddd6e304b56e55605ae100bc4688fe5b1ed0e5ea600e4fd8c2258"
     },
     "ninja": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/build-systems/ninja/SKILL.md",
-      "computedHash": "7a2d57431726513821e60f5fcee8c00d03ffe0e840a9e0ec1ab8d21f90c1f0fb"
+      "computedHash": "1b4f9a9f5f00352c24309038bc67a1ce9b61aead86e0eeb39af180c7cf605a62"
     },
     "nix-best-practices": {
       "source": "alleneubank/claude-code",
       "sourceType": "github",
       "skillPath": ".claude/skills/nix-best-practices/SKILL.md",
-      "computedHash": "f6d14bf40d4b505dd50cb389711eae74bc1459740adb27f4641cd75c21042311"
+      "computedHash": "84624e28d5cfceb7b67c44a704f7c45ac60c7a802da90094ecb5ce40ae7a0347"
     },
     "observability-and-instrumentation": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/observability-and-instrumentation/SKILL.md",
-      "computedHash": "e5eba32f952a29d20c0383728a9505d0ca2a90f1d8d075603e53804b441b2dd2"
+      "computedHash": "71661b8e1558d7eed8cdf93bfb731da1c3afed9b895b049ecf92792af0d8a364"
     },
     "performance-optimization": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/performance-optimization/SKILL.md",
-      "computedHash": "f0a8e3bdb9b7d199434c2a5dd7cbb7d3cf69d802029cde1ef5daa07bffa27efc"
+      "computedHash": "5673934c76ceb86b493dfe0318e2c25e2b43878cd1d637eb271e53f9ab22d0a9"
     },
     "planning-and-task-breakdown": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/planning-and-task-breakdown/SKILL.md",
-      "computedHash": "0dc14a1402cdabd376f2d81d2225fcb4a18ee63d58b945ff83affeb024285b8f"
+      "computedHash": "11b51e8874c451ef4d0d18f4a56f9210310f5364cc1b176a7df1ff36014cef41"
     },
     "ponytail": {
       "source": "dietrichgebert/ponytail",
       "sourceType": "github",
       "skillPath": "skills/ponytail/SKILL.md",
-      "computedHash": "210fa0831f649ce9f8a305f7b7c8cf2a0dd09ac4dd53067109941b96e7811d4e"
+      "computedHash": "3af42a29c072819c06c2827b1de7b1f0b8537cb6307e4ae2669010fd17c489bb"
     },
     "security-and-hardening": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/security-and-hardening/SKILL.md",
-      "computedHash": "c2556c7890d2509981d6613c8f51a9371d1415b805d802912339e0b4e530fe3c"
+      "computedHash": "3c4cf2c71312e7edf81312690def08c3df8ea1fa624cf63ae0d5b08c6dc42e03"
     },
     "shipping-and-launch": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/shipping-and-launch/SKILL.md",
-      "computedHash": "65a2be8a52839ec029b779eaf2b59d981fb0956e1228a87c9897f5af8b672f1a"
+      "computedHash": "ce06ce4cc6254a96ce0387981b214061632de8a65b58ff1bd3008c10f97f8247"
     },
     "source-driven-development": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/source-driven-development/SKILL.md",
-      "computedHash": "d1923bb807f7db157a794f07a590ca639b3789b2f1a5eabef993f8df24791e2a"
+      "computedHash": "d42621fac185da1053a4a44bd967ea5783760637962c7bc77f57494479bcdabc"
     },
     "spec-driven-development": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
       "skillPath": "skills/spec-driven-development/SKILL.md",
-      "computedHash": "d4dc15caa8d97749267da68676aeadff3fb5b8d9a4462664937137ac09610e4f"
+      "computedHash": "38e3706ebc7072141e2875cdd175e9112e65f8cb44ac098ecdef6446c36bab83"
     },
     "test-driven-development": {
-      "source": "addyosmani/agent-skills",
-      "sourceType": "github",
-      "skillPath": "skills/test-driven-development/SKILL.md",
-      "computedHash": "efb654aa37612ab1e7470e547b06a322c5e1837b6879525e32aa432d1281692b"
+      "source": "https://raw.githubusercontent.com/farbenbuilds/uWebZockets/a137f82d54bb955ff93e4efa10b4d43d86a4c8db/.agents/skills/test-driven-development/SKILL.md",
+      "sourceUrl": "https://raw.githubusercontent.com/farbenbuilds/uWebZockets/a137f82d54bb955ff93e4efa10b4d43d86a4c8db/.agents/skills/test-driven-development/SKILL.md",
+      "sourceType": "download",
+      "skillPath": "SKILL.md",
+      "computedHash": "fa1ad6bbba97d3847c5726eb5a22e499d51b179636f43e40eaff046123044892"
     },
     "thermo-nuclear-code-quality-review": {
       "source": "cursor/plugins",
       "ref": "main",
       "sourceType": "github",
       "skillPath": "thermos/skills/thermo-nuclear-code-quality-review/SKILL.md",
-      "computedHash": "9052b01b46b1d8dbf94c45f9313ec1983443f9a460e83d49cdc7fe0f640ca476"
+      "computedHash": "705eb32106f0fec9c9e9b4afccb6156f17f6e8829368e54cd5b53f10e4374340"
     },
     "untangle-codebase": {
       "source": "caldoai/skills",
       "sourceType": "github",
       "skillPath": "skills/untangle-codebase/SKILL.md",
-      "computedHash": "d5e9e1c4a1f30f34c0120dea773d0170004d6c19ef5e8f236c35773bd6c5bdbc"
+      "computedHash": "73791c30d4da2e001bc095732771966338b764e2e7b57bb30a81439cff85aef4"
     },
     "using-agent-skills": {
-      "source": "addyosmani/agent-skills",
-      "sourceType": "github",
-      "skillPath": "skills/using-agent-skills/SKILL.md",
-      "computedHash": "4221dc84c943696829025a42c7961b257afdb8f1ba20af42463434a0d9c03812"
+      "source": "https://raw.githubusercontent.com/farbenbuilds/uWebZockets/a137f82d54bb955ff93e4efa10b4d43d86a4c8db/.agents/skills/using-agent-skills/SKILL.md",
+      "sourceUrl": "https://raw.githubusercontent.com/farbenbuilds/uWebZockets/a137f82d54bb955ff93e4efa10b4d43d86a4c8db/.agents/skills/using-agent-skills/SKILL.md",
+      "sourceType": "download",
+      "skillPath": "SKILL.md",
+      "computedHash": "19facb634165d794cb8ac7d5d2d488f3db50a55635e8d59454e6972d32eeb785"
     },
-    "zig-0.16": {
+    "zig-0-17": {
       "source": "zigcc/skills",
+      "ref": "2f9bf9d609be85bb2d171e6977a3bbad0badb83c",
+      "commit": "2f9bf9d609be85bb2d171e6977a3bbad0badb83c",
       "sourceType": "github",
-      "skillPath": "zig-0.16/SKILL.md",
-      "computedHash": "82a551c0121974da06daf2d4bb06f47c33dfd840c11f86d758688ed2177371dd"
+      "skillPath": "zig-0-17/SKILL.md",
+      "computedHash": "15227d1274aabf09bc897d653d8cb7e3ba0ff5ef142efdde606f50a8cac0c5bd"
     },
     "zig-best-practices": {
       "source": "alleneubank/claude-code",
       "sourceType": "github",
       "skillPath": ".claude/skills/zig-best-practices/SKILL.md",
-      "computedHash": "2066ad212238ab5b8216db478fb19e54e3ed2b2837e0d438e86ba0f717bb0d67"
+      "computedHash": "3951311c090064401c3bac00d1d06c15bc6d56e8c34c37d6b785aeb162d66574"
     },
     "zig-build-system": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/zig/zig-build-system/SKILL.md",
-      "computedHash": "b2f709845af63d7e5fc5e55c35f3389c9c71c1a76f24dcda515e74e0af3e119b"
+      "computedHash": "8578dae6d6fd67ad9cc011832734bc488ca499cc3fe107e31dc987cdc46a8603"
     },
     "zig-cinterop": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/zig/zig-cinterop/SKILL.md",
-      "computedHash": "b22168c5c578a5e3d99574f5a26ac710ced9c5867669e84bb1a2037ec0d2c813"
+      "computedHash": "de9ba127c674c46c455ab19b84e6a4973debdd75efac436263177949c8cf2775"
     },
     "zig-compiler": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/zig/zig-compiler/SKILL.md",
-      "computedHash": "522b2eb448526fb161a9e70ddda8632e9b96e4e7a654126ec4383ecb8db49fed"
+      "computedHash": "d9be6171eea9e47ddfcc87bb13eea1010564ff70013ce525d56fc5c500435714"
     },
     "zig-comptime": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/zig/zig-comptime/SKILL.md",
-      "computedHash": "facd6ae57770b9a80a0275d6bbbaf74b0714bdcdf2d00dbc8f0542b8c109a9e6"
+      "computedHash": "16d6eb77787dad4e78ad5e12e7133c094e9a3e98762d10f96b67557b2e36bc3a"
     },
     "zig-cross": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/zig/zig-cross/SKILL.md",
-      "computedHash": "1af8b3b73b834814558d96b17e7017564be3c52502c7061843277c936a2821f4"
+      "computedHash": "e54f569cb4329f495887c880a236835ba3f13e60ac12095be20458fb625d1b53"
     },
     "zig-debugging": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/zig/zig-debugging/SKILL.md",
-      "computedHash": "bfad91d4d6301941a53c388766827971c2c18eb4525bd60b6e0824f11c4a3897"
+      "computedHash": "5bd21fd5292128377b734280e4b2a0dce5853c1046b9d0a9b7b394c26fd3ff7e"
     },
     "zig-testing": {
       "source": "mohitmishra786/low-level-dev-skills",
       "sourceType": "github",
       "skillPath": "skills/zig/zig-testing/SKILL.md",
-      "computedHash": "0b4e87322173473ee5dc18a8b4152c2a64df2ed0a532576f8e7ea07d9e46ecc0"
+      "computedHash": "2d918da07b2a50f4bee367e86cd388cb8f6c96f2d1713b670bfbac005f69f3f0"
     }
   }
 }

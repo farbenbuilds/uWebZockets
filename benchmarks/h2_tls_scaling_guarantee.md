@@ -28,7 +28,7 @@ host/backend cohort and must not be compared with Linux results.
 
 ## Cohorts
 
-Every run builds a server at `-Doptimize=ReleaseFast` and runs one of three
+Every run builds a server at `-Doptimize=fast` and runs one of three
 configurations. A changed configuration is a new cohort; never combine rows
 from different cohorts into one ratio.
 
@@ -68,7 +68,7 @@ development certificates.
 | Protocol | HTTP/2 over TLS 1.3 (`h2` ALPN), keep-alive |
 | Request | `GET /` with no body, no query, no extra headers beyond h2load defaults |
 | Response | `200` with exact body `hello from a TLS worker group` |
-| Server build | `-Doptimize=ReleaseFast` |
+| Server build | `-Doptimize=fast` |
 | Result schema | 2 (`SCHEMA_VERSION` in the environment file) |
 
 `h2load` is the generator because it is the tool the arena profile uses and it
@@ -136,7 +136,7 @@ different systems into one ratio.
 
 ```sh
 # In the checkout under test, inside the pinned Nix shell:
-zig build -Doptimize=ReleaseFast
+zig build -Doptimize=fast
 
 export SSL_CERT_FILE=/path/to/local-ca.pem
 export UWZ_MODE=tls-cluster
@@ -148,7 +148,7 @@ scripts/benchmark_h2_tls.sh tls_cluster ./zig-out/bin/tls_cluster \
     /tmp/h2-results https://127.0.0.1:8443/
 ```
 
-On macOS, use Zig 0.16.0, `h2load` from nghttp2 1.69.0 or newer, `curl`,
+On macOS, use Zig 0.17.0, `h2load` from nghttp2 1.69.0 or newer, `curl`,
 `lsof`, and a local CA-signed PEM certificate with `SSL_CERT_FILE` set to that
 CA. On Linux, provide `ss` (iproute2) or `lsof` so the runner can verify the
 listener owner. The runner records the native backend and available CPU

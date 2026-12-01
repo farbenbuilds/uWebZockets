@@ -207,13 +207,7 @@ pub fn add_run_artifact(
             "UWEBZOCKETS_RUNTIME_LIBRARY_PATH",
         ) orelse @panic("Nix runtime loader requires its library path");
 
-        if (artifact.kind == .@"test") {
-            artifact.setExecCmd(&.{ dynamic_linker, "--library-path", library_path, null });
-            return b.addRunArtifact(artifact);
-        }
-        const command = b.addSystemCommand(&.{ dynamic_linker, "--library-path", library_path });
-        command.addArtifactArg(artifact);
-        return command;
+        return add_loader_command(b, artifact, &.{ dynamic_linker, "--library-path", library_path });
     }
 
     const dynamic_linker = sanitizer.dynamic_linker orelse {
@@ -222,28 +216,24 @@ pub fn add_run_artifact(
         disable_sanitizer_alt_stack(b, command);
         return command;
     };
-    if (artifact.kind == .@"test") {
-        artifact.setExecCmd(&.{
-            dynamic_linker,
-            "--library-path",
-            sanitizer.library_path,
-            "--preload",
-            sanitizer.shared_object,
-            null,
-        });
-        const command = b.addRunArtifact(artifact);
-        disable_sanitizer_alt_stack(b, command);
-        return command;
-    }
-    const command = b.addSystemCommand(&.{
+    const command = add_loader_command(b, artifact, &.{
         dynamic_linker,
         "--library-path",
         sanitizer.library_path,
         "--preload",
         sanitizer.shared_object,
     });
-    command.addArtifactArg(artifact);
     disable_sanitizer_alt_stack(b, command);
+    return command;
+}
+
+fn add_loader_command(b: *std.Build, artifact: *std.Build.Step.Compile, args: []const []const u8) *std.Build.Step.Run {
+    const command = b.addSystemCommand(args);
+    command.addArtifactArg(artifact);
+    if (artifact.kind == .@"test") {
+        command.producer = artifact;
+        command.enableTestRunnerMode();
+    }
     return command;
 }
 

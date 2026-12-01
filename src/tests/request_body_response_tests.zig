@@ -113,8 +113,8 @@ test "request body response: file refusal retains caller ownership and queued st
     var caller_owns = true;
     defer if (caller_owns) file.close(std.testing.io);
     try file.writePositionalAll(std.testing.io, "original", 0);
-    var ring = [_]u8{0xa5} ** 256;
-    var scratch = [_]u8{0x5a} ** 8;
+    var ring = @as([256]u8, @splat(0xa5));
+    var scratch = @as([8]u8, @splat(0x5a));
     var fixture = file_tests.TestConnection{};
     try fixture.init(&ring);
     defer fixture.deinit();
@@ -147,8 +147,8 @@ test "request body response: file refusal retains caller ownership and queued st
     try std.testing.expect(fixture.connection.stream_producer == null);
     try std.testing.expect(!fixture.connection.dispatch_suspended);
     try std.testing.expect(!fixture.connection.close_when_drained);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0xa5} ** 256), &ring);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0x5a} ** 8), &scratch);
+    try std.testing.expectEqualSlices(u8, &(@as([256]u8, @splat(0xa5))), &ring);
+    try std.testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0x5a))), &scratch);
     var actual: [8]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 8), try file.readPositionalAll(std.testing.io, &actual, 0));
     try std.testing.expectEqualStrings("original", &actual);

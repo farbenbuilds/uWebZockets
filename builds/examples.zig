@@ -31,7 +31,7 @@ const sql_examples = [_]Example{
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     module: *std.Build.Module,
     sanitizer: sanitizers.Config,
     sql_config: sql.Config,
@@ -57,7 +57,7 @@ pub fn inject(
 fn add_example(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     module: *std.Build.Module,
     sanitizer: sanitizers.Config,
     example: Example,

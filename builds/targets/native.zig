@@ -16,7 +16,7 @@ pub fn inject(
     b: *std.Build,
     version: std.SemanticVersion,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     target_is_native: bool,
     features: protocol_modules.Features,
 ) Steps {
@@ -94,8 +94,10 @@ pub fn inject(
     };
 
     const archive_check: ?*std.Build.Step.Run = if (has_path(b, "scripts/check_static_archive.sh")) check: {
-        const run = b.addSystemCommand(&.{ "sh", b.pathFromRoot("scripts/check_static_archive.sh") });
+        const run = b.addSystemCommand(&.{"sh"});
+        run.addFileArg(b.path("scripts/check_static_archive.sh"));
         run.addFileArg(library.getEmittedBin());
+        run.addFileArg(.zig_exe);
         break :check run;
     } else null;
     const install_library = b.addInstallArtifact(library, .{});
@@ -150,7 +152,7 @@ pub fn inject(
 
 /// Returns whether a repository-relative path exists in this package.
 fn has_path(b: *std.Build, sub_path: []const u8) bool {
-    b.build_root.handle.access(b.graph.io, sub_path, .{}) catch return false;
+    b.root.access(b.graph.io, sub_path, .{}) catch return false;
     return true;
 }
 

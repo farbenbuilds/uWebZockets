@@ -163,7 +163,7 @@ pub const FlushOutcome = struct {
     failed: bool = false,
 };
 
-const slot_fields = @typeInfo(metrics.Slot).@"enum".fields;
+const slot_fields = std.meta.tags(metrics.Slot);
 
 /// Thread-confined terminal sink.
 pub const Sink = struct {
@@ -254,8 +254,7 @@ pub const Sink = struct {
         registry: *const metrics.Registry,
     ) void {
         if (!self.enabled) return;
-        inline for (slot_fields) |field| {
-            const slot: metrics.Slot = @enumFromInt(field.value);
+        inline for (slot_fields) |slot| {
             self.append_entry(.{
                 .timestamp_ms = timestamp_ms,
                 .level = .info,
@@ -504,8 +503,7 @@ fn write_metric(
         .data_in => Ansi.green,
         .data_out => Ansi.blue,
     };
-    inline for (slot_fields) |field| {
-        const slot: metrics.Slot = @enumFromInt(field.value);
+    inline for (slot_fields) |slot| {
         if (event.slot == slot) {
             try writer.print("{s}{s:<6}{s} {s}{s}{s} {d}", .{
                 Ansi.magenta,

@@ -1,8 +1,10 @@
 #!/usr/bin/env sh
 set -eu
 
-archive=${1:?usage: check_static_archive.sh ARCHIVE}
-if command -v zig >/dev/null 2>&1; then
+archive=${1:?usage: check_static_archive.sh ARCHIVE [ZIG]}
+if [ "$#" -eq 2 ]; then
+    members=$("$2" ar t "$archive")
+elif command -v zig >/dev/null 2>&1; then
     members=$(zig ar t "$archive")
 else
     members=$(ar t "$archive")

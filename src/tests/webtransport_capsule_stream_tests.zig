@@ -102,9 +102,9 @@ test "WebTransport capsule stream zero length unknown advances without another e
 }
 
 const GuardedDecoder = struct {
-    before: [32]u8 = .{0xa5} ** 32,
+    before: [32]u8 = @splat(0xa5),
     decoder: capsule_stream.Decoder = .{},
-    after: [32]u8 = .{0x5a} ** 32,
+    after: [32]u8 = @splat(0x5a),
 };
 
 test "WebTransport capsule stream skips unbounded unknown payload with fixed storage" {
@@ -113,15 +113,15 @@ test "WebTransport capsule stream skips unbounded unknown payload with fixed sto
     const header = try guarded.decoder.consume("\x21\xff\xff\xff\xff\xff\xff\xff\xff");
     try std.testing.expectEqual(@as(usize, 9), header.consumed);
     try std.testing.expectEqual(@as(u64, 0x21), header.event.?.unknown);
-    const bytes = [_]u8{0xcc} ** 64;
+    const bytes = @as([64]u8, @splat(0xcc));
     for (0..4096) |_| {
         const chunk = try guarded.decoder.consume(&bytes);
         try std.testing.expectEqual(bytes.len, chunk.consumed);
         try std.testing.expect(chunk.event == null);
     }
     try std.testing.expectError(error.TruncatedCapsule, guarded.decoder.finish());
-    try std.testing.expectEqualSlices(u8, &(.{0xa5} ** 32), &guarded.before);
-    try std.testing.expectEqualSlices(u8, &(.{0x5a} ** 32), &guarded.after);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0xa5)), &guarded.before);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x5a)), &guarded.after);
 }
 
 test "WebTransport capsule stream detects EOF in every incomplete close prefix" {
@@ -180,7 +180,7 @@ test "WebTransport capsule stream preserves full width data and stream limits" {
 
 test "WebTransport capsule stream carries maximum close payload with two eight byte fields" {
     const header = "\xc0\x00\x00\x00\x00\x00\x28\x43\xc0\x00\x00\x00\x00\x00\x04\x04";
-    var encoded = [_]u8{'x'} ** (16 + 4 + 1024);
+    var encoded = @as([(16 + 4 + 1024)]u8, @splat('x'));
     @memcpy(encoded[0..header.len], header);
     @memset(encoded[header.len..][0..4], 0);
     var decoder = capsule_stream.Decoder{};
@@ -195,7 +195,7 @@ test "WebTransport capsule stream carries maximum close payload with two eight b
         }
         const close = result.event.?.capsule.close_session;
         try std.testing.expectEqual(@as(u32, 0), close.application_error);
-        try std.testing.expectEqualSlices(u8, &(.{'x'} ** 1024), close.message);
+        try std.testing.expectEqualSlices(u8, &@as([1024]u8, @splat('x')), close.message);
     }
     try decoder.finish();
 }
@@ -214,7 +214,7 @@ test "WebTransport capsule stream disabled flow control skips malformed payload 
         const capsule_type = @as(u64, encoded_type[0] & 0x3f) << 24 |
             @as(u64, encoded_type[1]) << 16 | @as(u64, encoded_type[2]) << 8 | encoded_type[3];
         var decoder = capsule_stream.Decoder.init(.{ .ignore_flow_control = true });
-        var malformed = [_]u8{0xff} ** 14;
+        var malformed = @as([14]u8, @splat(0xff));
         @memcpy(malformed[0..4], &encoded_type);
         malformed[4] = 9;
         const ignored = try decoder.consume(&malformed);
@@ -256,7 +256,7 @@ test "WebTransport capsule stream ignored flow lengths remain unbounded and fram
         const ignored = try decoder.consume(&header);
         try std.testing.expectEqual(header.len, ignored.consumed);
         try std.testing.expect(ignored.event.? == .unknown);
-        const payload = [_]u8{0xaa} ** 64;
+        const payload = @as([64]u8, @splat(0xaa));
         const skipped = try decoder.consume(&payload);
         try std.testing.expectEqual(payload.len, skipped.consumed);
         try std.testing.expect(skipped.event == null);

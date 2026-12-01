@@ -116,3 +116,5 @@ pub const crypto_subtle = @import("crypto/subtle.zig");
 pub const shared_memory = @import("ffi/shared_memory.zig");
 pub const multipart_streaming_fuzz = @import("fuzz_support.zig").multipart_streaming;
 pub const multipart_sink = @import("http/multipart_sink.zig");
+
+pub const repeat_fixture = @import("fuzz/repeat_fixture.zig").repeat_fixture;

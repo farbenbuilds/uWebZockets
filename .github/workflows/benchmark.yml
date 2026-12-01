@@ -78,12 +78,15 @@ jobs:
           printf 'baseline_sha=%s\n' "$(git -C baseline rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
       - name: Build candidate
+        id: candidate_build
         working-directory: candidate
         run: |
           set -euo pipefail
+          candidate_optimize=fast
+          printf 'build_optimize=%s\n' "$candidate_optimize" >>"$GITHUB_OUTPUT"
           for attempt in 1 2 3; do
             if nix develop "path:." -c zig build \
-              -Doptimize=ReleaseFast \
+              -Doptimize="$candidate_optimize" \
               --prefix "$RUNNER_TEMP/candidate"; then
               break
             fi
@@ -97,12 +100,22 @@ jobs:
           done
 
       - name: Build baseline
+        id: baseline_build
         working-directory: baseline
         run: |
           set -euo pipefail
+          # Each checkout supplies its own compiler. Pre-transition revisions
+          # use the previous spelling for the same optimized benchmark mode.
+          baseline_zig_version=$(nix develop "path:." -c zig version)
+          baseline_optimize=fast
+          case "$baseline_zig_version" in
+            0.16.*) baseline_optimize=ReleaseFast ;;
+          esac
+          printf 'zig_version=%s\n' "$baseline_zig_version" >>"$GITHUB_OUTPUT"
+          printf 'build_optimize=%s\n' "$baseline_optimize" >>"$GITHUB_OUTPUT"
           for attempt in 1 2 3; do
             if nix develop "path:." -c zig build \
-              -Doptimize=ReleaseFast \
+              -Doptimize="$baseline_optimize" \
               --prefix "$RUNNER_TEMP/baseline"; then
               break
             fi
@@ -118,6 +131,10 @@ jobs:
       - name: Compare HTTP throughput
         id: benchmark
         shell: bash
+        env:
+          CANDIDATE_BUILD_OPTIMIZE: ${{ steps.candidate_build.outputs.build_optimize }}
+          BASELINE_ZIG_VERSION: ${{ steps.baseline_build.outputs.zig_version }}
+          BASELINE_BUILD_OPTIMIZE: ${{ steps.baseline_build.outputs.build_optimize }}
         run: |
           set -euo pipefail
           source candidate/benchmarks/http_throughput_v1.env
@@ -161,6 +178,9 @@ jobs:
             --cpu-model "${cpu_model:-unknown}" \
             --kernel "$(uname -srvmo)" \
             --zig-version "$zig_version" \
+            --candidate-build-optimize "$CANDIDATE_BUILD_OPTIMIZE" \
+            --baseline-zig-version "$BASELINE_ZIG_VERSION" \
+            --baseline-build-optimize "$BASELINE_BUILD_OPTIMIZE" \
             --nix-version "$(nix --version)" \
             --wrk-version "$wrk_version"
           printf 'record_created=true\n' >>"$GITHUB_OUTPUT"

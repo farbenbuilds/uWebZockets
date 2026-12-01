@@ -223,14 +223,14 @@ test "router: websocket limits must fit the configured slab" {
 }
 
 test "router: compression scratch separates receive and send state" {
-    var storage = [_]u8{0} ** 32;
+    var storage = @as([32]u8, @splat(0));
     const buffers = app.compression_buffers(&storage, 8, 1) orelse {
         return error.TestUnexpectedResult;
     };
 
     @memset(buffers.incoming, 0xa5);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0xa5} ** 8), buffers.incoming);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** 8), buffers.outgoing);
+    try std.testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0xa5))), buffers.incoming);
+    try std.testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0))), buffers.outgoing);
     try std.testing.expect(app.compression_buffers(&storage, 8, 2) == null);
 }
 
@@ -521,7 +521,7 @@ test "router: listen_all rejects a listener set above capacity" {
     var server = try TestApp.init(std.testing.io);
     defer server.deinit();
 
-    const too_many = [_]app.TcpListenEndpoint{.{ .address = "127.0.0.1", .port = 0 }} ** (app.max_tcp_listeners + 1);
+    const too_many = @as([(app.max_tcp_listeners + 1)]app.TcpListenEndpoint, @splat(.{ .address = "127.0.0.1", .port = 0 }));
     try std.testing.expectError(error.ListenerCapacityReached, server.listen_all(&too_many));
     try std.testing.expectEqual(@as(usize, 0), server.listener_count);
 }
@@ -977,7 +977,7 @@ test "router: wide patterns register and match with configured captures" {
 test "router: middleware runs in order and stops after a response" {
     var bundle = radix.DefaultBundle{};
     var router = try radix.Router.init(bundle.storage());
-    var order = [_]u8{0} ** 4;
+    var order = @as([4]u8, @splat(0));
     var count: usize = 0;
     var first = MiddlewareContext{ .order = &order, .count = &count, .id = 1 };
     var second = MiddlewareContext{ .order = &order, .count = &count, .id = 2, .stop = true };
@@ -1136,7 +1136,7 @@ test "router: carve_storage honors alignment and storage_bytes" {
             .registry_storage_size = 256,
         },
     };
-    const method_slots = @typeInfo(radix.HttpMethod).@"enum".fields.len;
+    const method_slots = std.meta.tags(radix.HttpMethod).len;
     for (cases) |capacities| {
         const bytes = try capacities.storage_bytes();
         var backing: [72 * 1024]u8 align(@alignOf(radix.Storage)) = undefined;

@@ -19,18 +19,18 @@ test "WebTransport child runtime captures full IDs and both generations" {
     full.direction = .uni;
     full.location = .{ .index = 17, .generation = std.math.maxInt(u64) };
     var state = try child.State.init(full, std.math.maxInt(u64));
-    const info = try state.begin_open(.{ .index = 23, .generation = std.math.maxInt(u64) - 1 }, @enumFromInt(15));
+    const info = try state.begin_open(.{ .index = 23, .generation = std.math.maxInt(u64) - 1 }, @fromBackingInt(@intCast(15)));
     try testing.expectEqualDeep(full.connection, info.key.connection);
     try testing.expectEqual(full.session_id, info.key.session_id);
     try testing.expectEqual(full.stream_id, info.key.stream_id);
     try testing.expectEqualDeep(full.location, info.key.location);
-    try testing.expectEqual(@as(u8, 15), @intFromEnum(info.key.route));
+    try testing.expectEqual(@as(u8, 15), @backingInt(info.key.route));
     try testing.expectEqual(@as(u64, std.math.maxInt(u64) - 1), info.key.session.generation);
     try testing.expectEqual(@as(usize, 23), info.key.session.index);
     try testing.expectEqual(full.direction, info.direction);
     try testing.expectEqual(child.Initiator.peer, info.initiator);
     try testing.expectEqual(@as(u8, 16), info.receive_prefix_size);
-    try testing.expectEqual(@as(u8, 15), @intFromEnum(info.route));
+    try testing.expectEqual(@as(u8, 15), @backingInt(info.route));
     try testing.expectEqual(@as(u64, std.math.maxInt(u64)), state.deadline_us);
     try testing.expectEqual(@as(u8, 16), state.ledger.receive_prefix_size);
 }
@@ -63,7 +63,7 @@ test "WebTransport child runtime validates incoming metadata without fixing endp
 
 test "WebTransport child runtime receive reset keeps active phase and survives independent send finish" {
     var state = try child.State.init(metadata, 0);
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try state.complete_open(true);
     const code: u64 = (1 << 61) + 37;
     _ = try state.ledger.observe(.{ .final_size = 8, .reliable_size = 3, .reset_error = code, .reset_visible = true });
@@ -84,20 +84,20 @@ test "WebTransport child runtime pending reservation transfers once" {
     try testing.expect(state.take_pending());
     try testing.expect(!state.take_pending());
     try testing.expect(!state.reserve_pending());
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try testing.expect(!state.reserve_pending());
 }
 
 test "WebTransport child runtime rejected transitions are atomic" {
     var state = try child.State.init(metadata, 100);
     const before = state;
-    try testing.expectError(error.InvalidParent, state.begin_open(.{ .index = 0, .generation = 0 }, @enumFromInt(0)));
+    try testing.expectError(error.InvalidParent, state.begin_open(.{ .index = 0, .generation = 0 }, @fromBackingInt(@intCast(0))));
     try testing.expectEqualDeep(before, state);
     try testing.expectError(error.InvalidTransition, state.complete_open(true));
     try testing.expectEqualDeep(before, state);
-    const info = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(2));
+    const info = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(2)));
     const opening = state;
-    try testing.expectError(error.InvalidTransition, state.begin_open(.{ .index = 0, .generation = 2 }, @enumFromInt(3)));
+    try testing.expectError(error.InvalidTransition, state.begin_open(.{ .index = 0, .generation = 2 }, @fromBackingInt(@intCast(3))));
     try testing.expectEqualDeep(opening, state);
     try testing.expectEqualDeep(info.key, state.key.?);
     try state.complete_open(true);
@@ -108,7 +108,7 @@ test "WebTransport child runtime rejected transitions are atomic" {
 
 test "WebTransport child runtime cannot finalize during an open callback" {
     var state = try child.State.init(metadata, 100);
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     const opening = state;
     try testing.expectError(error.OpenInProgress, state.finish_close());
     try testing.expectEqualDeep(opening, state);
@@ -120,7 +120,7 @@ test "WebTransport child runtime cannot finalize during an open callback" {
 
 test "WebTransport child runtime acceptance after reentrant cancel retains close ownership" {
     var state = try child.State.init(metadata, 100);
-    const info = try state.begin_open(.{ .index = 0, .generation = 91 }, @enumFromInt(3));
+    const info = try state.begin_open(.{ .index = 0, .generation = 91 }, @fromBackingInt(@intCast(3)));
     try testing.expect(state.begin_close(.session_closed, 17));
     try testing.expect(!state.begin_close(.shutdown, 99));
     try state.complete_open(true);
@@ -140,7 +140,7 @@ test "WebTransport child runtime acceptance after reentrant cancel retains close
 
 test "WebTransport child runtime rejected open never owns a close callback" {
     var state = try child.State.init(metadata, 100);
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try state.complete_open(false);
     try testing.expectEqual(child.Phase.closing, state.phase);
     try testing.expectEqual(@as(?child.CloseReason, .rejected), state.cancel_reason);
@@ -152,7 +152,7 @@ test "WebTransport child runtime rejected open never owns a close callback" {
 
 test "WebTransport child runtime rejection preserves an earlier cancellation" {
     var state = try child.State.init(metadata, 100);
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try testing.expect(state.begin_close(.expired, 37));
     try state.complete_open(false);
     try testing.expectEqual(@as(?child.CloseReason, .expired), state.cancel_reason);
@@ -162,7 +162,7 @@ test "WebTransport child runtime rejection preserves an earlier cancellation" {
 
 test "WebTransport child runtime native close preserves ledger final accounting" {
     var state = try child.State.init(metadata, 100);
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try state.complete_open(true);
     _ = try state.ledger.record_read(2);
     _ = try state.ledger.observe(.{ .final_size = 10, .reliable_size = 10, .fin_received = true });
@@ -177,7 +177,7 @@ test "WebTransport child runtime native close preserves ledger final accounting"
 
 test "WebTransport child runtime unknown final stays unknown at connection destruction" {
     var state = try child.State.init(metadata, 100);
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try state.complete_open(true);
     _ = try state.ledger.record_read(2);
     try testing.expect(state.begin_close(.connection_closed, null));
@@ -198,7 +198,7 @@ test "WebTransport child runtime waiting cancellation releases pending ownership
     try testing.expect(!state.take_pending());
     try testing.expect(!state.reserve_pending());
     const closed = state;
-    try testing.expectError(error.InvalidTransition, state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0)));
+    try testing.expectError(error.InvalidTransition, state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0))));
     try testing.expectEqualDeep(closed, state);
 }
 
@@ -212,7 +212,7 @@ test "WebTransport child runtime local metadata retains sending prefix and initi
             local.receive_prefix_size = 0;
             local.send_prefix_size = prefix;
             var state = try child.State.init(local, 37);
-            const info = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(2));
+            const info = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(2)));
             try testing.expectEqual(child.Initiator.local, info.initiator);
             try testing.expectEqual(direction, info.direction);
             try testing.expectEqual(@as(u8, 0), info.receive_prefix_size);
@@ -287,7 +287,7 @@ test "WebTransport child runtime local send prefix never enters receive accounti
     local.receive_prefix_size = 0;
     local.send_prefix_size = 16;
     var state = try child.State.init(local, 0);
-    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try state.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try state.complete_open(true);
     _ = try state.ledger.record_read(5);
     _ = try state.ledger.observe(.{ .final_size = 5, .reliable_size = 5, .fin_received = true });
@@ -299,7 +299,7 @@ test "WebTransport child runtime local send prefix never enters receive accounti
     local.direction = .uni;
     local.stream_id = 7;
     var send_only = try child.State.init(local, 0);
-    _ = try send_only.begin_open(.{ .index = 0, .generation = 1 }, @enumFromInt(0));
+    _ = try send_only.begin_open(.{ .index = 0, .generation = 1 }, @fromBackingInt(@intCast(0)));
     try send_only.complete_open(true);
     const closed = (try send_only.finish_close()).?;
     try testing.expectEqual(@as(?u64, null), closed.final_payload_size);

@@ -53,7 +53,7 @@ test "protobuf: wire size, field, and output bounds fail before commit" {
     _ = try limited_fields.next();
     try testing.expectError(error.FieldCountLimit, limited_fields.next());
 
-    var storage = [_]u8{0xaa} ** 6;
+    var storage = @as([6]u8, @splat(0xaa));
     var writer = proto.Encoder.init(&storage, .{ .max_field_bytes = 3, .max_fields = 2 });
     try writer.write(1, .{ .varint = 150 });
     try testing.expectError(error.InvalidFieldNumber, writer.write(0, .{ .varint = 0 }));
@@ -173,7 +173,7 @@ test "protobuf: scalar canonical encodings preserve sign and maximum values" {
         .zigzag64 = std.math.minInt(i64),
         .active = true,
         .state = .ready,
-        .open_state = @enumFromInt(17),
+        .open_state = @fromBackingInt(@intCast(17)),
         .fixed32 = 0xffffffff,
         .fixed64 = 0x0123456789abcdef,
         .signed_fixed32 = -2,
@@ -275,9 +275,10 @@ const Delimited = struct {
 };
 
 test "protobuf: nested multibyte lengths fit exactly sized caller storage" {
-    const golden = "\x0a\x83\x01\x12\x80\x01" ++ "x" ** 128;
+    const payload = &@as([128]u8, @splat('x'));
+    const golden = "\x0a\x83\x01\x12\x80\x01" ++ payload.*;
     var output: [golden.len]u8 = undefined;
-    const value: Delimited = .{ .parent = .{ .label = "x" ** 128 } };
+    const value: Delimited = .{ .parent = .{ .label = payload } };
     try testing.expectEqualSlices(u8, golden, try proto.encode(Delimited, &value, &output, .{}));
     try testing.expectError(error.NoSpace, proto.encode(Delimited, &value, output[0 .. output.len - 1], .{}));
     const parsed = try proto.decode(Delimited, golden, .{});
@@ -359,7 +360,7 @@ test "fuzz: bounded protobuf schemas normalize to stable wire records" {
         "\x08\x80\x00",
         "\x08\x00\x1a\x02\x10\x01\x22\x03\x0a\x01a\x2a\x01y",
         "\x28\x01\x12\x01x\x2a\x02\x02\x03\x28\x04",
-        "\xff" ** 64,
+        &@as([64]u8, @splat(0xff)),
     } });
 }
 

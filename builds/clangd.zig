@@ -18,21 +18,24 @@ pub fn inject(b: *std.Build) *std.Build.Step {
     // differs from the copy the build uses. No language-standard flag is added
     // either: the file is shared by C and C++ sources, and clangd resolves the
     // toolchain's own C++ standard library.
-    const include_roots = [_]std.Build.LazyPath{
-        b.path("include"),
-        b.dependency("boringssl", .{}).path("include"),
-        b.dependency("lsquic", .{}).path("include"),
-        b.dependency("libdeflate", .{}).path(""),
-        b.dependency("zlib", .{}).path(""),
+    const includes = [_]IncludeRoot{
+        .{ .root = b.root, .sub_path = "include" },
+        .{ .root = b.dependency("boringssl", .{}).builder.root, .sub_path = "include" },
+        .{ .root = b.dependency("lsquic", .{}).builder.root, .sub_path = "include" },
+        .{ .root = b.dependency("libdeflate", .{}).builder.root },
+        .{ .root = b.dependency("zlib", .{}).builder.root },
     };
-    for (include_roots) |root| {
-        contents.appendSlice(
-            b.allocator,
-            b.fmt("-I{s}\n", .{root.getPath(b)}),
-        ) catch @panic("out of memory");
+    for (includes) |include| {
+        const path = include.root.joinString(b.allocator, include.sub_path) catch @panic("out of memory");
+        contents.appendSlice(b.allocator, b.fmt("-I{s}\n", .{path})) catch @panic("out of memory");
     }
 
     const update = b.addUpdateSourceFiles();
     update.addBytesToSource(contents.items, "compile_flags.txt");
     return &update.step;
 }
+
+const IncludeRoot = struct {
+    root: std.Build.Cache.Path,
+    sub_path: []const u8 = "",
+};

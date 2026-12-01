@@ -32,7 +32,7 @@ directory, or artifacts beneath the source. It builds only this consumer:
 ```sh
 nix develop --no-write-lock-file /tmp/uwz-static-saved --command bash -c '
   cd /tmp/uwz-static-saved/tests/static_interop
-  zig build -j2 -Doptimize=ReleaseSafe --summary all
+  zig build -j2 -Doptimize=safe --summary all
 '
 ```
 

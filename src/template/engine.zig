@@ -252,7 +252,7 @@ fn access(comptime names: []const []const u8, comptime path: []const u8) Access 
 
 fn access_type(comptime names: []const []const u8, comptime path: []const u8, comptime Scope: type) type {
     const selected = access(names, path);
-    return path_type(std.meta.fields(Scope)[selected.slot].type, selected.path);
+    return path_type(@typeInfo(Scope).@"struct".field_types[selected.slot], selected.path);
 }
 
 fn resolve(comptime names: []const []const u8, comptime path: []const u8, scope: anytype) access_type(names, path, @TypeOf(scope)) {
@@ -280,8 +280,8 @@ fn collection_element(comptime Collection: type) type {
     switch (@typeInfo(Collection)) {
         .array => |array| return array.child,
         .pointer => |pointer| {
-            if (!pointer.is_volatile and pointer.size == .slice) return pointer.child;
-            if (!pointer.is_volatile and pointer.size == .one and @typeInfo(pointer.child) == .array) {
+            if (!pointer.attrs.@"volatile" and pointer.size == .slice) return pointer.child;
+            if (!pointer.attrs.@"volatile" and pointer.size == .one and @typeInfo(pointer.child) == .array) {
                 return @typeInfo(pointer.child).array.child;
             }
         },
@@ -307,7 +307,7 @@ fn is_byte_string(comptime Value: type) bool {
     switch (@typeInfo(Value)) {
         .array => |array| return array.child == u8,
         .pointer => |pointer| {
-            if (pointer.is_volatile) return false;
+            if (pointer.attrs.@"volatile") return false;
             return switch (pointer.size) {
                 .slice => pointer.child == u8,
                 .one => @typeInfo(pointer.child) == .array and @typeInfo(pointer.child).array.child == u8,

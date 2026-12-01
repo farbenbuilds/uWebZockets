@@ -56,7 +56,7 @@ test "xev: ring retry policy never retries a non-io_uring backend" {
 test "status: format_http1_framing does not reserve the worst-case digit count" {
     // A 78-byte reason phrase plus a one-digit length fits the 128-byte
     // response framing buffer, so the bound must count actual digits.
-    const long_status = "200 " ++ "x" ** 74;
+    const long_status = "200 " ++ @import("test_support").repeat_fixture("x", 74);
     var buffer: [128]u8 = undefined;
     const head = try status.format_http1_framing(&buffer, long_status, 5);
     try std.testing.expectEqual(@as(usize, 108), head.len);

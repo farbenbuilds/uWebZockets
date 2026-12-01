@@ -20,7 +20,7 @@ every handle is validated before use.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("Supported and internal API"), `README.md`
 ("C ABI" and "Build"), and `CI_CD_PIPELINE.md` ("Cross-target checks"). Load
-the `zig-0.16`, `zig-cinterop`, `c-systems-programming`, `zig-best-practices`,
+the `zig-0-17`, `zig-cinterop`, `c-systems-programming`, `zig-best-practices`,
 and `zig-cross` skills for the code, plus `api-and-interface-design`,
 `security-and-hardening`, `deprecation-and-migration`,
 `test-driven-development`, and `doubt-driven-development` for ABI contracts,
@@ -105,18 +105,18 @@ handle attacks, migrations, proof, and adversarial review.
   handle-layout or error-code change.
 - Run `zig build test --summary all` for every change (it compiles and runs
   the C smoke and C++ header checks) and
-  `zig build test-compile -Doptimize=ReleaseSafe --summary all` for
+  `zig build test-compile -Doptimize=safe --summary all` for
   cross-target-sensitive edits.
 - Build the edge artifacts with
-  `zig build wasm-freestanding -Doptimize=ReleaseSafe` and
-  `zig build wasm-wasi -Doptimize=ReleaseSafe` after any change under
+  `zig build wasm-freestanding -Doptimize=safe` and
+  `zig build wasm-wasi -Doptimize=safe` after any change under
   `src/edge/` or to the shared-memory region. There is no WASM CI workflow;
   local verification is mandatory.
 - Run `sh scripts/check_release_version.sh` when touching version macros,
   `uwz_version()`, or the header.
 - For Windows ABI changes, keep the MinGW compile path in mind:
   `zig build test-compile -Dtarget=x86_64-windows-gnu
-  -Doptimize=ReleaseSafe --summary all`.
+  -Doptimize=safe --summary all`.
 - Coordinate with `dx_router` for App lifecycle semantics, `transport_io` for
   callback lifetime, `crypto_tls` for TLS exports, `quic_h3` for HTTP/3
   exports, and `build_vendor` for build-graph and packaging changes.

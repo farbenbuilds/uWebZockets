@@ -11,7 +11,7 @@ fn append_frame(
     if (storage.len < 9 + payload.len) return error.BufferTooSmall;
     try (http2.FrameHeader{
         .payload_length = @intCast(payload.len),
-        .frame_type = @intFromEnum(frame_type),
+        .frame_type = @backingInt(frame_type),
         .flags = flags,
         .stream_id = stream_id,
     }).encode(storage[0..9]);
@@ -22,7 +22,7 @@ fn append_frame(
 test "http2: frame header ignores the reserved stream bit" {
     const expected = http2.FrameHeader{
         .payload_length = 16_384,
-        .frame_type = @intFromEnum(http2.FrameType.headers),
+        .frame_type = @backingInt(http2.FrameType.headers),
         .flags = 0x5,
         .stream_id = 7,
     };

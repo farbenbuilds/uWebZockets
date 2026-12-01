@@ -6,7 +6,7 @@ const vendor = @import("vendor/root.zig");
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
     zslay: *std.Build.Module,
@@ -110,7 +110,7 @@ fn add_fuzz_object(
     name: []const u8,
     source: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     fuzz_support: *std.Build.Module,
 ) *std.Build.Step.Compile {
     const module = b.createModule(.{
@@ -134,7 +134,7 @@ fn add_smoke(
     name: []const u8,
     source: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     fuzz_support: *std.Build.Module,
 ) *std.Build.Step.Compile {
     const module = b.createModule(.{

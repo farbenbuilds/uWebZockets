@@ -20,7 +20,7 @@ const SuppliedAllocator = struct {
     parent: std.mem.Allocator = std.testing.allocator,
     total: Attempts = .{},
     window: Attempts = .{},
-    allocations: [8]Allocation = [_]Allocation{.{}} ** 8,
+    allocations: [8]Allocation = @as([8]Allocation, @splat(.{})),
     count: usize = 0,
     armed: bool = false,
 

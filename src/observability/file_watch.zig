@@ -140,7 +140,7 @@ pub const ScanWatcher = struct {
     table_warned: bool = false,
     path_bytes: usize = 0,
     entry_count: usize = 0,
-    entries: [max_files]Entry = .{Entry{}} ** max_files,
+    entries: [max_files]Entry = @splat(Entry{}),
     path_storage: [max_tracked_bytes]u8 = undefined,
 
     /// Snapshots the roots and arms the recurring scan timer.
@@ -396,7 +396,7 @@ const LinuxWatcher = struct {
     stopping: bool = false,
     directory_count: usize = 0,
     path_bytes: usize = 0,
-    directories: [max_directories]Directory = .{Directory{}} ** max_directories,
+    directories: [max_directories]Directory = @splat(Directory{}),
     path_storage: [max_path_bytes]u8 = undefined,
     buffer: [read_bytes]u8 align(@alignOf(std.os.linux.inotify_event)) = undefined,
 

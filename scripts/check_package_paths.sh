@@ -34,7 +34,7 @@ cat > "$consumer_dir/build.zig.zon" <<EOF
     .name = .package_paths_probe,
     .version = "0.0.0",
     .fingerprint = 0xf93e5743ca333ffa,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .uwebzockets = .{
             .url = "file://$archive",
@@ -52,7 +52,7 @@ EOF
 
 (
     cd "$consumer_dir"
-    zig build check -Doptimize=ReleaseSafe "$@"
+    zig build check -Doptimize=safe "$@"
 )
 
 printf '%s\n' "package .paths covers a clean downstream build"

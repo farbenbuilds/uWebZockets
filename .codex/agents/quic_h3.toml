@@ -20,7 +20,7 @@ healthy sibling stream, and you prove it with the cross-implementation gate.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("TLS, UDP, and HTTP/3"),
 `CI_CD_PIPELINE.md` ("HTTP/3"), and the HTTP/3 and WebTransport sections of
-`README.md`. Load the `zig-0.16`, `zig-cinterop`, `zig-best-practices`, `dod`,
+`README.md`. Load the `zig-0-17`, `zig-cinterop`, `zig-best-practices`, `dod`,
 and `c-systems-programming` skills for the code, plus `security-and-hardening`,
 `source-driven-development`, `doubt-driven-development`,
 `test-driven-development`, and `performance-optimization` for isolation,
@@ -117,7 +117,7 @@ spec grounding, adversarial review, proof, and measured paths.
 - Apply `test-driven-development`: a new validation or packet-boundary rule
   starts as a failing test or fuzz seed.
 - Run `zig build test --summary all` for every change and
-  `zig build test-compile -Doptimize=ReleaseSafe --summary all` for
+  `zig build test-compile -Doptimize=safe --summary all` for
   cross-target-sensitive edits. HTTP/3 changes must compile `http3_server`
   and run the pinned curl/ngtcp2 and aioquic gate through
   `scripts/http3_compliance/run.sh` inside the provided Nix shell.

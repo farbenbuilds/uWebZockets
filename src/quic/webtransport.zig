@@ -236,15 +236,15 @@ pub fn pending_associations(
 
     return struct {
         /// Stream IDs in insertion order; only entries below `stream_count` are valid.
-        stream_ids: [stream_capacity]u64 = .{0} ** stream_capacity,
+        stream_ids: [stream_capacity]u64 = @splat(0),
         /// Session IDs parallel to `stream_ids`; callers must not mutate them.
-        stream_session_ids: [stream_capacity]u64 = .{0} ** stream_capacity,
+        stream_session_ids: [stream_capacity]u64 = @splat(0),
         /// Directions parallel to `stream_ids`; callers must not mutate them.
-        stream_kinds: [stream_capacity]PendingStreamKind = .{.unidirectional} ** stream_capacity,
+        stream_kinds: [stream_capacity]PendingStreamKind = @splat(.unidirectional),
         /// Session IDs for payload slots below `datagram_count`.
-        datagram_session_ids: [datagram_capacity]u64 = .{0} ** datagram_capacity,
+        datagram_session_ids: [datagram_capacity]u64 = @splat(0),
         /// Initialized payload lengths parallel to `datagram_session_ids`.
-        datagram_lengths: [datagram_capacity]usize = .{0} ** datagram_capacity,
+        datagram_lengths: [datagram_capacity]usize = @splat(0),
         /// Embedded payload storage; bytes beyond each length are undefined.
         datagram_payloads: [datagram_capacity][datagram_payload_capacity]u8 = undefined,
         /// Number of initialized stream entries.

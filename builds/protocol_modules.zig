@@ -22,7 +22,7 @@ pub const Modules = struct {
 pub fn add_proto(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     enabled: bool,
 ) *std.Build.Module {
     const options: std.Build.Module.CreateOptions = .{
@@ -36,7 +36,7 @@ pub fn add_proto(
 pub fn add_grpc(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     core: *std.Build.Module,
     proto: *std.Build.Module,
     enabled: bool,
@@ -55,7 +55,7 @@ pub fn add_grpc(
 pub fn add_examples(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     core: *std.Build.Module,
     features: Features,
     modules: Modules,
@@ -92,7 +92,7 @@ pub fn add_examples(
 pub fn add_tests(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     sanitizer: sanitizers.Config,
     test_support: *std.Build.Module,
     proto: *std.Build.Module,

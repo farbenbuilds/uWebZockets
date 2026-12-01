@@ -26,8 +26,7 @@ test "observability: metric names and kinds are exact" {
 }
 
 test "observability: every slot name matches its kind suffix" {
-    inline for (@typeInfo(Slot).@"enum".fields) |field| {
-        const which: Slot = @enumFromInt(field.value);
+    inline for (comptime std.meta.tags(Slot)) |which| {
         const name = metrics.metric_name(which);
         const kind = metrics.metric_kind(which);
 
@@ -124,7 +123,7 @@ test "observability: block count matches slot field count" {
     const registry = Registry{};
     var buffer: [2048]u8 = undefined;
     const output = try registry.write_prometheus(null, &buffer);
-    const field_count = @typeInfo(Slot).@"enum".fields.len;
+    const field_count = comptime std.meta.tags(Slot).len;
 
     var lines = std.mem.tokenizeScalar(u8, output, '\n');
     var type_lines: usize = 0;
@@ -139,8 +138,7 @@ test "observability: block count matches slot field count" {
     try std.testing.expectEqual(field_count, type_lines);
     try std.testing.expectEqual(field_count, value_lines);
 
-    inline for (@typeInfo(Slot).@"enum".fields) |field| {
-        const which: Slot = @enumFromInt(field.value);
+    inline for (comptime std.meta.tags(Slot)) |which| {
         const declaration = comptime "# TYPE " ++ metrics.metric_name(which) ++ " " ++
             metrics.metric_kind(which) ++ "\n";
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, output, declaration));
@@ -170,7 +168,7 @@ test "observability: NoSpaceLeft never writes outside the provided slice" {
     const registry = Registry{};
     const guard = 16;
     const tiny = 8;
-    var guarded = [_]u8{0xA5} ** (guard * 2 + tiny);
+    var guarded = @as([(guard * 2 + tiny)]u8, @splat(0xA5));
 
     try std.testing.expectError(
         error.NoSpaceLeft,
@@ -180,7 +178,7 @@ test "observability: NoSpaceLeft never writes outside the provided slice" {
     for (guarded[0..guard]) |byte| try std.testing.expectEqual(@as(u8, 0xA5), byte);
     for (guarded[guard + tiny ..]) |byte| try std.testing.expectEqual(@as(u8, 0xA5), byte);
 
-    var empty_guard = [_]u8{0x5A} ** (guard * 2);
+    var empty_guard = @as([(guard * 2)]u8, @splat(0x5A));
     try std.testing.expectError(
         error.NoSpaceLeft,
         registry.write_prometheus(null, empty_guard[guard..][0..0]),
@@ -264,7 +262,7 @@ test "observability: histogram cumulative totals saturate" {
 test "observability: buckets beyond the u64 boundary roll into +Inf" {
     const registry = Registry{};
     var buffer: [8192]u8 = undefined;
-    var buckets = [_]u64{0} ** 70;
+    var buckets = @as([70]u64, @splat(0));
     buckets[0] = 1;
     buckets[64] = 2;
     buckets[69] = 4;

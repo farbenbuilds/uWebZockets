@@ -9,7 +9,7 @@ pub const Steps = struct {
 pub fn inject_named(
     b: *std.Build,
     version: std.SemanticVersion,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) Steps {
     const freestanding_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
@@ -59,7 +59,7 @@ pub fn inject_selected(
     b: *std.Build,
     version: std.SemanticVersion,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) void {
     const shared_memory = target.result.os.tag == .freestanding;
     const artifact = add_wasm(b, "uWebZockets", target, optimize, version, shared_memory);
@@ -70,7 +70,7 @@ fn add_wasm(
     b: *std.Build,
     name: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     version: std.SemanticVersion,
     shared_memory: bool,
 ) *std.Build.Step.Compile {

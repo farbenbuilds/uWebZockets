@@ -13,7 +13,7 @@ https://www.rfc-editor.org/rfc/rfc4013
 License: https://www.unicode.org/license.txt (licenses/unicode_data.txt).
 
 Run from any directory:
-python3 misc/generate_sql_unicode.py --zig /path/to/zig-0.16.0
+python3 misc/generate_sql_unicode.py --zig /path/to/zig-0.17.0
 """
 
 import argparse
@@ -111,7 +111,7 @@ def collect_tables():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--zig", default="zig", help="Zig 0.16.0 formatter executable")
+    parser.add_argument("--zig", default="zig", help="Zig 0.17.0 formatter executable")
     args = parser.parse_args()
     target = Path(__file__).resolve().parents[1] / "src/sql/unicode_3_2.zig"
     with target.open("w", encoding="utf-8") as output:

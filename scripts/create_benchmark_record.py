@@ -56,6 +56,9 @@ def parse_args():
     parser.add_argument("--cpu-model", required=True)
     parser.add_argument("--kernel", required=True)
     parser.add_argument("--zig-version", required=True)
+    parser.add_argument("--baseline-zig-version", required=True)
+    parser.add_argument("--candidate-build-optimize", choices=("ReleaseFast", "fast"), required=True)
+    parser.add_argument("--baseline-build-optimize", choices=("ReleaseFast", "fast"), required=True)
     parser.add_argument("--nix-version", required=True)
     parser.add_argument("--wrk-version", required=True)
     return parser.parse_args()
@@ -92,6 +95,8 @@ def main():
         "methodology": {
             "contract_sha256": sha256_file(args.contract),
             "build_optimize": contract["BUILD_OPTIMIZE"],
+            "candidate_build_optimize": args.candidate_build_optimize,
+            "baseline_build_optimize": args.baseline_build_optimize,
             "server_binary": "hello_world",
             "execution_order": ["candidate", "baseline"],
             "wrk": {
@@ -125,6 +130,7 @@ def main():
         },
         "toolchain": {
             "zig_version": args.zig_version,
+            "baseline_zig_version": args.baseline_zig_version,
             "nix_version": args.nix_version,
             "wrk_version": args.wrk_version,
         },

@@ -451,7 +451,8 @@ fn write_all(io: std.Io, handle: net.Socket.Handle, bytes: []const u8) bool {
     var offset: usize = 0;
     while (offset < bytes.len) {
         // The trailing pattern slice is not written because `splat` is zero.
-        const written = io.vtable.netWrite(io.userdata, handle, bytes[offset..], &.{""}, 0) catch return false;
+        const result = io.operate(.{ .net_write = .{ .socket_handle = handle, .data = &.{bytes[offset..]} } }) catch return false;
+        const written = result.net_write catch return false;
         if (written == 0) return false;
         offset += written;
     }
@@ -464,7 +465,8 @@ fn read_request_head(io: std.Io, handle: net.Socket.Handle) bool {
     var total: usize = 0;
     while (total < buffer.len) {
         var data = [1][]u8{buffer[total..]};
-        const read = io.vtable.netRead(io.userdata, handle, &data) catch return false;
+        const result = io.operate(.{ .net_read = .{ .socket_handle = handle, .data = &data } }) catch return false;
+        const read = (result.net_read catch return false).data_len;
         if (read == 0) return false;
         total += read;
         if (std.mem.indexOf(u8, buffer[0..total], "\r\n\r\n") != null) return true;
@@ -719,7 +721,8 @@ fn bio_flush(io: std.Io, handle: net.Socket.Handle, outgoing: *c.BIO) bool {
 fn bio_fill(io: std.Io, handle: net.Socket.Handle, incoming: *c.BIO) bool {
     var buffer: [tls_bio_bytes]u8 = undefined;
     var data = [1][]u8{&buffer};
-    const read = io.vtable.netRead(io.userdata, handle, &data) catch return false;
+    const result = io.operate(.{ .net_read = .{ .socket_handle = handle, .data = &data } }) catch return false;
+    const read = (result.net_read catch return false).data_len;
     if (read == 0) return false;
 
     var offset: usize = 0;

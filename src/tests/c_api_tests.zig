@@ -262,7 +262,7 @@ test "C errors classify invalid listener and pubsub input" {
         uwz_websocket_subscribe(&socket, c_slice("")),
     );
 
-    var long_topic = [_]u8{'x'} ** (support.ws_pubsub.max_topic_length + 1);
+    var long_topic = @as([(support.ws_pubsub.max_topic_length + 1)]u8, @splat('x'));
     try std.testing.expectEqual(
         invalid_argument,
         uwz_websocket_subscribe(&socket, c_slice(&long_topic)),

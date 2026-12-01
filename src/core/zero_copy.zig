@@ -94,8 +94,8 @@ fn send_file_darwin(
         return @intCast(transferred);
     }
     return switch (std.c._errno().*) {
-        @intFromEnum(std.c.E.AGAIN), @intFromEnum(std.c.E.INTR) => error.WouldBlock,
-        @intFromEnum(std.c.E.BADF) => error.InvalidFileDescriptor,
+        @backingInt(std.c.E.AGAIN), @backingInt(std.c.E.INTR) => error.WouldBlock,
+        @backingInt(std.c.E.BADF) => error.InvalidFileDescriptor,
         else => error.SyscallFailed,
     };
 }

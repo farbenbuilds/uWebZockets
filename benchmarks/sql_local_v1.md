@@ -49,7 +49,7 @@ ownership is checked against the child process before loading it.
 
 ## Reproduction
 
-Install Zig 0.16.0, wrk, curl, Python 3, and normal Linux process tools. These
+Install Zig 0.17.0, wrk, curl, Python 3, and normal Linux process tools. These
 are benchmark tools; no new tool is required to build the SQL library.
 Supply a seeded PostgreSQL database using [`../examples/sql/world.sql`](../examples/sql/world.sql).
 Set `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, and `PGPASSWORD` through the

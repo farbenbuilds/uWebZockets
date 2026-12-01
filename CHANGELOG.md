@@ -16,6 +16,14 @@ uses Semantic Versioning.
 
 ### Changed
 
+- Migrated the build and required compiler to Zig 0.17.0. Update the compiler
+  before repinning this release and use `-Doptimize=safe` or
+  `-Doptimize=fast` in place of the previous release-mode spellings. The
+  `uwz/zig-0.17` libxev integration pin carries the Windows and kqueue fixes
+  forward. Existing Zig 0.16 consumers can keep their previous release pin.
+- Pass the original aligned allocation to `App.init_from_slab`, or preserve
+  its aligned slice type through fields and helpers. Zig 0.17 checks that
+  teardown uses the allocator's original size and alignment.
 - HTTP/2 profiles can write DATA and trailers while a request is streaming,
   with bounded backpressure and stream cancellation callbacks.
 

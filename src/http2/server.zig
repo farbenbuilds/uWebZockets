@@ -163,32 +163,32 @@ pub fn server_session(comptime max_streams: usize) type {
         response_header_stride: usize = 0,
         profile_runtime: ?*ProfileRuntime = null,
 
-        request_storage_lengths: [max_streams]usize = .{0} ** max_streams,
-        body_lengths: [max_streams]usize = .{0} ** max_streams,
+        request_storage_lengths: [max_streams]usize = @splat(0),
+        body_lengths: [max_streams]usize = @splat(0),
         /// Runtime request-body ceiling applied by `ServerConfig.max_body_size`.
         /// The carved `body_stride` remains the hard upper bound.
         request_body_limit: usize = 0,
-        pending_header_lengths: [max_streams]usize = .{0} ** max_streams,
-        pending_body_lengths: [max_streams]usize = .{0} ** max_streams,
-        pending_body_offsets: [max_streams]usize = .{0} ** max_streams,
-        expected_content_lengths: [max_streams]?usize = .{null} ** max_streams,
-        headers_ready: [max_streams]bool = .{false} ** max_streams,
-        streaming: [max_streams]bool = .{false} ** max_streams,
-        streaming_middleware_header_lengths: [max_streams]u16 = .{0} ** max_streams,
-        streaming_paused: [max_streams]bool = .{false} ** max_streams,
-        streaming_end_pending: [max_streams]bool = .{false} ** max_streams,
-        streaming_pending_lengths: [max_streams]usize = .{0} ** max_streams,
-        streaming_pending_credits: [max_streams]u32 = .{0} ** max_streams,
+        pending_header_lengths: [max_streams]usize = @splat(0),
+        pending_body_lengths: [max_streams]usize = @splat(0),
+        pending_body_offsets: [max_streams]usize = @splat(0),
+        expected_content_lengths: [max_streams]?usize = @splat(null),
+        headers_ready: [max_streams]bool = @splat(false),
+        streaming: [max_streams]bool = @splat(false),
+        streaming_middleware_header_lengths: [max_streams]u16 = @splat(0),
+        streaming_paused: [max_streams]bool = @splat(false),
+        streaming_end_pending: [max_streams]bool = @splat(false),
+        streaming_pending_lengths: [max_streams]usize = @splat(0),
+        streaming_pending_credits: [max_streams]u32 = @splat(0),
         // Tracks whether the initial header block was seen, so a second HEADERS
         // section is treated as trailers instead of a fresh request.
-        initial_seen: [max_streams]bool = .{false} ** max_streams,
-        dispatched: [max_streams]bool = .{false} ** max_streams,
-        callback_active: [max_streams]bool = .{false} ** max_streams,
-        response_started: [max_streams]bool = .{false} ** max_streams,
-        pending_header_ready: [max_streams]bool = .{false} ** max_streams,
-        pending_response_active: [max_streams]bool = .{false} ** max_streams,
-        pending_stream_end: [max_streams]bool = .{false} ** max_streams,
-        stream_write_retry_required: [max_streams]bool = .{false} ** max_streams,
+        initial_seen: [max_streams]bool = @splat(false),
+        dispatched: [max_streams]bool = @splat(false),
+        callback_active: [max_streams]bool = @splat(false),
+        response_started: [max_streams]bool = @splat(false),
+        pending_header_ready: [max_streams]bool = @splat(false),
+        pending_response_active: [max_streams]bool = @splat(false),
+        pending_stream_end: [max_streams]bool = @splat(false),
+        stream_write_retry_required: [max_streams]bool = @splat(false),
         pending_resets: [max_streams]PendingReset = undefined,
         pending_reset_head: usize = 0,
         pending_reset_count: usize = 0,
@@ -624,7 +624,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 return;
             };
             if (!self.connection.peer_settings_seen and
-                (header.frame_type != @intFromEnum(connection_module.FrameType.settings) or
+                (header.frame_type != @backingInt(connection_module.FrameType.settings) or
                     header.flags & 0x1 != 0))
             {
                 try self.send_goaway(.protocol_error, callbacks);
@@ -633,7 +633,7 @@ pub fn server_session(comptime max_streams: usize) type {
 
             const event = self.connection.receive_frame(frame) catch |err| {
                 try self.handle_frame_error(header.stream_id, err, callbacks);
-                if (err == error.StreamFlowControlError and header.frame_type == @intFromEnum(connection_module.FrameType.data)) {
+                if (err == error.StreamFlowControlError and header.frame_type == @backingInt(connection_module.FrameType.data)) {
                     try self.acknowledge_rejected_data(header.payload_length, callbacks);
                 }
                 return;
@@ -1619,7 +1619,7 @@ pub fn server_session(comptime max_streams: usize) type {
             while (self.pending_reset_count != 0) {
                 const pending = self.pending_resets[self.pending_reset_head];
                 var payload: [4]u8 = undefined;
-                std.mem.writeInt(u32, &payload, @intFromEnum(pending.code), .big);
+                std.mem.writeInt(u32, &payload, @backingInt(pending.code), .big);
                 self.send_frame(.rst_stream, 0, pending.stream_id, &payload, callbacks) catch |err| {
                     if (err == error.WouldBlock) return false;
                     return err;
@@ -1635,7 +1635,7 @@ pub fn server_session(comptime max_streams: usize) type {
             self.closed = true;
             var payload: [8]u8 = undefined;
             std.mem.writeInt(u32, payload[0..4], self.connection.highest_peer_stream_id, .big);
-            std.mem.writeInt(u32, payload[4..8], @intFromEnum(code), .big);
+            std.mem.writeInt(u32, payload[4..8], @backingInt(code), .big);
             try self.send_frame(.goaway, 0, 0, &payload, callbacks);
         }
 
@@ -1696,7 +1696,7 @@ pub fn server_session(comptime max_streams: usize) type {
             var frame_header: [9]u8 = undefined;
             try (connection_module.FrameHeader{
                 .payload_length = @intCast(payload.len),
-                .frame_type = @intFromEnum(frame_type),
+                .frame_type = @backingInt(frame_type),
                 .flags = flags,
                 .stream_id = stream_id,
             }).encode(&frame_header);

@@ -17,7 +17,7 @@ pub fn load(init: std.process.Init) !uz.sql.Config {
         .password = environment.get("PGPASSWORD") orelse "",
         .allow_plaintext = plaintext,
         .tls = if (ca_path) |path| .{
-            .ca_path = try init.arena.allocator().dupeZ(u8, path),
+            .ca_path = try init.arena.allocator().dupeSentinel(u8, path, 0),
             .server_name = environment.get("PGSSLSERVERNAME") orelse host,
         } else null,
         .limits = .{ .max_rows = 512, .max_message_bytes = 64 * 1024, .max_response_bytes = 128 * 1024 },

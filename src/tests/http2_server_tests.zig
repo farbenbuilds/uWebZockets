@@ -281,15 +281,15 @@ const FlowState = struct {
         const self: *FlowState = @ptrCast(@alignCast(context));
         if (parts.len == 0 or parts[0].len != 9) return error.InvalidFrame;
         const header = try http2.FrameHeader.parse(parts[0][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream) and
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream) and
             self.reset_write_failure) return error.TestWriteFailure;
-        if ((header.frame_type == @intFromEnum(http2.FrameType.headers) or
-            header.frame_type == @intFromEnum(http2.FrameType.data)) and
+        if ((header.frame_type == @backingInt(http2.FrameType.headers) or
+            header.frame_type == @backingInt(http2.FrameType.data)) and
             header.payload_length > self.max_frame_payload)
         {
             return error.WouldBlock;
         }
-        if (header.frame_type == @intFromEnum(http2.FrameType.data)) {
+        if (header.frame_type == @backingInt(http2.FrameType.data)) {
             self.data_write_attempts += 1;
             switch (self.behavior) {
                 .accept => {},
@@ -355,7 +355,7 @@ fn append_frame(
     var frame_header: [9]u8 = undefined;
     try (http2.FrameHeader{
         .payload_length = @intCast(payload.len),
-        .frame_type = @intFromEnum(frame_type),
+        .frame_type = @backingInt(frame_type),
         .flags = flags,
         .stream_id = stream_id,
     }).encode(&frame_header);
@@ -377,12 +377,12 @@ fn reset_count(
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream) and
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream) and
             header.stream_id == stream_id)
         {
             if (header.payload_length != 4) return error.InvalidFrameSize;
             const payload = output[offset + 9 ..][0..4];
-            if (std.mem.readInt(u32, payload, .big) == @intFromEnum(code)) count += 1;
+            if (std.mem.readInt(u32, payload, .big) == @backingInt(code)) count += 1;
         }
         offset += frame_length;
     }
@@ -401,7 +401,7 @@ fn frame_count(
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(frame_type) and
+        if (header.frame_type == @backingInt(frame_type) and
             header.stream_id == stream_id)
         {
             count += 1;
@@ -419,7 +419,7 @@ fn goaway_code(output: []const u8) !?u32 {
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.goaway)) {
+        if (header.frame_type == @backingInt(http2.FrameType.goaway)) {
             if (header.payload_length < 8) return error.InvalidFrameSize;
             return std.mem.readInt(u32, output[offset + 9 + 4 ..][0..4], .big);
         }
@@ -448,7 +448,7 @@ fn collect_data_frames(
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.data) and
+        if (header.frame_type == @backingInt(http2.FrameType.data) and
             header.stream_id == stream_id)
         {
             if (header.payload_length > bytes.len - result.bytes_length) {
@@ -559,12 +559,12 @@ test "http2 server: interleaved streams dispatch router and encode responses" {
     while (offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[offset..][0..9]);
         const payload = state.output[offset + 9 .. offset + 9 + header.payload_length];
-        if (header.frame_type == @intFromEnum(http2.FrameType.headers) and
+        if (header.frame_type == @backingInt(http2.FrameType.headers) and
             header.stream_id != 0)
         {
             response_headers += 1;
         }
-        if (header.frame_type == @intFromEnum(http2.FrameType.data)) {
+        if (header.frame_type == @backingInt(http2.FrameType.data)) {
             response_data += 1;
             if (header.stream_id == 3) saw_three = std.mem.eql(u8, payload, "three");
             if (header.stream_id == 1) saw_one = std.mem.eql(u8, payload, "one");
@@ -799,7 +799,7 @@ test "http2 server: skipped lower stream id is a connection error" {
     try std.testing.expect(session.is_closed());
     try std.testing.expectEqual(@as(usize, 1), state.dispatch_count);
     try std.testing.expectEqual(
-        @as(?u32, @intFromEnum(http2_server.ErrorCode.protocol_error)),
+        @as(?u32, @backingInt(http2_server.ErrorCode.protocol_error)),
         try goaway_code(state.output[0..state.output_length]),
     );
     try std.testing.expectEqual(
@@ -1681,7 +1681,7 @@ test "http2 server: first peer frame must be non-ack settings" {
     try std.testing.expect(session.is_closed());
 
     const settings = try http2.FrameHeader.parse(state.output[0..9]);
-    try std.testing.expectEqual(@intFromEnum(http2.FrameType.settings), settings.frame_type);
+    try std.testing.expectEqual(@backingInt(http2.FrameType.settings), settings.frame_type);
     var setting_offset: usize = 9;
     var found_connect_protocol = false;
     while (setting_offset < 9 + settings.payload_length) : (setting_offset += 6) {
@@ -1697,10 +1697,10 @@ test "http2 server: first peer frame must be non-ack settings" {
     try std.testing.expect(found_connect_protocol);
     const goaway_offset = 9 + settings.payload_length;
     const goaway = try http2.FrameHeader.parse(state.output[goaway_offset..][0..9]);
-    try std.testing.expectEqual(@intFromEnum(http2.FrameType.goaway), goaway.frame_type);
+    try std.testing.expectEqual(@backingInt(http2.FrameType.goaway), goaway.frame_type);
     const code_offset = goaway_offset + 9 + 4;
     try std.testing.expectEqual(
-        @intFromEnum(http2_server.ErrorCode.protocol_error),
+        @backingInt(http2_server.ErrorCode.protocol_error),
         std.mem.readInt(u32, state.output[code_offset..][0..4], .big),
     );
 }
@@ -1832,7 +1832,7 @@ test "http2 server: content length is unique numeric and exact" {
     var reset_frame_count: usize = 0;
     while (output_offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[output_offset..][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream)) {
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream)) {
             reset_frame_count += 1;
         }
         output_offset += 9 + header.payload_length;
@@ -1997,7 +1997,7 @@ test "http2 server: extended CONNECT data requires an accepted tunnel" {
     var reset_seen = false;
     while (output_offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[output_offset..][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream)) {
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream)) {
             reset_seen = true;
         }
         output_offset += 9 + header.payload_length;
@@ -2671,7 +2671,7 @@ test "http2: stream reset before completion emits no request record" {
     try std.testing.expect(conn.h2_stream_producers[0] != null);
 
     var cancel: [4]u8 = undefined;
-    std.mem.writeInt(u32, &cancel, @intFromEnum(http2_server.ErrorCode.cancel), .big);
+    std.mem.writeInt(u32, &cancel, @backingInt(http2_server.ErrorCode.cancel), .big);
     input_length = 0;
     try append_frame(&input, &input_length, .rst_stream, 0, 1, &cancel);
     try conn.h2.receive(input[0..input_length], conn.http2_callbacks());
@@ -2997,7 +2997,7 @@ test "http2: configured response header capacity accepts wide headers" {
             for (0..60) |index| {
                 const line = try std.fmt.bufPrint(
                     headers[length..],
-                    "X-Wide-{d:0>2}: " ++ ("v" ** 100) ++ "\r\n",
+                    "X-Wide-{d:0>2}: " ++ (@import("test_support").repeat_fixture("v", 100)) ++ "\r\n",
                     .{index},
                 );
                 length += line.len;
@@ -3029,7 +3029,7 @@ test "http2: configured response header capacity accepts wide headers" {
     var saw_wide_headers = false;
     while (offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[offset..][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.headers) and
+        if (header.frame_type == @backingInt(http2.FrameType.headers) and
             header.stream_id == 1)
         {
             try std.testing.expect(header.payload_length > 4 * 1024);
@@ -3174,7 +3174,7 @@ fn find_headers_block(output: []const u8, stream_id: u32) ![]const u8 {
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.headers) and
+        if (header.frame_type == @backingInt(http2.FrameType.headers) and
             header.stream_id == stream_id)
         {
             return output[offset + 9 .. offset + frame_length];
@@ -3476,7 +3476,7 @@ test "http2 server: advertises the configured dynamic table capacity" {
 
     const settings = try http2.FrameHeader.parse(state.output[0..9]);
     try std.testing.expectEqual(
-        @intFromEnum(http2.FrameType.settings),
+        @backingInt(http2.FrameType.settings),
         settings.frame_type,
     );
     var offset: usize = 9;
@@ -3888,7 +3888,7 @@ test "http2 server: streaming expect sends an interim 100 response" {
     var interim = false;
     while (offset + 9 <= state.output_length) {
         const header = try support.http2.FrameHeader.parse(state.output[offset..][0..9]);
-        if (header.frame_type == @intFromEnum(support.http2.FrameType.headers) and header.stream_id == 1) {
+        if (header.frame_type == @backingInt(support.http2.FrameType.headers) and header.stream_id == 1) {
             interim = true;
             break;
         }
@@ -4238,7 +4238,7 @@ test "http2 profile: RST_STREAM and connection reuse invalidate output tokens ex
     try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
     try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
     const first = state.token.?;
-    const canceled = [4]u8{ 0, 0, 0, @intFromEnum(http2_server.ErrorCode.cancel) };
+    const canceled = [4]u8{ 0, 0, 0, @backingInt(http2_server.ErrorCode.cancel) };
     try profile_receive_frame(&session, callbacks, .rst_stream, 0, 1, &canceled);
     try std.testing.expectEqual(@as(usize, 1), state.closes);
     try std.testing.expectEqual(@as(?profile.CloseReason, .reset), state.reason);

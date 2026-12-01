@@ -272,7 +272,7 @@ test "datagram ring: metadata and payload storage stay disjoint" {
     var session_ids: [capacity]u64 = .{ 0xDEAD, 0xBEEF };
     var sequence_numbers: [capacity]u64 = .{ 0xCAFE, 0xF00D };
     var payload_lengths: [capacity]u32 = .{ 0, 0 };
-    var payload_storage: [capacity * stride]u8 = [_]u8{0xEE} ** (capacity * stride);
+    var payload_storage: [capacity * stride]u8 = @as([(capacity * stride)]u8, @splat(0xEE));
 
     var ring = try DatagramRing.init(
         &session_ids,
@@ -457,7 +457,7 @@ test "datagram ring: clear_session handles empty no-match and all-match queues" 
     var session_ids: [capacity]u64 = undefined;
     var sequence_numbers: [capacity]u64 = undefined;
     var payload_lengths: [capacity]u32 = undefined;
-    var payload_storage: [capacity * stride]u8 = [_]u8{0xEE} ** (capacity * stride);
+    var payload_storage: [capacity * stride]u8 = @as([(capacity * stride)]u8, @splat(0xEE));
     var ring = try DatagramRing.init(
         &session_ids,
         &sequence_numbers,

@@ -6,7 +6,7 @@ const max_data: u64 = (1 << 62) - 1;
 const max_streams: u64 = 1 << 60;
 
 test "WebTransport early debt validates slab geometry before mutation" {
-    var entries = [_]early.Entry{.{}} ** 4;
+    var entries = @as([4]early.Entry, @splat(.{}));
     entries[0].key.session_id = 12;
     const before = entries;
     try testing.expectError(error.InvalidConnectionLimit, early.Store.init(&entries, 0));

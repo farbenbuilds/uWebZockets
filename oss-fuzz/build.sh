@@ -16,7 +16,7 @@ esac
 
 cd "$project_dir"
 zig build oss-fuzz-objects \
-    -Doptimize=ReleaseSafe \
+    -Doptimize=safe \
     --prefix "$install_dir"
 
 # Zig's -ffuzz counters need a registration hook for the external libFuzzer

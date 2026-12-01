@@ -74,7 +74,7 @@ test "sql postgres: query chunks reject missing extra and oversized result sets"
     try std.testing.expectError(error.InvalidResult, example.append_query_chunk(&output, 1, chunk.params[0..1], &.{}));
     try std.testing.expectError(error.InvalidResult, example.append_query_chunk(&output, 1, chunk.params[0..1], chunk.results[0..2]));
     try std.testing.expectError(error.InvalidResult, example.append_query_chunk(&output, 1, &.{}, &.{}));
-    const too_many_params = [_]sql.Param{.{ .value = .{ .int4 = 1 } }} ** (batch_capacity + 1);
+    const too_many_params = @as([(batch_capacity + 1)]sql.Param, @splat(.{ .value = .{ .int4 = 1 } }));
     var too_many_results: [batch_capacity + 1]sql.ResultSet = undefined;
     @memset(&too_many_results, chunk.results[0]);
     try std.testing.expectError(error.InvalidResult, example.append_query_chunk(&output, 1, &too_many_params, &too_many_results));

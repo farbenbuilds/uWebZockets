@@ -148,5 +148,5 @@ pub fn required_env(comptime name: []const u8) ![]u8 {
 pub fn required_env_z(comptime name: []const u8) ![:0]u8 {
     const value = try required_env(name);
     defer std.testing.allocator.free(value);
-    return std.testing.allocator.dupeZ(u8, value);
+    return std.testing.allocator.dupeSentinel(u8, value, 0);
 }

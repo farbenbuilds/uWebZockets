@@ -126,7 +126,7 @@ fn expect_file_refusal(expected: anyerror, output: *response.Response, status: [
 test "file stream: known-length body survives bounded drains and ends the caller" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const body = "bounded-file-" ** 90;
+    const body = @import("test_support").repeat_fixture("bounded-file-", 90);
     const file = try create_file(tmp.dir, "asset", body);
     var caller_owns = true;
     defer if (caller_owns) file.close(std.testing.io);
@@ -320,7 +320,7 @@ test "file stream: direct buffered begin validates scratch and range bounds" {
 test "file stream: a ring-filling final body drains before the next pipelined head" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const body = [_]u8{0x7b} ** 216;
+    const body = @as([216]u8, @splat(0x7b));
     const file = try create_file(tmp.dir, "asset", &body);
     var effects = FileIo.init();
     var scratch: [256]u8 = undefined;
@@ -470,7 +470,7 @@ test "file stream: mid-transfer truncation and connection teardown close once" {
     for ([_]bool{ false, true }) |truncate| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-        const file = try create_file(tmp.dir, "asset", "bounded file contents" ** 8);
+        const file = try create_file(tmp.dir, "asset", @import("test_support").repeat_fixture("bounded file contents", 8));
         var caller_owns = true;
         defer if (caller_owns) file.close(std.testing.io);
         const writer = try tmp.dir.openFile(std.testing.io, "asset", .{ .mode = .write_only });
@@ -509,7 +509,7 @@ test "file stream: mid-transfer truncation and connection teardown close once" {
 test "file stream: protocol reset releases ownership before the slot is reused" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const first = try create_file(tmp.dir, "first", "old-file" ** 8);
+    const first = try create_file(tmp.dir, "first", @import("test_support").repeat_fixture("old-file", 8));
     var owns_first = true;
     defer if (owns_first) first.close(std.testing.io);
     const second = try create_file(tmp.dir, "second", "new-file");

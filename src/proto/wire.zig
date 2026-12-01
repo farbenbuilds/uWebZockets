@@ -126,5 +126,5 @@ pub fn write_value(dst: []u8, value: Value) void {
 }
 
 pub fn field_key(number: u29, kind: WireType) u32 {
-    return (@as(u32, number) << 3) | @intFromEnum(kind);
+    return (@as(u32, number) << 3) | @backingInt(kind);
 }

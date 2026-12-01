@@ -29,13 +29,13 @@ const source_list_limit = 8 * 1024 * 1024;
 pub fn build(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     sanitizer: sanitizers.Config,
 ) Artifacts {
     const dependency = b.dependency("boringssl", .{});
     const root = dependency.path("");
     const include_root = root.path(b, "include");
-    const lists = read_sources(b, dependency.path("gen/sources.json"));
+    const lists = read_sources(b, dependency);
     const is_windows = target.result.os.tag == .windows;
     // Upstream disables assembly on Windows and under MemorySanitizer, where
     // un-instrumented assembly would violate the sanitizer's shadow state.
@@ -44,7 +44,7 @@ pub fn build(
     var definitions: std.ArrayList([]const u8) = .empty;
     definitions.append(b.allocator, "-DBORINGSSL_IMPLEMENTATION") catch @panic("out of memory");
     append_platform_definitions(b, &definitions, target, disable_asm);
-    if (optimize != .Debug) {
+    if (optimize != .debug) {
         definitions.append(b.allocator, "-DNDEBUG") catch @panic("out of memory");
     }
 
@@ -112,8 +112,10 @@ pub fn build(
     };
 }
 
-fn read_sources(b: *std.Build, sources_path: std.Build.LazyPath) Sources {
-    const path = sources_path.getPath(b);
+fn read_sources(b: *std.Build, dependency: *std.Build.Dependency) Sources {
+    const relative_path = "gen/sources.json";
+    const path = dependency.builder.root.joinString(b.allocator, relative_path) catch @panic("out of memory");
+    b.dependOnFileContents(dependency.path(relative_path));
     const bytes = std.Io.Dir.cwd().readFileAlloc(
         b.graph.io,
         path,

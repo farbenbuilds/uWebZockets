@@ -123,7 +123,7 @@ pub fn decode_columns(payload: []const u8, storage: []types.Column, limits: type
         column.* = .{
             .name = name,
             .oid = std.mem.readInt(u32, payload[offset + 6 ..][0..4], .big),
-            .format = @enumFromInt(format),
+            .format = @fromBackingInt(@intCast(format)),
         };
         offset += 18;
     }
@@ -204,7 +204,7 @@ fn decode_numeric(bytes: []const u8) SqlError!types.Numeric {
     const sign = std.enums.fromInt(types.NumericSign, std.mem.readInt(u16, bytes[4..6], .big)) orelse return error.InvalidValue;
     const scale = std.mem.readInt(u16, bytes[6..8], .big);
     if (scale > 16383) return error.InvalidValue;
-    if (@intFromEnum(sign) >= 0xc000 and count != 0) return error.InvalidValue;
+    if (@backingInt(sign) >= 0xc000 and count != 0) return error.InvalidValue;
     var offset: usize = 8;
     while (offset < bytes.len) : (offset += 2) {
         if (std.mem.readInt(u16, bytes[offset..][0..2], .big) >= 10000) return error.InvalidValue;

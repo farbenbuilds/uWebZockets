@@ -245,9 +245,9 @@ pub fn push_bookkeeping(comptime capacity: usize) type {
         const Self = @This();
 
         /// Push IDs indexed by slot; callers must not mutate this storage.
-        push_ids: [capacity]u64 = .{0} ** capacity,
+        push_ids: [capacity]u64 = @splat(0),
         /// Lifecycle states parallel to `push_ids`; callers must not mutate them.
-        states: [capacity]PushState = .{.reserved} ** capacity,
+        states: [capacity]PushState = @splat(.reserved),
         /// Embedded free-slot stack initialized by `init`.
         free_indices: [capacity]usize = undefined,
         /// Slots currently assigned to active push IDs.

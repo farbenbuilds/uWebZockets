@@ -13,7 +13,7 @@ pub const Steps = struct {
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     module: *std.Build.Module,
     library: *std.Build.Step.Compile,
     archive_check: ?*std.Build.Step.Run,
@@ -136,7 +136,8 @@ pub fn inject(
     test_compile_step.dependOn(&centralized_tests.step);
     if (archive_check) |check| test_compile_step.dependOn(&check.step);
     protocol_modules.add_tests(b, target, optimize, sanitizer, test_support, protocol_packages.proto, test_filters, unit_test_step, test_step, test_compile_step);
-    const protocol_import_check = b.addSystemCommand(&.{ "sh", b.pathFromRoot("scripts/check_protocol_imports.sh") });
+    const protocol_import_check = b.addSystemCommand(&.{"sh"});
+    protocol_import_check.addFileArg(b.path("scripts/check_protocol_imports.sh"));
     b.step("check-protocol-imports", "Check the optional protocol dependency direction").dependOn(&protocol_import_check.step);
     const template_checks = add_template_rejections(b, target, optimize);
     test_step.dependOn(template_checks);
@@ -168,7 +169,7 @@ const TemplateRejection = struct {
 fn add_template_rejections(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) *std.Build.Step {
     const check = b.step("test-template-compile-errors", "Reject invalid HTML templates and model fields");
     const template = b.createModule(.{
@@ -215,7 +216,7 @@ fn add_compliance_server(
     source: []const u8,
     description: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     module: *std.Build.Module,
     sanitizer: sanitizers.Config,
 ) void {
@@ -237,7 +238,7 @@ fn add_compliance_server(
 fn add_autobahn_verify(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     test_step: *std.Build.Step,
     test_compile_step: *std.Build.Step,
 ) void {
@@ -267,7 +268,7 @@ fn add_autobahn_verify(
 fn add_c_api_smoke(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     library: *std.Build.Step.Compile,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
@@ -313,7 +314,7 @@ fn add_c_api_smoke(
 fn add_cpp_header_check(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     test_step: *std.Build.Step,
     test_compile_step: *std.Build.Step,
 ) void {
@@ -335,7 +336,7 @@ fn add_cpp_header_check(
 fn add_msan_smoke(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     library: *std.Build.Step.Compile,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,

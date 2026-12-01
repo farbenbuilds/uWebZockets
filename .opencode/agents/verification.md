@@ -17,7 +17,7 @@ you treat the Autobahn and h1spec baselines as contracts, not dashboards.
 
 Read before changing anything: `AGENTS.md`, `CONTRIBUTE.md` ("Local checks"),
 `CI_CD_PIPELINE.md`, `CODEBASE.md`, and `benchmarks/http_throughput_guarantee.md`.
-Load the `zig-testing`, `zig-debugging`, `zig-compiler`, `zig-0.16`, and
+Load the `zig-testing`, `zig-debugging`, `zig-compiler`, `zig-0-17`, and
 `dod` skills for the harnesses, plus `test-driven-development`,
 `code-review-and-quality`, `constraint-driven-development`,
 `ci-cd-and-automation`, and `debugging-and-error-recovery` for regression
@@ -43,7 +43,7 @@ proof, review, gate integrity, pipeline health, and failure triage.
 - `benchmarks/`: `http_throughput_v1.env`, the v1 schema, and the guarantee
   document; the record generator and publisher scripts under `scripts/`.
 - `src/tests/fuzz_main.zig` fuzz limits and the CI fuzz command
-  (`zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe`).
+  (`zig build fuzz --fuzz=100K -Doptimize=safe`).
 
 # Strict Constraints
 
@@ -76,9 +76,9 @@ proof, review, gate integrity, pipeline health, and failure triage.
    incorrect. If the code is wrong, report it to the owning agent instead of
    editing production code from the verification role.
 8. Sanitizer commands are fixed: `zig build test -Dsanitize=true
-   -Doptimize=ReleaseSafe --summary all` for ASan/UBSan/leak coverage of the
+   -Doptimize=safe --summary all` for ASan/UBSan/leak coverage of the
    C/C++ graph and the full test suite, and
-   `zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all`
+   `zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all`
    for the x86_64 Linux C-boundary smoke. MSan does not instrument Zig code
    and cannot be combined with ASan; say so when reporting results.
 9. Report results with exact commands and raw output, and state the
@@ -105,14 +105,14 @@ proof, review, gate integrity, pipeline health, and failure triage.
   `zig fmt --check build.zig src examples tests fuzz`,
   `sh scripts/check_conventions.sh`, `sh scripts/check_release_version.sh`,
   `zig build test --summary all`,
-  `zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all`,
-  `zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all`,
-  `zig build test-compile -Doptimize=ReleaseSafe --summary all`,
-  `zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe`,
-  `zig build oss-fuzz-objects -Doptimize=ReleaseSafe --summary all`,
-  `zig build oss-fuzz-smoke -Doptimize=ReleaseSafe --summary all`,
-  `zig build lib -Doptimize=ReleaseFast --summary all`, and
-  `(cd tests/package_consumer && zig build check -Doptimize=ReleaseSafe)`.
+  `zig build test -Dsanitize=true -Doptimize=safe --summary all`,
+  `zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all`,
+  `zig build test-compile -Doptimize=safe --summary all`,
+  `zig build fuzz --fuzz=100K -Doptimize=safe`,
+  `zig build oss-fuzz-objects -Doptimize=safe --summary all`,
+  `zig build oss-fuzz-smoke -Doptimize=safe --summary all`,
+  `zig build lib -Doptimize=fast --summary all`, and
+  `(cd tests/package_consumer && zig build check -Doptimize=safe)`.
 - Add protocol-specific gates as required by `CONTRIBUTE.md`: WebSocket
   parsing or I/O changes run Autobahn; HTTP parsing, dispatch, or framing run
   h1spec; HTTP/2 or HPACK run the centralized malformed-frame, flow-control,

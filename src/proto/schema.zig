@@ -150,8 +150,8 @@ fn validate_kind(comptime T: type, comptime kind: Kind) void {
 
 fn validate_oneof(comptime T: type, comptime field_name: []const u8) void {
     const Choice = optional_child(@FieldType(T, field_name));
-    for (@typeInfo(Choice).@"union".fields) |branch| {
-        if (!oneof_branch_mapped(T.proto_fields, field_name, branch.name)) {
+    for (@typeInfo(Choice).@"union".field_names) |branch| {
+        if (!oneof_branch_mapped(T.proto_fields, field_name, branch)) {
             @compileError("protobuf oneof requires one field number for each Zig union branch");
         }
     }

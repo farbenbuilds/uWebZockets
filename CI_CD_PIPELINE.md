@@ -10,9 +10,9 @@ it is not a proof that all memory or security defects are absent.
 | Workflow | Trigger | Environment | Purpose |
 | --- | --- | --- | --- |
 | `lint.yml` | pushes and pull requests to `main`, manual | `Linting` | Zig formatting and repository conventions |
-| `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, ReleaseSafe, and ReleaseFast verification |
-| `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in ReleaseSafe and ASan/UBSan modes |
-| `windows.yml` | manual, reusable from tagged publishing | `Testing` | Native `x86_64-windows-gnu` ReleaseSafe compilation, static-library build, and runtime test suite |
+| `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
+| `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
+| `windows.yml` | manual, reusable from tagged publishing | `Testing` | Native `x86_64-windows-gnu` safe compilation, static-library build, and runtime test suite |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
@@ -33,7 +33,7 @@ uses the same approach for its candidate and baseline checkouts.
 
 ## Lint
 
-The lint job installs Zig 0.16.0 directly instead of entering the Nix
+The lint job installs Zig 0.17.0 directly instead of entering the Nix
 development shell, and uses the runner's ripgrep for the convention scan
 (installing it only if absent). It runs:
 
@@ -61,21 +61,21 @@ and the dependency-fork policy remain repository files.
 ## Unit and build verification
 
 The test workflow fans the checks out into parallel jobs: Debug tests, ASan and
-UBSan, MemorySanitizer, ReleaseSafe compilation, the downstream package
-consumer, the bounded fuzz run, and ReleaseFast artifacts. Each job checks out
+UBSan, MemorySanitizer, safe compilation, the downstream package
+consumer, the bounded fuzz run, and fast artifacts. Each job checks out
 the h1spec submodule and restores the shared build cache before entering the Nix
 development shell. A final `Checks & Tests` job aggregates the parallel results,
 so one status reflects the whole workflow. The jobs run:
 
 ```sh
 zig build test --summary all
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build oss-fuzz-objects -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
-(cd tests/package_consumer && zig build check -Doptimize=ReleaseSafe)
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build fuzz --fuzz=100K -Doptimize=safe
+zig build oss-fuzz-objects -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
+(cd tests/package_consumer && zig build check -Doptimize=safe)
 sh scripts/check_package_paths.sh
 ```
 
@@ -88,7 +88,7 @@ every file the build reads.
 The optional SQL workflow runs `scripts/test_sql.sh` with `-Dsql=true` and
 `-Dsqlite=true`. The harness creates its own digest-pinned PostgreSQL container,
 random credentials, trusted/untrusted test CAs, and Unicode password roles,
-then removes those resources. Its ReleaseSafe and ASan/UBSan jobs require live
+then removes those resources. Its safe and ASan/UBSan jobs require live
 database tests; missing-service skips in the ordinary suite are not integration
 evidence. The runnable SQL examples compile only in the non-sanitized leg because
 their command does not enable sanitizers; the job budget is 45 minutes. SQLite C
@@ -106,12 +106,12 @@ also verifies the filtered optional-backend package. Dedicated `sql-fuzz` and
 `sqlite-fuzz` targets select the new boundary fuzz tests explicitly:
 
 ```sh
-zig build sql-fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build sqlite-fuzz -Dsql=true -Dsqlite=true --fuzz=100K -Doptimize=ReleaseSafe
+zig build sql-fuzz --fuzz=100K -Doptimize=safe
+zig build sqlite-fuzz -Dsql=true -Dsqlite=true --fuzz=100K -Doptimize=safe
 ```
 
 The SQL workflow runs both selectors explicitly. The general fuzz workflow
-also runs `zig build udp-fuzz --fuzz=100K -Doptimize=ReleaseSafe`, so ancillary
+also runs `zig build udp-fuzz --fuzz=100K -Doptimize=safe`, so ancillary
 metadata receives its own coverage run rather than only seed execution in
 the combined test binary.
 
@@ -140,8 +140,8 @@ WebSocket messages. Code that allocates in tests uses leak-detecting test
 allocators where applicable. Most hot-path tests use caller-provided fixed
 storage and therefore allocate nothing to begin with.
 
-ReleaseSafe compiles the same test graph with safety checks and optimization.
-ReleaseFast proves the production static-library graph and all pinned C/C++
+safe compiles the same test graph with safety checks and optimization.
+fast proves the production static-library graph and all pinned C/C++
 dependencies compile at the speed-oriented mode. The downstream fixture proves
 that the published Zig package can be consumed through `b.dependency` without
 repository-relative vendor paths.
@@ -166,7 +166,7 @@ stay enabled.
 ### MemorySanitizer contract (permanent, 2026-10-19)
 
 The dependency-boundary smoke is the permanent MemorySanitizer contract, not an
-interim placeholder. Zig 0.16 emits no MSan instrumentation for Zig code, and
+interim placeholder. Zig 0.17 emits no MSan instrumentation for Zig code, and
 instrumenting BoringSSL would require building and maintaining a second TLS
 toolchain whose runtime and allocator behavior differ from the shipped one.
 The current gate therefore rebuilds the pinned C/C++ dependencies and the local
@@ -191,21 +191,21 @@ gRPC.
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
-Docker build copies the exact revision under test, verifies the Zig 0.16.0
+Docker build copies the exact revision under test, verifies the Zig 0.17.0
 archive checksum, builds all nine `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
 
-The fuzz-target metadata enables address builds only. Zig 0.16 emits sanitizer
-coverage for these objects and `ReleaseSafe` keeps Zig safety checks, but
+The fuzz-target metadata enables address builds only. Zig 0.17 emits sanitizer
+coverage for these objects and `safe` keeps Zig safety checks, but
 Clang's flags do not instrument Zig-generated loads and stores. The workflow
 therefore does not claim standalone UBSan or MSan instrumentation; those names
 refer only to the separate C/C++ dependency checks described above.
 
 ## Autobahn WebSockets compliance
 
-The Autobahn job builds `autobahn_server` in ReleaseSafe and runs the base
+The Autobahn job builds `autobahn_server` in `safe` mode and runs the base
 protocol cases plus twelve compression batches sequentially through the pinned
 [`farbenbuilds/autobahn-action`](https://github.com/farbenbuilds/autobahn-action)
 commit `21063a3c9e3094f1595674c26cf01ce10c9dee64` (v1.0.1). Each step starts a
@@ -230,7 +230,7 @@ no-context-takeover per-message deflate; no case is excluded or suppressed.
 
 ## h1spec compliance
 
-The h1spec job builds the HTTP target in ReleaseSafe, waits for port 8000, and
+The h1spec job builds the HTTP target in safe, waits for port 8000, and
 runs the pinned repository submodule with Deno. On failure it uploads the
 server log. Deterministic HTTP adversarial cases also remain in the Zig unit
 suite so malformed-input coverage does not depend solely on an external tool.
@@ -255,8 +255,8 @@ built or uploaded, and consumers use `zig fetch` so their own toolchain builds
 the pinned dependencies.
 
 The reusable Windows workflow runs separately on `windows-2025`. It installs
-the exact Zig release, compiles the ReleaseSafe test and C ABI graph plus the
-ReleaseFast static libraries, and runs `zig build test --summary all` in a
+the exact Zig release, compiles the safe test and C ABI graph plus the
+fast static libraries, and runs `zig build test --summary all` in a
 second native job. Windows remains compile-checked in the support claim until
 that runtime job is green for the release commit; no Windows binaries are
 published.
@@ -289,13 +289,13 @@ on ignored developer certificates.
 
 `build.zig.zon` pins the maintained forks
 <https://github.com/farbenbuilds/libxev> at
-`c49f6dfb83038c146232472c063e4b2681d098d8` on `uwz/zig-0.16` and
+`b2b9304825fc8fe3c42a32d5308a554633bc8abf` on `uwz/zig-0.17` and
 <https://github.com/farbenbuilds/lsquic> at
 `85bd081c9103c077a7cc98271d09334d0f1043d4` on `uwz/main`. The h1spec
 submodule points at <https://github.com/farbenbuilds/h1spec> commit
 `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main`. The libxev ledger
-carries XEV-001 through XEV-005; lsquic carries LSQ-001 and LSQ-002; h1spec carries
-H1S-001 ([ADR 0005](docs/adr/0005-libxev-fork.md),
+carries XEV-001 through XEV-005 and XEV-009. lsquic carries LSQ-001 and
+LSQ-002, and h1spec carries H1S-001 ([ADR 0005](docs/adr/0005-libxev-fork.md),
 [ADR 0006](docs/adr/0006-dependency-forks.md)). `patches/` and
 `vendor/lsquic_overlay` are deleted.
 
@@ -320,7 +320,7 @@ branches are append-only. The normative procedure and patch ledger are in
 
 The benchmark workflow checks the pull request and its `main` base out into
 separate directories, then builds each checkout from its own working directory
-with ReleaseFast on the same Ubuntu runner. Both checkouts restore the shared
+with fast on the same Ubuntu runner. Both checkouts restore the shared
 benchmark build cache, and the pull-request trigger is limited to
 build-relevant paths so documentation-only changes do not spend a runner on the
 comparison. Candidate and baseline builds use
@@ -361,7 +361,7 @@ A `v*` tag gates four release phases.
 
 1. A native verification job checks formatting and conventions, runs the
    centralized Debug and ASan/UBSan suite plus the MSan dependency-boundary
-   smoke, compiles ReleaseSafe tests and all OSS-Fuzz objects, and builds the
+   smoke, compiles safe tests and all OSS-Fuzz objects, and builds the
    downstream package consumer from the exact tagged source. The reusable
    Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run in
    parallel against that same tag. Release creation cannot start until all five
@@ -384,7 +384,7 @@ the same tag.
 
 - Update all release surfaces and run `sh scripts/check_release_version.sh`.
 - Run formatting, convention, and documentation link checks.
-- Run Debug tests and ReleaseSafe/ReleaseFast build checks.
+- Run Debug tests and safe/fast build checks.
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
 - Run the ClusterFuzzLite bad-build check and bounded batch for all six
   OSS-Fuzz targets.

@@ -25,8 +25,8 @@ test "crypto: hmac verification uses the full digest" {
 }
 
 test "crypto: aes-gcm checks output size before sealing" {
-    const key = [_]u8{0x11} ** 16;
-    const nonce = [_]u8{0x22} ** support.crypto_subtle.aes_gcm_nonce_length;
+    const key = @as([16]u8, @splat(0x11));
+    const nonce = @as([support.crypto_subtle.aes_gcm_nonce_length]u8, @splat(0x22));
 
     var short_output: [8]u8 = undefined;
     try std.testing.expectError(
@@ -35,7 +35,7 @@ test "crypto: aes-gcm checks output size before sealing" {
     );
 
     var short_plaintext: [4]u8 = undefined;
-    const ciphertext = [_]u8{0} ** (support.crypto_subtle.aes_gcm_tag_length + 8);
+    const ciphertext = @as([(support.crypto_subtle.aes_gcm_tag_length + 8)]u8, @splat(0));
     try std.testing.expectError(
         error.BufferTooSmall,
         support.crypto_subtle.decrypt_aes_gcm(&key, &nonce, &ciphertext, "", &short_plaintext),
@@ -701,7 +701,8 @@ pub fn write_socket_request(io: std.Io, handle: net.Socket.Handle, request: []co
     var offset: usize = 0;
     for (0..16) |_| {
         if (offset == request.len) return;
-        const written = try io.vtable.netWrite(io.userdata, handle, request[offset..], &.{""}, 0);
+        const result = try io.operate(.{ .net_write = .{ .socket_handle = handle, .data = &.{request[offset..]} } });
+        const written = try result.net_write;
         if (written == 0) return error.RequestWriteStalled;
         offset += written;
     }
@@ -1736,13 +1737,8 @@ pub fn flush_cluster_bio(io: std.Io, handle: net.Socket.Handle, outgoing: *c.BIO
         const available = buffer[0..@intCast(read)];
         var offset: usize = 0;
         while (offset < available.len) {
-            const written = io.vtable.netWrite(
-                io.userdata,
-                handle,
-                available[offset..],
-                &.{""},
-                0,
-            ) catch return error.HandshakeIoFailed;
+            const result = io.operate(.{ .net_write = .{ .socket_handle = handle, .data = &.{available[offset..]} } }) catch return error.HandshakeIoFailed;
+            const written = result.net_write catch return error.HandshakeIoFailed;
             if (written == 0) return error.HandshakeIoFailed;
             offset += written;
         }
@@ -1753,9 +1749,8 @@ pub fn flush_cluster_bio(io: std.Io, handle: net.Socket.Handle, outgoing: *c.BIO
 fn fill_cluster_bio(io: std.Io, handle: net.Socket.Handle, incoming: *c.BIO) !void {
     var buffer: [cluster_tls_bio_capacity]u8 = undefined;
     var data = [1][]u8{&buffer};
-    const read = io.vtable.netRead(io.userdata, handle, &data) catch {
-        return error.HandshakeIoFailed;
-    };
+    const result = io.operate(.{ .net_read = .{ .socket_handle = handle, .data = &data } }) catch return error.HandshakeIoFailed;
+    const read = (result.net_read catch return error.HandshakeIoFailed).data_len;
     if (read == 0) return error.HandshakeIoFailed;
     var offset: usize = 0;
     while (offset < read) {
@@ -1811,7 +1806,7 @@ fn expect_h2_status_200(
             const header = try http2.FrameHeader.parse(buffer[offset..][0..9]);
             const frame_length = 9 + header.payload_length;
             if (frame_length > total - offset) break;
-            if (header.frame_type == @intFromEnum(http2.FrameType.headers) and
+            if (header.frame_type == @backingInt(http2.FrameType.headers) and
                 header.stream_id == 1)
             {
                 try std.testing.expect(header.payload_length > 0);
@@ -1849,7 +1844,7 @@ fn append_frame(
     var frame_header: [9]u8 = undefined;
     try (http2.FrameHeader{
         .payload_length = @intCast(payload.len),
-        .frame_type = @intFromEnum(frame_type),
+        .frame_type = @backingInt(frame_type),
         .flags = flags,
         .stream_id = stream_id,
     }).encode(&frame_header);

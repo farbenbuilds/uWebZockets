@@ -2,7 +2,7 @@
 //! context per core.
 //!
 //! Build and run:
-//!   zig build tls_cluster -Doptimize=ReleaseSafe
+//!   zig build tls_cluster -Doptimize=safe
 //!   curl -sk https://127.0.0.1:8443/
 //!
 //! Optional environment overrides:
@@ -135,8 +135,8 @@ fn serve_cluster(
         .tls_cluster => {
             if (options.certificate) |certificate| {
                 const arena = init.arena.allocator();
-                const cert_path = try arena.dupeZ(u8, certificate);
-                const key_path = try arena.dupeZ(u8, options.private_key.?);
+                const cert_path = try arena.dupeSentinel(u8, certificate, 0);
+                const key_path = try arena.dupeSentinel(u8, options.private_key.?, 0);
                 try group.enable_https(cert_path, key_path);
             } else {
                 try group.enable_https_ephemeral();
@@ -165,8 +165,8 @@ fn serve_single(
     const certificate = options.certificate orelse return error.MissingTlsCredentials;
     const private_key = options.private_key orelse return error.MissingTlsCredentials;
     const arena = init.arena.allocator();
-    const cert_path = try arena.dupeZ(u8, certificate);
-    const key_path = try arena.dupeZ(u8, private_key);
+    const cert_path = try arena.dupeSentinel(u8, certificate, 0);
+    const key_path = try arena.dupeSentinel(u8, private_key, 0);
 
     var application = try uz.App(max_clients).init_https(init.io, cert_path, key_path);
     defer application.deinit();

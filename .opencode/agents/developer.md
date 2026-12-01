@@ -16,7 +16,7 @@ for the intended behavior, confirm the failure, then implement to green.
 Behavior-preserving refactors keep existing tests green and add characterization
 coverage where needed.
 
-Preserve Zig 0.16.0 conventions, no-OOP and purity rules, zero-allocation hot
+Preserve Zig 0.17.0 conventions, no-OOP and purity rules, zero-allocation hot
 paths, named explicit types, error integrity, and existing quality gates.
 Use `codebase-design` when a slice changes a module interface, `grilling` when
 the root agent asks for a plan stress test, and `untangle-codebase` only for an

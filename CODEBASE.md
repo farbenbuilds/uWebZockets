@@ -2,7 +2,7 @@
 
 ## Scope
 
-µWebZockets 2.5.0 is a Zig 0.16.0 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
+µWebZockets 2.5.0 is a Zig 0.17.0 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
 server library with bounded HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
@@ -89,7 +89,7 @@ factories remain for capacity and platform specialization only.
 ```text
 uWebZockets/
 ├── build.zig                 # thin versioned graph injector
-├── build.zig.zon             # Zig 0.16 package manifest
+├── build.zig.zon             # Zig 0.17 package manifest
 ├── builds/
 │   ├── orchestrator.zig        # target selection and aggregate steps
 │   ├── vendor/
@@ -466,8 +466,8 @@ by immutable URL or commit plus Zig package hash.
 
 Dependency provenance follows the [fork policy](docs/dependency_forks.md).
 `build.zig.zon` pins `farbenbuilds/libxev` at
-`c49f6dfb83038c146232472c063e4b2681d098d8` on `uwz/zig-0.16` with XEV-001
-through XEV-005, and `farbenbuilds/lsquic` at
+`b2b9304825fc8fe3c42a32d5308a554633bc8abf` on `uwz/zig-0.17` with XEV-001
+through XEV-005 and XEV-009, and `farbenbuilds/lsquic` at
 `85bd081c9103c077a7cc98271d09334d0f1043d4` on `uwz/main` with LSQ-001 and
 LSQ-002. The h1spec submodule points at
 `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main` with H1S-001.
@@ -502,7 +502,7 @@ Google-provided fuzzing engine, while `zig build oss-fuzz-smoke` exercises
 fixed local seeds. The reusable ClusterFuzzLite gate runs the OSS-Fuzz builder,
 bad-build validation, and bounded execution for all nine targets without
 assuming hosted-service enrollment. It advertises address builds only: Zig
-objects carry sanitizer coverage and `ReleaseSafe` checks, while the separate
+objects carry sanitizer coverage and `safe` checks, while the separate
 library sanitizer matrix instruments the C/C++ graph with ASan/UBSan/MSan.
 
 ## Supported and internal API

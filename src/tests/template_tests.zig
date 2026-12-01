@@ -69,7 +69,7 @@ test "template: handles empty models and reports writer exhaustion" {
 }
 
 test "template: accepts dense HTML at the source size limit" {
-    const source = "<p></p>" ** 9000 ++ "<hr>" ** 634;
+    const source = comptime @import("test_support").repeat_fixture("<p></p>", 9000) ++ @import("test_support").repeat_fixture("<hr>", 634);
     var bytes: [source.len]u8 = undefined;
     var writer = std.Io.Writer.fixed(&bytes);
     try template.render(&writer, source, .{});
@@ -77,7 +77,7 @@ test "template: accepts dense HTML at the source size limit" {
 }
 
 test "template: accepts the full instruction count with nested local scopes" {
-    const source = "{{ for item in items }}" ** 16 ++ "{{ text }}" ** 1008 ++ "{{ end }}" ** 16;
+    const source = comptime @import("test_support").repeat_fixture("{{ for item in items }}", 16) ++ @import("test_support").repeat_fixture("{{ text }}", 1008) ++ @import("test_support").repeat_fixture("{{ end }}", 16);
     var bytes: [1]u8 = undefined;
     var writer = std.Io.Writer.fixed(&bytes);
     try template.render(&writer, source, .{ .items = [0]bool{}, .text = "x" });

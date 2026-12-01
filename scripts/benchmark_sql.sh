@@ -169,7 +169,7 @@ printf 'workers=%s\nconnections=%s\nthreads=%s\nroutes=%s\n' "$workers" "$connec
     uptime
 } > "$output/host.txt"
 {
-    printf 'zig_source=https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz\n'
+    printf 'zig_source=https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz\n'
     printf 'zig_retrieved_at=%s\n' "$UWZ_ZIG_RETRIEVED_AT"
     "$zig_binary" version
     printf 'load_generator_source=%s\n' "$UWZ_WRK_SOURCE"
@@ -188,7 +188,7 @@ printf 'workers=%s\nconnections=%s\nthreads=%s\nroutes=%s\n' "$workers" "$connec
         printf 'postgres_tls=disabled; explicit development opt-in\n'
     fi
     printf 'optimization=ReleaseFast\nworkers=%s\npool_connections_per_worker=%s\n' "$workers" "$SQL_POOL_CONNECTIONS"
-    printf 'build_command=zig build sql-bench -Dsql=true -Doptimize=ReleaseFast\n'
+    printf 'build_command=zig build sql-bench -Dsql=true -Doptimize=fast\n'
     sha256sum "$(command -v "$zig_binary")" "$(command -v "$wrk_binary")" flake.lock build.zig.zon
 } > "$output/tools.txt"
 dpkg-query -W -f='${Package} ${Version}\n' dash bash git curl python3 coreutils tar iproute2 util-linux procps > "$output/system_tool_packages.txt"
@@ -198,7 +198,7 @@ awk '{for (column = 1; column <= NF; column++) if ($column ~ /^\//) print $colum
     xargs -r sha256sum > "$output/load_generator_libraries.sha256"
 cp build.zig.zon "$output/dependencies.zon"
 sha256sum "$output/source.tgz" > "$output/source.sha256"
-"$zig_binary" build sql-bench -Dsql=true -Doptimize=ReleaseFast -j4 --prefix "$output/build" > "$output/build.log" 2>&1
+"$zig_binary" build sql-bench -Dsql=true -Doptimize=fast -j4 --prefix "$output/build" > "$output/build.log" 2>&1
 server_binary=$output/build/bin/sql_cluster_server
 probe_binary=$output/build/bin/sql_query_probe
 sha256sum "$server_binary" "$probe_binary" > "$output/binaries.sha256"

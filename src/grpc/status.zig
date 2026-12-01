@@ -52,5 +52,5 @@ pub const Terminal = struct {
 const values = [_][]const u8{ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16" };
 
 pub fn wire_value(code: Status) []const u8 {
-    return values[@intFromEnum(code)];
+    return values[@backingInt(code)];
 }

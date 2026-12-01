@@ -10,3 +10,4 @@ pub const multipart_streaming = @import("fuzz/multipart_streaming.zig");
 pub const sql_parse = @import("fuzz/sql_parse.zig");
 pub const proto = @import("uz.proto");
 pub const grpc_frame = @import("grpc_frame");
+pub const repeat_fixture = @import("fuzz/repeat_fixture.zig").repeat_fixture;

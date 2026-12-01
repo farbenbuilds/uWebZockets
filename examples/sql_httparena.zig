@@ -78,7 +78,7 @@ pub fn configuration(init: std.process.Init) !Configuration {
             .connections = pool_connections,
             .allow_plaintext = ca_path == null,
             .tls = if (ca_path) |path| .{
-                .ca_path = try arena.dupeZ(u8, path),
+                .ca_path = try arena.dupeSentinel(u8, path, 0),
                 .server_name = environment.get("PGSSLSERVERNAME") orelse tls_server_name(raw_host),
             } else null,
             .write_bytes = 8192,

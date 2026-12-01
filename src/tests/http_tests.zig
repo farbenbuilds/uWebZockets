@@ -1350,7 +1350,7 @@ test "http: configured extras stride parses a max-size header block" {
     for (0..127) |index| {
         const line = try std.fmt.bufPrint(
             wire[length..],
-            "X-Large-{d:0>3}: " ++ ("v" ** 160) ++ "\r\n",
+            "X-Large-{d:0>3}: " ++ (@import("test_support").repeat_fixture("v", 160)) ++ "\r\n",
             .{index},
         );
         length += line.len;

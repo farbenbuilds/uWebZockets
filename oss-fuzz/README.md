@@ -17,8 +17,8 @@ Compile the sanitizer-coverage objects and run deterministic smoke inputs
 inside the repository Nix environment:
 
 ```sh
-nix develop -c zig build oss-fuzz-objects -Doptimize=ReleaseSafe
-nix develop -c zig build oss-fuzz-smoke -Doptimize=ReleaseSafe
+nix develop -c zig build oss-fuzz-objects -Doptimize=safe
+nix develop -c zig build oss-fuzz-smoke -Doptimize=safe
 ```
 
 `build.sh` follows the Google OSS-Fuzz builder contract. It links each Zig
@@ -35,8 +35,8 @@ in CI. ClusterFuzzLite's bad-build check verifies that all nine targets link
 and start in the OSS-Fuzz runner, then a bounded batch run exercises each
 target.
 
-The target metadata advertises AddressSanitizer compatibility only. Zig 0.16
-emits sanitizer coverage for these objects and `ReleaseSafe` retains Zig safety
+The target metadata advertises AddressSanitizer compatibility only. Zig 0.17
+emits sanitizer coverage for these objects and `safe` retains Zig safety
 checks, but Clang's sanitizer flags do not instrument Zig-generated loads and
 stores. The separate library test matrix instruments the C/C++ dependency
 graph with ASan/UBSan and, on x86_64 Linux, MSan. These fuzz targets therefore

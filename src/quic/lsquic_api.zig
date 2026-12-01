@@ -339,5 +339,5 @@ fn fail_with_errno(err: std.c.E) c_int {
 }
 
 fn set_errno(err: std.c.E) void {
-    std.c._errno().* = @intFromEnum(err);
+    std.c._errno().* = @backingInt(err);
 }

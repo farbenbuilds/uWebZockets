@@ -26,7 +26,7 @@ no-emoji output rule.
   criteria that can be verified.
 - Break multi-part work into ordered slices and identify which existing
   domain specialist should guide or perform each slice.
-- Keep plans aligned with Zig 0.16.0, zero-allocation hot paths,
+- Keep plans aligned with Zig 0.17.0, zero-allocation hot paths,
   data-oriented design, and the project quality gates.
 - For structural work, name the deep-module seam and the deletion test that
   justifies it; keep architecture reports out of the repository.

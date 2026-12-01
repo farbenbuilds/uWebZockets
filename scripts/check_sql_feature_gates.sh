@@ -18,7 +18,7 @@ probe()
     expect_sqlite=$6
     (
         cd "$repository/tests/package_consumer"
-        zig build -Doptimize=ReleaseSafe -Dsql="$enabled" -Dsqlite="$sqlite" \
+        zig build -Doptimize=safe -Dsql="$enabled" -Dsqlite="$sqlite" \
             -Dexercise-sql="$exercise" --prefix "$output/$name"
     )
     nm -a "$output/$name/bin/package_consumer" > "$output/$name.symbols"

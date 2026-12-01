@@ -33,7 +33,7 @@ pub fn to_wire(comptime T: type, comptime kind: schema.Kind, value: T) wire.Erro
         .sint32 => .{ .varint = zigzag(i32, u32, value) },
         .sint64 => .{ .varint = zigzag(i64, u64, value) },
         .boolean => .{ .varint = @intFromBool(value) },
-        .enum_value => .{ .varint = @bitCast(@as(i64, if (T == i32) value else @intFromEnum(value))) },
+        .enum_value => .{ .varint = @bitCast(@as(i64, if (T == i32) value else @backingInt(value))) },
         .fixed32 => .{ .fixed32 = value },
         .fixed64 => .{ .fixed64 = value },
         .sfixed32, .float => .{ .fixed32 = @bitCast(value) },

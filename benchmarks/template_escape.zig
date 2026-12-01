@@ -1,6 +1,7 @@
 //! Compares SIMD and scalar HTML text escaping into identical fixed writers.
 const std = @import("std");
 const escape = @import("html_escape");
+const repeat_fixture = @import("repeat_fixture").repeat_fixture;
 
 const samples = 11;
 const iterations = 65_536;
@@ -14,7 +15,7 @@ const Input = struct {
 const inputs = [_]Input{
     .{ .name = "plain", .text = "The best time to plant a tree was twenty years ago. The second best time is now. 春の雪が解ける。" },
     .{ .name = "mixed", .text = "Measure & verify the result before saying \"done\". There's always a lesson in the details. 春の雪が解ける。" },
-    .{ .name = "dense", .text = "<&>\"'" ** 16 },
+    .{ .name = "dense", .text = repeat_fixture("<&>\"'", 16) },
 };
 
 const EscapeFn = *const fn (*std.Io.Writer, []const u8) std.Io.Writer.Error!void;

@@ -188,6 +188,8 @@ pub fn configured_app_with_route_params(
         // and router regions so deinit releases exactly one allocation.
         slab: []u8,
         slab_allocator: std.mem.Allocator,
+        slab_allocation_size: usize,
+        slab_allocation_alignment: std.mem.Alignment,
         request_buffers: []u8,
         request_buffer_stride: usize,
         // Per-request parser limits and the shared extra-header pointer region.
@@ -252,7 +254,7 @@ pub fn configured_app_with_route_params(
         watch_paths: []const []const u8 = &.{},
         ready_started_ns: u64 = 0,
         ebpf_map_fd: i32 = -1,
-        static_handlers: [max_static_routes]?*StaticFiles = .{null} ** max_static_routes,
+        static_handlers: [max_static_routes]?*StaticFiles = @splat(null),
         static_handler_count: u8 = 0,
         cluster_inbox: ?*ClusterInbox = null,
         /// Cluster signal watcher anchored on this worker's loop, when this
@@ -308,16 +310,18 @@ pub fn configured_app_with_route_params(
 
         /// Initializes from caller-provided storage; ownership transfers on success.
         ///
-        /// `slab` must be aligned to `config.required_alignment()` and hold at
-        /// least `config_module.required_bytes(config)` bytes. The application
-        /// releases the full slice through `allocator` in `deinit`; on failure
-        /// the caller keeps ownership.
+        /// The mutable byte slice or byte-array pointer must hold at least
+        /// `config_module.required_bytes(config)` bytes at the required slab
+        /// alignment. Preserve the original allocation's size and type alignment
+        /// when passing it in. On failure the caller keeps ownership.
         pub fn init_from_slab(
             io: std.Io,
             allocator: std.mem.Allocator,
-            slab: []u8,
+            memory: anytype,
             comptime config: config_module.ServerConfig,
         ) !Self {
+            const slab: []u8 = memory;
+            const pointer = @typeInfo(@TypeOf(memory)).pointer;
             // The connection setup path slices regions with type-level
             // capacities, so a mismatched runtime config would index out of
             // bounds. Reject the mismatch where it originates.
@@ -383,6 +387,8 @@ pub fn configured_app_with_route_params(
                 .pool = pool,
                 .slab = slab,
                 .slab_allocator = allocator,
+                .slab_allocation_size = std.mem.absorbSentinel(memory).len,
+                .slab_allocation_alignment = .fromByteUnits(pointer.attrs.@"align" orelse @alignOf(pointer.child)),
                 .request_buffers = layout.request_buffers,
                 .request_buffer_stride = layout.request_buffer_stride,
                 .max_request_line_size = config.max_request_line_size,
@@ -630,7 +636,11 @@ pub fn configured_app_with_route_params(
                 ebpf_module.close(self.ebpf_map_fd);
                 self.ebpf_map_fd = -1;
             }
-            self.slab_allocator.free(self.slab);
+            // Carving erases alignment, so release with the original
+            // allocation's metadata rather than the view's alignment.
+            const slab_allocation = self.slab.ptr[0..self.slab_allocation_size];
+            @memset(slab_allocation, undefined);
+            self.slab_allocator.rawFree(slab_allocation, self.slab_allocation_alignment, @returnAddress());
             self.slab = &.{};
             self.deinitialized = true;
         }
@@ -895,7 +905,7 @@ pub fn configured_app_with_route_params(
                 .pointer => |info| info,
                 else => @compileError("RPC service must be passed by mutable pointer"),
             };
-            if (pointer.size != .one or pointer.is_const) {
+            if (pointer.size != .one or pointer.attrs.@"const") {
                 @compileError("RPC service must be passed by mutable single-item pointer");
             }
             const Service = pointer.child;

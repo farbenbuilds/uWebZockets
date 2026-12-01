@@ -4,7 +4,7 @@
 
 # µWebZockets
 
-A zero-allocation, shared-nothing server framework for Zig 0.16.0. One type-safe
+A zero-allocation, shared-nothing server framework for Zig 0.17.0. One type-safe
 `Request`/`Response` API serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket, and
 JSON-RPC from bounded slabs that are allocated once at startup, owned by one
 thread each, and reused without locking.
@@ -57,7 +57,7 @@ With Nix installed, the shortest path to a running server is:
 git clone https://github.com/farbenbuilds/uWebZockets.git
 cd uWebZockets
 nix develop
-zig build hello_world -Doptimize=ReleaseSafe
+zig build hello_world -Doptimize=safe
 ```
 
 In another terminal:
@@ -124,7 +124,7 @@ barrier, and `listen_udp` plus `init_http3` for HTTP/3.
 
 Pin a tag or full commit rather than a moving branch so dependency resolution
 stays reproducible, and use the minimum Zig release the package declares
-(0.16.0). The `tests/package_consumer` fixture compiles this exact snippet in
+(0.17.0). The `tests/package_consumer` fixture compiles this exact snippet in
 CI, and `scripts/check_package_paths.sh` repeats it from a clean `zig fetch` of
 the package. [Operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations#use-as-a-zig-dependency) covers
 path dependencies, archive linking, and the C ABI contract.
@@ -226,7 +226,7 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
-`zig build tls_cluster -Doptimize=ReleaseSafe` starts the equivalent example
+`zig build tls_cluster -Doptimize=safe` starts the equivalent example
 with the platform CPU count by default (override with
 `UWEBZOCKETS_WORKERS`) and per-worker ephemeral certificates on
 `https://127.0.0.1:8443/`. [tls](https://github.com/farbenbuilds/uWebZockets/wiki/tls#tls-enabled-clusters)
@@ -475,7 +475,7 @@ timeouts, capacities, and failure kinds, is in
 | `zig build rpc_server` | Typed JSON-RPC procedures |
 | `zig build http3_server` | HTTP/3 over QUIC with an in-memory certificate |
 
-Every step appends `-Doptimize=ReleaseSafe` for production builds. Sources live
+Every step appends `-Doptimize=safe` for production builds. Sources live
 in [`examples/`](examples/), with walkthroughs in
 [`examples/readme_examples_test.md`](examples/readme_examples_test.md).
 

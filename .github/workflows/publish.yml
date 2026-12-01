@@ -103,21 +103,21 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe --summary all
 
       - name: Run MemorySanitizer tests
         env:
           MSAN_OPTIONS: halt_on_error=1:track_origins=2
-        run: nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
 
       - name: Compile ReleaseSafe tests and OSS-Fuzz ABI objects
         run: |
-          nix develop "path:." -c zig build test-compile -Doptimize=ReleaseSafe --summary all
-          nix develop "path:." -c zig build oss-fuzz-objects -Doptimize=ReleaseSafe --summary all
+          nix develop "path:." -c zig build test-compile -Doptimize=safe --summary all
+          nix develop "path:." -c zig build oss-fuzz-objects -Doptimize=safe --summary all
 
       - name: Compile downstream package consumer
         working-directory: tests/package_consumer
-        run: nix develop "path:../.." -c zig build check -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:../.." -c zig build check -Doptimize=safe --summary all
 
       - name: Compile a clean package consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh
