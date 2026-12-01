@@ -38,6 +38,13 @@ jobs:
       - name: Run debug tests
         run: nix develop "path:." -c zig build test --summary all
 
+      - name: Verify gRPC loopback interoperability
+        run: |
+          nix develop "path:." -c zig build grpc-httparena -Dgrpc=true --summary all
+          nix shell --no-update-lock-file --inputs-from "path:." \
+            nixpkgs#grpcurl nixpkgs#curl nixpkgs#jq nixpkgs#openssl \
+            -c bash scripts/test_grpc.sh
+
   asan-ubsan:
     name: ASan and UBSan
     runs-on: ubuntu-24.04
@@ -132,6 +139,12 @@ jobs:
       - name: Compile a clean package consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh
 
+      - name: Verify optional protocol feature gates
+        run: nix develop "path:." -c sh scripts/check_protocol_feature_gates.sh
+
+      - name: Compile a clean standalone Protobuf consumer
+        run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
+
   fuzz:
     name: Fuzz smoke
     runs-on: ubuntu-24.04
@@ -157,6 +170,9 @@ jobs:
 
       - name: Fuzz UDP ancillary metadata and GRO boundaries
         run: nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=ReleaseSafe
+
+      - name: Fuzz Protobuf and gRPC message framing
+        run: nix develop "path:." -c zig build test-proto test-grpc --fuzz=100K -Doptimize=ReleaseSafe
 
   artifacts:
     name: Cross-target compile checks

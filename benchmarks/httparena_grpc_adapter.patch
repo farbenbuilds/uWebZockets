@@ -1,0 +1,114 @@
+--- /dev/null
++++ b/frameworks/uwebzockets-grpc/Dockerfile
+@@ -0,0 +1,35 @@
++FROM alpine:3.20 AS build
++ARG TARGETARCH
++ARG UWEBZOCKETS_REVISION
++RUN apk add --no-cache bsd-compat-headers ca-certificates curl git xz
++
++WORKDIR /server
++RUN set -eu; \
++    case "${TARGETARCH:-amd64}" in \
++        amd64) ZIG_ARCH=x86_64; ZIG_SHA=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 ;; \
++        arm64) ZIG_ARCH=aarch64; ZIG_SHA=ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17 ;; \
++        *) echo "unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
++    esac; \
++    curl -fSL -m 300 "https://ziglang.org/download/0.16.0/zig-${ZIG_ARCH}-linux-0.16.0.tar.xz" -o /tmp/zig.tar.xz; \
++    printf '%s  %s\n' "$ZIG_SHA" /tmp/zig.tar.xz | sha256sum -c -; \
++    tar -xJf /tmp/zig.tar.xz -C /opt; \
++    mv "/opt/zig-${ZIG_ARCH}-linux-0.16.0" /opt/zig; \
++    rm /tmp/zig.tar.xz
++ENV PATH="/opt/zig:${PATH}"
++
++COPY build.zig build.zig.zon ./
++RUN set -eu; \
++    case "$UWEBZOCKETS_REVISION" in *[!a-f0-9]*|'') exit 2 ;; esac; \
++    test "${#UWEBZOCKETS_REVISION}" -eq 40; \
++    case "${TARGETARCH:-amd64}" in \
++        amd64) ZIG_TARGET=x86_64-linux-musl; ZIG_CPU=x86_64_v3+aes+pclmul+adx ;; \
++        arm64) ZIG_TARGET=aarch64-linux-musl; ZIG_CPU=baseline ;; \
++    esac; \
++    zig fetch --save=uWebZockets "git+https://github.com/farbenbuilds/uWebZockets#${UWEBZOCKETS_REVISION}"; \
++    zig build -Dtarget="$ZIG_TARGET" -Dcpu="$ZIG_CPU" --release=fast --summary failures
++
++FROM alpine:3.20
++COPY --from=build /server/zig-out/bin/grpc_httparena /srv/grpc_httparena
++COPY run.sh /srv/run.sh
++EXPOSE 8080 8443
++ENTRYPOINT ["/bin/sh", "/srv/run.sh"]
+--- /dev/null
++++ b/frameworks/uwebzockets-grpc/build.zig
+@@ -0,0 +1,22 @@
++const std = @import("std");
++
++pub fn build(b: *std.Build) void {
++    const target = b.standardTargetOptions(.{});
++    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
++    const uz = b.dependency("uWebZockets", .{
++        .target = target,
++        .optimize = optimize,
++        .grpc = true,
++        .@"h2-max-streams" = @as(u16, 128),
++    });
++    const app = b.createModule(.{
++        .root_source_file = uz.path("examples/grpc_httparena.zig"),
++        .target = target,
++        .optimize = optimize,
++        .strip = true,
++    });
++    app.addImport("uWebZockets", uz.module("uWebZockets"));
++    app.addImport("uz.grpc", uz.module("uz.grpc"));
++    app.addImport("uz.proto", uz.module("uz.proto"));
++    b.installArtifact(b.addExecutable(.{ .name = "grpc_httparena", .root_module = app }));
++}
+--- /dev/null
++++ b/frameworks/uwebzockets-grpc/build.zig.zon
+@@ -0,0 +1,7 @@
++.{
++    .name = .uwz_arena_grpc,
++    .version = "0.0.0",
++    .fingerprint = 0x8dd23d4b26396777,
++    .dependencies = .{},
++    .paths = .{ "build.zig", "build.zig.zon" },
++}
+--- /dev/null
++++ b/frameworks/uwebzockets-grpc/meta.json
+@@ -0,0 +1,18 @@
++{
++  "display_name": "uWebZockets (native gRPC)",
++  "language": "Zig",
++  "type": "experimental",
++  "mode": "tuned",
++  "engine": "libxev",
++  "completeness": {
++    "routing": true,
++    "middleware": true,
++    "request": true,
++    "response": true
++  },
++  "description": "Native gRPC over h2c and TLS with the optional bounded Protobuf and HTTP/2 modules. Each listener uses separate shared-nothing workers.",
++  "repo": "https://github.com/farbenbuilds/uWebZockets",
++  "enabled": true,
++  "tests": ["unary-grpc", "unary-grpc-tls"],
++  "maintainers": ["farbenbuilds"]
++}
+--- /dev/null
++++ b/frameworks/uwebzockets-grpc/run.sh
+@@ -0,0 +1,17 @@
++#!/bin/sh
++set -eu
++
++export UWEBZOCKETS_WORKERS="${UWEBZOCKETS_WORKERS:-8}"
++/srv/grpc_httparena 0.0.0.0 8080 &
++plain_pid=$!
++/srv/grpc_httparena 0.0.0.0 8443 "${UZ_CERT:-/certs/server.crt}" "${UZ_KEY:-/certs/server.key}" &
++tls_pid=$!
++
++shutdown() {
++    # Either listener may already have exited when supervision stops.
++    kill "$plain_pid" "$tls_pid" 2>/dev/null || true
++    wait "$plain_pid" "$tls_pid" 2>/dev/null || true
++}
++trap shutdown EXIT
++trap 'exit 0' INT TERM
++wait -n "$plain_pid" "$tls_pid"

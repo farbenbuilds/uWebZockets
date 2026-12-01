@@ -1,6 +1,7 @@
 const std = @import("std");
 const connection_module = @import("connection.zig");
 const hpack = @import("hpack.zig");
+const profile = @import("profile.zig");
 const storage_module = @import("session_storage.zig");
 const request_module = @import("../http/request.zig");
 const Request = request_module.Request;
@@ -23,6 +24,14 @@ pub const ErrorCode = enum(u32) {
 const PendingReset = struct {
     stream_id: u32,
     code: ErrorCode,
+};
+
+/// Retains stream identity until its last profile callback has unwound.
+const ProfileSlot = struct {
+    id: u32 = 0,
+    close_reason: ?profile.CloseReason = null,
+    callback_active: bool = false,
+    waiting: bool = false,
 };
 
 /// Writes frame parts; must consume or copy every part before returning.
@@ -61,6 +70,9 @@ pub const Callbacks = struct {
     stream_closed_fn: ?StreamClosedFn = null,
     request_head_fn: ?RequestHeadFn = null,
     body_chunk_fn: ?BodyChunkFn = null,
+    /// Optional profile to offer initial request heads for this session.
+    /// Once used, its binding and transport context are stable until reset.
+    profile: ?*const profile.Profile = null,
     /// Largest nonempty frame payload that can fit an otherwise empty transport.
     max_frame_payload: usize = connection_module.maximum_frame_size,
 };
@@ -85,13 +97,29 @@ pub fn server_session(comptime max_streams: usize) type {
             stream_closed,
         };
 
-        const Layout = storage_module.session_storage(max_streams);
+        /// Per-session metadata present only in the optional profile region.
+        const ProfileRuntime = struct {
+            states: []align(profile.state_alignment) u8,
+            state_stride: usize,
+            state_size: usize,
+            slots: [max_streams]ProfileSlot = @splat(.{}),
+            registration: ?*const profile.Profile = null,
+            callbacks: ?Callbacks = null,
+            transport_failed: bool = false,
+            connection_credit: u32 = 0,
+            /// Preserved across accepts on the same pooled connection.
+            generation: u64 = 0,
+        };
+
+        const Layout = storage_module.session_storage(max_streams, ProfileRuntime);
         /// Runtime capacity configuration for one session's carved storage.
         pub const Capacities = Layout.Capacities;
         /// Borrowed typed storage for one session.
         pub const Storage = Layout.Storage;
         /// Alignment required by an exact-size caller region.
         pub const storage_alignment = Layout.storage_alignment;
+        /// Base alignment for the selected storage capacities.
+        pub const storage_alignment_for = Layout.storage_alignment_for;
         /// Total bytes required by the checked storage layout.
         pub const storage_bytes = Layout.storage_bytes;
         /// Carves aligned, non-overlapping session storage from a caller region.
@@ -133,7 +161,7 @@ pub fn server_session(comptime max_streams: usize) type {
         request_header_stride: usize = 0,
         body_stride: usize = 0,
         response_header_stride: usize = 0,
-        header_extra_capacity: usize = 0,
+        profile_runtime: ?*ProfileRuntime = null,
 
         request_storage_lengths: [max_streams]usize = .{0} ** max_streams,
         body_lengths: [max_streams]usize = .{0} ** max_streams,
@@ -203,7 +231,12 @@ pub fn server_session(comptime max_streams: usize) type {
                 .request_header_stride = storage.request_header_stride,
                 .body_stride = storage.body_stride,
                 .response_header_stride = storage.response_header_stride,
-                .header_extra_capacity = storage.header_extra_capacity,
+                .profile_runtime = storage.profile_runtime,
+            };
+            if (storage.profile_runtime) |runtime| runtime.* = .{
+                .states = storage.profile_states,
+                .state_stride = storage.profile_state_stride,
+                .state_size = storage.profile_state_size,
             };
             try session.reset();
             return session;
@@ -211,6 +244,13 @@ pub fn server_session(comptime max_streams: usize) type {
 
         /// Rejects storage whose slices cannot back every runtime capacity.
         fn validate_storage(storage: Storage) error{InvalidSessionStorage}!void {
+            if (storage.profile_state_stride % profile.state_alignment != 0 or
+                storage.profile_state_stride < storage.profile_state_size or
+                storage.profile_state_stride > storage.profile_states.len / max_streams or
+                (storage.profile_state_stride == 0) != (storage.profile_runtime == null))
+            {
+                return error.InvalidSessionStorage;
+            }
             if (storage.requests.len != max_streams) return error.InvalidSessionStorage;
             if (storage.request_header_stride == 0) return error.InvalidSessionStorage;
             if (storage.body_stride == 0) return error.InvalidSessionStorage;
@@ -255,6 +295,13 @@ pub fn server_session(comptime max_streams: usize) type {
 
         /// Reinitializes all protocol state at a stable memory address.
         pub fn reset(self: *Self) hpack.Error!void {
+            if (self.profile_runtime) |runtime| {
+                self.close_profiles();
+                runtime.callbacks = null;
+                runtime.generation +%= 1;
+                runtime.transport_failed = false;
+                runtime.connection_credit = 0;
+            }
             self.connection = .{};
             self.dynamic_table = try hpack.DynamicTable.init(
                 self.dynamic_entries,
@@ -351,6 +398,9 @@ pub fn server_session(comptime max_streams: usize) type {
                     self.frame_buffer[0..self.frame_target_length],
                     callbacks,
                 );
+                if (self.profile_runtime) |runtime| {
+                    if (runtime.transport_failed) return error.ProfileTransportFailed;
+                }
                 self.frame_length = 0;
                 self.frame_target_length = 9;
             }
@@ -414,6 +464,7 @@ pub fn server_session(comptime max_streams: usize) type {
         /// Retries every buffered response after transport capacity becomes available.
         pub fn flush_pending(self: *Self, callbacks: Callbacks) !void {
             if (!try self.flush_pending_resets(callbacks)) return;
+            if (!try self.flush_profile_credit(callbacks)) return;
             for (0..max_streams) |index| {
                 if (!self.pending_response_active[index] and
                     !self.pending_stream_end[index]) continue;
@@ -582,10 +633,19 @@ pub fn server_session(comptime max_streams: usize) type {
 
             const event = self.connection.receive_frame(frame) catch |err| {
                 try self.handle_frame_error(header.stream_id, err, callbacks);
+                if (err == error.StreamFlowControlError and header.frame_type == @intFromEnum(connection_module.FrameType.data)) {
+                    try self.acknowledge_rejected_data(header.payload_length, callbacks);
+                }
                 return;
             };
             switch (event) {
-                .ignored, .settings_ack, .ping_ack, .goaway => {},
+                .ignored, .ping_ack, .goaway => {},
+                .settings_ack => {
+                    self.connection.apply_initial_receive_window(self.advertised_initial_window()) catch {
+                        try self.send_goaway(.flow_control_error, callbacks);
+                        return;
+                    };
+                },
                 .settings => {
                     try self.send_empty_frame(.settings, 0x1, 0, callbacks);
                     try self.flush_pending(callbacks);
@@ -599,6 +659,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 },
                 .ping => |ping_data| try self.send_frame(.ping, 0x1, 0, &ping_data, callbacks),
                 .stream_reset => |reset_event| {
+                    self.close_profile(reset_event.stream_index, .reset);
                     self.notify_stream_closed(
                         reset_event.stream_id,
                         reset_event.stream_index,
@@ -835,6 +896,10 @@ pub fn server_session(comptime max_streams: usize) type {
                     try self.send_reset(stream_id, .protocol_error, callbacks);
                     return;
                 }
+                if (self.profile_active(index)) {
+                    try self.end_profile_input(index, callbacks);
+                    return;
+                }
                 if (self.streaming[index]) {
                     const stream_id = self.connection.streams.stream_ids[index];
                     const chunk_fn = callbacks.body_chunk_fn orelse {
@@ -925,6 +990,12 @@ pub fn server_session(comptime max_streams: usize) type {
             self.headers_ready[index] = true;
             self.finish_header_block();
             if (decoded.protocol == null) {
+                if (try self.open_profile(index, callbacks)) {
+                    if (end_stream and self.profile_active(index)) {
+                        try self.end_profile_input(index, callbacks);
+                    }
+                    return;
+                }
                 if (callbacks.request_head_fn) |head_fn| {
                     const stream_id = self.connection.streams.stream_ids[index];
                     if (stream_id != 0) {
@@ -1015,8 +1086,15 @@ pub fn server_session(comptime max_streams: usize) type {
                 try self.send_reset(stream_id, .protocol_error, callbacks);
                 return;
             }
+            if (self.profile_active(index)) {
+                try self.receive_profile_data(index, flow_length, event, callbacks);
+                return;
+            }
 
-            const increment = try self.connection.restore_receive_credit(index, flow_length);
+            const increment = if (self.streaming[index])
+                try self.connection.restore_connection_receive_credit(flow_length)
+            else
+                try self.connection.restore_receive_credit(index, flow_length);
             if (increment != 0) {
                 try self.send_window_update(0, increment, callbacks);
                 if (self.streaming[index]) {
@@ -1123,8 +1201,11 @@ pub fn server_session(comptime max_streams: usize) type {
             const credit = self.streaming_pending_credits[index];
             if (credit == 0) return;
             const stream_id = self.connection.streams.stream_ids[index];
+            if (stream_id != 0) {
+                try self.send_window_update(stream_id, credit, callbacks);
+                try self.connection.restore_stream_receive_credit(index, credit);
+            }
             self.streaming_pending_credits[index] = 0;
-            if (stream_id != 0) try self.send_window_update(stream_id, credit, callbacks);
         }
 
         /// Retries retained DATA after an application pause.
@@ -1196,9 +1277,10 @@ pub fn server_session(comptime max_streams: usize) type {
             }
             const raw_target = decoded.path orelse return error.UnsupportedConnect;
             self.requests[index] = .{};
-            const extra_start = @as(usize, index) * self.header_extra_capacity;
-            self.requests[index].extra_header_names = self.header_extra_names[extra_start..][0..self.header_extra_capacity];
-            self.requests[index].extra_header_values = self.header_extra_values[extra_start..][0..self.header_extra_capacity];
+            const extra_capacity = self.header_extra_names.len / max_streams;
+            const extra_start = @as(usize, index) * extra_capacity;
+            self.requests[index].extra_header_names = self.header_extra_names[extra_start..][0..extra_capacity];
+            self.requests[index].extra_header_values = self.header_extra_values[extra_start..][0..extra_capacity];
             const route_capacity = self.route_param_names.len / max_streams;
             const route_start = @as(usize, index) * route_capacity;
             self.requests[index].extra_param_names = self.route_param_names[route_start..][0..route_capacity];
@@ -1273,17 +1355,17 @@ pub fn server_session(comptime max_streams: usize) type {
             return @intCast(@min(self.dynamic_bytes.len, std.math.maxInt(u32)));
         }
 
+        fn advertised_initial_window(self: *const Self) u32 {
+            return @intCast(@min(self.body_stride, 0x7fff_ffff));
+        }
+
         fn send_settings(self: *Self, callbacks: Callbacks) !void {
             if (self.settings_sent) return;
             var payload: [36]u8 = undefined;
             write_setting(payload[0..6], 0x1, self.advertised_table_size());
             write_setting(payload[6..12], 0x2, 0);
             write_setting(payload[12..18], 0x3, @intCast(max_streams));
-            write_setting(
-                payload[18..24],
-                0x4,
-                @intCast(@min(self.body_stride, 0x7fff_ffff)),
-            );
+            write_setting(payload[18..24], 0x4, self.advertised_initial_window());
             write_setting(
                 payload[24..30],
                 0x6,
@@ -1444,6 +1526,7 @@ pub fn server_session(comptime max_streams: usize) type {
             const stream_id = self.connection.streams.stream_ids[index];
             const released = try self.connection.close_local(index);
             if (!released) return;
+            self.close_profile(index, .completed);
             self.notify_stream_closed(stream_id, index, callbacks);
             if (!self.callback_active[index]) self.clear_stream(index);
         }
@@ -1458,6 +1541,7 @@ pub fn server_session(comptime max_streams: usize) type {
             if (active_index != index) return;
             const released = try self.connection.finish_remote(index);
             if (!released) return;
+            self.close_profile(index, .completed);
             self.notify_stream_closed(stream_id, index, callbacks);
             if (!self.callback_active[index]) self.clear_stream(index);
         }
@@ -1497,6 +1581,7 @@ pub fn server_session(comptime max_streams: usize) type {
             // reset must follow it, never precede it (RFC 9113 section 6.4).
             var reset_by_callback = false;
             if (self.connection.streams.find(stream_id)) |index| {
+                self.close_profile(index, .reset);
                 self.notify_stream_closed(stream_id, index, callbacks);
                 reset_by_callback = self.connection.was_locally_reset(stream_id);
                 _ = self.connection.reset_local(index);
@@ -1638,6 +1723,9 @@ pub fn server_session(comptime max_streams: usize) type {
 
         fn clear_stream(self: *Self, index: u16) void {
             if (index >= max_streams) return;
+            if (self.profile_runtime) |runtime| {
+                if (runtime.slots[index].callback_active) return;
+            }
             self.requests[index] = .{};
             self.request_storage_lengths[index] = 0;
             self.body_lengths[index] = 0;
@@ -1688,6 +1776,341 @@ pub fn server_session(comptime max_streams: usize) type {
             _ = self;
             const callback = callbacks.stream_closed_fn orelse return;
             callback(callbacks.context, stream_id, index);
+        }
+
+        fn profile_active(self: *const Self, index: u16) bool {
+            const runtime = self.profile_runtime orelse return false;
+            return runtime.slots[index].id != 0;
+        }
+
+        fn open_profile(self: *Self, index: u16, callbacks: Callbacks) !bool {
+            const binding = callbacks.profile orelse return false;
+            const request = &self.requests[index];
+            if (!binding.matches(binding.context, request)) return false;
+
+            const id = self.connection.streams.stream_ids[index];
+            const runtime = self.profile_runtime orelse {
+                try self.send_reset(id, .refused_stream, callbacks);
+                return true;
+            };
+            if (binding.state_size > runtime.state_size) {
+                try self.send_reset(id, .refused_stream, callbacks);
+                return true;
+            }
+            if (runtime.callbacks) |current| {
+                if (current.profile != binding or current.context != callbacks.context or
+                    current.write_fn != callbacks.write_fn) return error.ProfileBindingChanged;
+            }
+            runtime.callbacks = callbacks;
+            runtime.slots[index] = .{ .id = id, .callback_active = true };
+            binding.open(self.profile_call(index), request);
+            self.end_profile_callback(index);
+            return true;
+        }
+
+        fn profile_call(self: *Self, index: u16) profile.Call {
+            const runtime = self.profile_runtime.?;
+            const binding = runtime.callbacks.?.profile.?;
+            const start = @as(usize, index) * runtime.state_stride;
+            return .{
+                .context = binding.context,
+                .state = @alignCast(runtime.states[start..][0..binding.state_size]),
+                .stream = .{
+                    .context = self,
+                    .id = runtime.slots[index].id,
+                    .generation = runtime.generation,
+                    .index = index,
+                    .write_head_fn = write_profile_head,
+                    .write_data_fn = write_profile_data,
+                    .reset_fn = reset_profile,
+                },
+            };
+        }
+
+        fn receive_profile_data(
+            self: *Self,
+            index: u16,
+            flow_length: u32,
+            event: connection_module.DataEvent,
+            callbacks: Callbacks,
+        ) !void {
+            const runtime = self.profile_runtime.?;
+            runtime.connection_credit += flow_length;
+            const id = runtime.slots[index].id;
+            // A connection may progress while one consumer withholds its own
+            // window. Restore the stream window only for accepted bytes.
+            self.streaming_pending_credits[index] += flow_length - @as(u32, @intCast(event.bytes.len));
+            if (self.expected_content_lengths[index]) |expected| {
+                if (event.bytes.len > expected -| self.body_lengths[index]) {
+                    try self.send_reset(id, .protocol_error, callbacks);
+                    return;
+                }
+                self.body_lengths[index] += event.bytes.len;
+            }
+            if (self.connection.streams.states[index] == .half_closed_local) {
+                self.streaming_pending_credits[index] += @intCast(event.bytes.len);
+            } else {
+                const suffix = try self.consume_profile_bytes(index, event.bytes, callbacks);
+                if (!self.profile_active(index)) return;
+                if (suffix.len != 0) {
+                    const pending = self.streaming_pending_lengths[index];
+                    if (suffix.len > self.body_stride - pending) {
+                        // Before ACK, RFC 9113 section 6.9.3 permits resetting
+                        // a stream whose old window exceeds the new bound.
+                        try self.send_reset(id, .flow_control_error, callbacks);
+                        _ = try self.flush_profile_credit(callbacks);
+                        return;
+                    }
+                    @memcpy(self.body_bytes(index)[pending..][0..suffix.len], suffix);
+                    self.streaming_pending_lengths[index] = pending + suffix.len;
+                }
+            }
+            if (event.end_stream) try self.end_profile_input(index, callbacks);
+            _ = try self.flush_profile_credit(callbacks);
+        }
+
+        fn consume_profile_bytes(
+            self: *Self,
+            index: u16,
+            bytes: []const u8,
+            callbacks: Callbacks,
+        ) ![]const u8 {
+            if (bytes.len == 0 or self.streaming_paused[index]) return bytes;
+            const result = self.call_profile_data(index, bytes, false);
+            if (!self.profile_active(index)) return &.{};
+            if (result.consumed > bytes.len) {
+                try self.send_reset(self.profile_runtime.?.slots[index].id, .internal_error, callbacks);
+                return &.{};
+            }
+            const consumed = if (self.connection.streams.states[index] == .half_closed_local)
+                bytes.len
+            else
+                result.consumed;
+            self.streaming_pending_credits[index] += @intCast(consumed);
+            self.streaming_paused[index] = self.connection.streams.states[index] != .half_closed_local and
+                (result.paused or consumed < bytes.len);
+            if (self.streaming_paused[index]) self.profile_runtime.?.slots[index].waiting = true;
+            return bytes[consumed..];
+        }
+
+        fn end_profile_input(self: *Self, index: u16, callbacks: Callbacks) !void {
+            const id = self.profile_runtime.?.slots[index].id;
+            if (self.expected_content_lengths[index]) |expected| {
+                if (expected != self.body_lengths[index]) {
+                    try self.send_reset(id, .protocol_error, callbacks);
+                    return;
+                }
+            }
+            try self.finish_remote(index, id, callbacks);
+            if (!self.profile_active(index)) return;
+            if (self.streaming_paused[index]) {
+                self.streaming_end_pending[index] = true;
+                return;
+            }
+            _ = self.call_profile_data(index, &.{}, true);
+        }
+
+        fn call_profile_data(self: *Self, index: u16, bytes: []const u8, end_stream: bool) profile.DataResult {
+            const runtime = self.profile_runtime.?;
+            const binding = runtime.callbacks.?.profile.?;
+            runtime.slots[index].callback_active = true;
+            defer self.end_profile_callback(index);
+            return binding.data(self.profile_call(index), bytes, end_stream);
+        }
+
+        fn flush_profile_credit(self: *Self, callbacks: Callbacks) !bool {
+            const runtime = self.profile_runtime orelse return true;
+            if (runtime.callbacks == null) return true;
+            const connection_credit = runtime.connection_credit;
+            if (connection_credit != 0) {
+                self.send_window_update(0, connection_credit, callbacks) catch |err| {
+                    if (err == error.WouldBlock) return false;
+                    return err;
+                };
+                _ = try self.connection.restore_connection_receive_credit(connection_credit);
+                runtime.connection_credit = 0;
+            }
+            for (runtime.slots, 0..) |slot, index| {
+                if (slot.id == 0 or !self.connection.streams.active[index]) continue;
+                const credit = self.streaming_pending_credits[index];
+                if (credit == 0) continue;
+                if (self.connection.streams.states[index] == .half_closed_remote) {
+                    self.streaming_pending_credits[index] = 0;
+                    continue;
+                }
+                self.send_window_update(slot.id, credit, callbacks) catch |err| {
+                    if (err == error.WouldBlock) return false;
+                    return err;
+                };
+                try self.connection.restore_stream_receive_credit(@intCast(index), credit);
+                self.streaming_pending_credits[index] = 0;
+            }
+            return true;
+        }
+
+        /// Retries profiles after the socket drains or the peer grants credit.
+        pub fn pump_profiles(self: *Self, callbacks: Callbacks) !void {
+            const runtime = self.profile_runtime orelse return;
+            const binding = (runtime.callbacks orelse return).profile.?;
+            if (runtime.transport_failed) return error.ProfileTransportFailed;
+            if (!try self.flush_profile_credit(callbacks)) return;
+            for (0..max_streams) |index| {
+                const slot = &runtime.slots[index];
+                if (!slot.waiting) continue;
+                slot.waiting = false;
+                slot.callback_active = true;
+                binding.writable(self.profile_call(@intCast(index)));
+                self.end_profile_callback(@intCast(index));
+                if (runtime.transport_failed) return error.ProfileTransportFailed;
+                if (slot.id == 0 or slot.waiting) continue;
+                if (self.streaming_paused[index]) try self.resume_profile_input(@intCast(index), callbacks);
+                if (runtime.transport_failed) return error.ProfileTransportFailed;
+            }
+            _ = try self.flush_profile_credit(callbacks);
+        }
+
+        fn resume_profile_input(self: *Self, index: u16, callbacks: Callbacks) !void {
+            self.streaming_paused[index] = false;
+            const pending = self.streaming_pending_lengths[index];
+            const bytes = self.body_bytes(index)[0..pending];
+            const suffix = if (self.connection.streams.states[index] == .half_closed_local) drop: {
+                self.streaming_pending_credits[index] += @intCast(pending);
+                break :drop bytes[bytes.len..];
+            } else try self.consume_profile_bytes(index, bytes, callbacks);
+            if (!self.profile_active(index)) return;
+            std.mem.copyForwards(u8, bytes[0..suffix.len], suffix);
+            self.streaming_pending_lengths[index] = suffix.len;
+            if (!self.streaming_paused[index] and self.streaming_end_pending[index]) {
+                self.streaming_end_pending[index] = false;
+                _ = self.call_profile_data(index, &.{}, true);
+            }
+        }
+
+        fn close_profile(self: *Self, index: u16, reason: profile.CloseReason) void {
+            const runtime = self.profile_runtime orelse return;
+            const slot = &runtime.slots[index];
+            if (slot.id == 0 or slot.close_reason != null) return;
+            slot.close_reason = reason;
+            if (!slot.callback_active) self.end_profile_callback(index);
+        }
+
+        fn end_profile_callback(self: *Self, index: u16) void {
+            const runtime = self.profile_runtime.?;
+            const slot = &runtime.slots[index];
+            const was_active = slot.callback_active;
+            slot.callback_active = false;
+            const reason = slot.close_reason orelse return;
+            const close = runtime.callbacks.?.profile.?.close;
+            const call = self.profile_call(index);
+            slot.* = .{};
+            close(call, reason);
+            if (was_active and !self.connection.streams.active[index]) self.clear_stream(index);
+        }
+
+        fn acknowledge_rejected_data(self: *Self, amount: u32, callbacks: Callbacks) !void {
+            if (self.profile_runtime) |runtime| {
+                if (runtime.callbacks != null) {
+                    runtime.connection_credit += amount;
+                    _ = try self.flush_profile_credit(callbacks);
+                    return;
+                }
+            }
+            const increment = try self.connection.restore_connection_receive_credit(amount);
+            if (increment != 0) try self.send_window_update(0, increment, callbacks);
+        }
+
+        /// Invalidates every admitted profile before its connection is released.
+        pub fn close_profiles(self: *Self) void {
+            const runtime = self.profile_runtime orelse return;
+            if (runtime.callbacks == null) return;
+            for (0..max_streams) |index| self.close_profile(@intCast(index), .connection_closed);
+        }
+
+        fn profile_output_session(stream: profile.Stream) profile.WriteError!*Self {
+            const self: *Self = @ptrCast(@alignCast(stream.context));
+            const runtime = self.profile_runtime orelse return error.StreamClosed;
+            if (self.closed or runtime.transport_failed or runtime.generation != stream.generation) {
+                return error.StreamClosed;
+            }
+            if (stream.index >= max_streams) return error.StreamClosed;
+            const slot = runtime.slots[stream.index];
+            if (slot.id == 0 or slot.id != stream.id or slot.close_reason != null) return error.StreamClosed;
+            const streams = &self.connection.streams;
+            if (!streams.active[stream.index] or streams.stream_ids[stream.index] != stream.id) return error.StreamClosed;
+            return switch (streams.states[stream.index]) {
+                .open, .half_closed_remote => self,
+                else => error.StreamClosed,
+            };
+        }
+
+        fn write_profile_head(
+            stream: profile.Stream,
+            kind: profile.HeadKind,
+            status: u16,
+            fields: []const profile.Header,
+        ) profile.WriteError!void {
+            const self = try profile_output_session(stream);
+            const index = stream.index;
+            if (self.response_started[index] != (kind == .trailers)) return error.InvalidHeaders;
+            if (fields.len > self.response_fields.len - @as(usize, @intFromBool(kind != .trailers))) {
+                return error.InvalidHeaders;
+            }
+            if (kind == .initial and (status_forbids_body(status) or
+                std.mem.eql(u8, self.requests[index].method, "HEAD"))) return error.InvalidHeaders;
+            for (fields) |field| {
+                if (std.mem.eql(u8, field.name, "content-length")) return error.InvalidHeaders;
+            }
+
+            const block = (if (kind == .trailers)
+                hpack.encode_trailers(fields, self.response_encode)
+            else if (status >= 200)
+                hpack.encode_response(status, fields, self.response_encode)
+            else
+                error.InvalidStatus) catch return error.InvalidHeaders;
+            const callbacks = self.profile_runtime.?.callbacks.?;
+            self.send_headers(stream.id, block, kind != .initial, callbacks) catch |err| {
+                return self.profile_write_failure(index, err);
+            };
+            self.response_started[index] = true;
+            if (kind == .initial) return;
+            self.finish_local(index, callbacks) catch |err| return self.profile_write_failure(index, err);
+        }
+
+        fn write_profile_data(stream: profile.Stream, bytes: []const u8) profile.WriteError!usize {
+            const self = try profile_output_session(stream);
+            const index = stream.index;
+            if (!self.response_started[index]) return error.InvalidHeaders;
+            if (bytes.len == 0) return 0;
+            const callbacks = self.profile_runtime.?.callbacks.?;
+            const credit = @min(self.connection.connection_send_window, self.connection.streams.send_windows[index]);
+            const length = @min(bytes.len, self.data_frame_capacity(callbacks), @as(usize, @intCast(@max(credit, 0))));
+            if (length == 0) return self.profile_write_failure(index, error.WouldBlock);
+            self.send_data_frame(index, stream.id, bytes[0..length], 0, callbacks) catch |err| {
+                return self.profile_write_failure(index, err);
+            };
+            return length;
+        }
+
+        fn reset_profile(stream: profile.Stream) profile.WriteError!void {
+            const self = try profile_output_session(stream);
+            self.send_reset(stream.id, .internal_error, self.profile_runtime.?.callbacks.?) catch |err| {
+                return self.profile_write_failure(stream.index, err);
+            };
+        }
+
+        fn profile_write_failure(self: *Self, index: u16, err: anyerror) profile.WriteError {
+            const runtime = self.profile_runtime.?;
+            switch (err) {
+                error.WouldBlock => {
+                    runtime.slots[index].waiting = true;
+                    return error.WouldBlock;
+                },
+                error.ResponseHeadersTooLarge => return error.InvalidHeaders,
+                else => {
+                    runtime.transport_failed = true;
+                    return error.StreamClosed;
+                },
+            }
         }
 
         fn request_bytes(self: *Self, index: u16) []u8 {

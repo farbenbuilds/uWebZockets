@@ -4030,6 +4030,343 @@ test "http2 server: request-head callback streams DATA without body collection" 
     try std.testing.expectEqual(@as(usize, 0), state.ends);
     try std.testing.expectEqual(@as(usize, 5), state.bytes);
     try std.testing.expect(state.control != null);
+    const index = fixture.session.connection.streams.find(1).?;
+    try std.testing.expectEqual(http2.default_window_size - 5, fixture.session.connection.streams.receive_windows[index]);
     try state.control.?.@"resume"();
     try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try std.testing.expectEqual(http2.default_window_size, fixture.session.connection.streams.receive_windows[index]);
+}
+
+const profile = support.public_api.http2_profile;
+const ProfileBundle = TestSession.Bundle(.{
+    .header_block_size = 4096,
+    .request_header_size = 4096,
+    .body_size = 8,
+    .profile_state_size = 3,
+});
+
+const ProfileProbe = struct {
+    flow: FlowState = .{},
+    binding: profile.Profile = undefined,
+    token: ?profile.Stream = null,
+    initial_error: ?anyerror = null,
+    terminal_error: ?anyerror = null,
+    terminal_on_writable: bool = false,
+    terminal_at_open: bool = false,
+    close_during_open: bool = false,
+    request_valid_after_open_write: bool = false,
+    pause_once: bool = false,
+    observed: [16]u8 = undefined,
+    observed_len: usize = 0,
+    ends: usize = 0,
+    closes: usize = 0,
+    reason: ?profile.CloseReason = null,
+
+    fn callbacks(self: *ProfileProbe) http2_server.Callbacks {
+        self.binding = .{
+            .context = self,
+            .state_size = 3,
+            .matches = matches,
+            .open = open,
+            .data = data,
+            .writable = writable,
+            .close = close,
+        };
+        var callbacks_ = self.flow.callbacks();
+        callbacks_.profile = &self.binding;
+        return callbacks_;
+    }
+
+    fn matches(_: *anyopaque, request: *const Request) bool {
+        return std.mem.eql(u8, request.path, "/profile");
+    }
+
+    fn open(call: profile.Call, request: *const Request) void {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        self.token = call.stream;
+        @memcpy(call.state, "new");
+        const initial = if (self.terminal_at_open)
+            call.stream.finish_only(200, &.{.{ .name = "result", .value = "rejected" }})
+        else
+            call.stream.begin(200, &.{.{ .name = "content-type", .value = "application/octet-stream" }});
+        initial catch |err| {
+            self.initial_error = err;
+        };
+        self.close_during_open = self.closes != 0;
+        self.request_valid_after_open_write = std.mem.eql(u8, request.method, "POST") and
+            std.mem.eql(u8, request.path, "/profile");
+    }
+
+    fn data(call: profile.Call, bytes: []const u8, end_stream: bool) profile.DataResult {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        if (end_stream) {
+            self.ends += 1;
+            return .{ .consumed = 0 };
+        }
+        const count = if (self.pause_once) @min(bytes.len, 1) else bytes.len;
+        const end = self.observed_len + count;
+        @memcpy(self.observed[self.observed_len..end], bytes[0..count]);
+        self.observed_len = end;
+        self.pause_once = false;
+        return .{ .consumed = count, .paused = count < bytes.len };
+    }
+
+    fn writable(call: profile.Call) void {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        if (!self.terminal_on_writable) return;
+        call.stream.finish(&.{.{ .name = "result", .value = "done" }}) catch |err| {
+            self.terminal_error = err;
+        };
+    }
+
+    fn close(call: profile.Call, reason: profile.CloseReason) void {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        if (!std.mem.eql(u8, call.state, "new")) @panic("profile lost its state before close");
+        self.closes += 1;
+        self.reason = reason;
+    }
+};
+
+fn profile_request_block(buffer: []u8) ![]const u8 {
+    var offset = try append_hpack_literal(buffer, 0, ":method", "POST");
+    offset = try append_hpack_literal(buffer, offset, ":scheme", "http");
+    offset = try append_hpack_literal(buffer, offset, ":path", "/profile");
+    offset = try append_hpack_literal(buffer, offset, ":authority", "localhost");
+    return buffer[0..offset];
+}
+
+fn profile_receive_frame(
+    session: *TestSession,
+    callbacks: http2_server.Callbacks,
+    frame_type: http2.FrameType,
+    flags: u8,
+    stream_id: u32,
+    payload: []const u8,
+) !void {
+    var input: [160]u8 = undefined;
+    var length: usize = 0;
+    try append_frame(&input, &length, frame_type, flags, stream_id, payload);
+    try session.receive(input[0..length], callbacks);
+}
+
+test "http2 profile: DATA is duplex and terminal trailers retry without duplicating the status" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, &.{ 0, 4, 0, 0, 0, 2 });
+    var block: [128]u8 = undefined;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, try profile_request_block(&block));
+
+    try std.testing.expectEqual(@as(?anyerror, null), state.initial_error);
+    const stream = state.token.?;
+    try std.testing.expectEqual(@as(usize, 2), try stream.write("abc"));
+    try std.testing.expectError(error.WouldBlock, stream.write("c"));
+    const index = session.connection.streams.find(1).?;
+    try std.testing.expectEqual(@as(i64, 0), session.connection.streams.send_windows[index]);
+    try profile_receive_frame(&session, callbacks, .window_update, 0, 1, &.{ 0, 0, 0, 1 });
+    try std.testing.expectEqual(@as(usize, 1), try stream.write("c"));
+
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "request");
+    try std.testing.expectEqualStrings("request", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try std.testing.expectEqual(@as(usize, 0), state.closes);
+    try std.testing.expectError(error.InvalidHeaders, stream.finish(&.{.{ .name = ":status", .value = "200" }}));
+
+    state.flow.output_length = 0;
+    state.flow.write_capacity = 0;
+    try std.testing.expectError(error.WouldBlock, stream.finish(&.{.{ .name = "result", .value = "done" }}));
+    try std.testing.expectEqual(@as(usize, 0), state.flow.output_length);
+    state.flow.write_capacity = 128;
+    state.flow.drain();
+    state.terminal_on_writable = true;
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqual(@as(?anyerror, null), state.terminal_error);
+
+    const output = state.flow.output[0..state.flow.output_length];
+    const headers = try http2.FrameHeader.parse(output[0..9]);
+    try std.testing.expectEqual(@as(u8, 0x5), headers.flags);
+    try std.testing.expectEqual(@as(usize, 1), try frame_count(output, .headers, 1));
+    var fields: [4]hpack.Header = undefined;
+    var field_storage: [128]u8 = undefined;
+    const trailers = try decode_response(output, 1, &fields, &field_storage);
+    try std.testing.expectEqual(@as(?[]const u8, null), response_field(trailers, ":status"));
+    try std.testing.expectEqualStrings("done", response_field(trailers, "result").?);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .completed), state.reason);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectError(error.StreamClosed, stream.write("late"));
+}
+
+test "http2 profile: pause only restores accepted stream credit and retains remote end" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{ .pause_once = true };
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block: [128]u8 = undefined;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, try profile_request_block(&block));
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "ab");
+    const initial = http2.default_window_size;
+    const index = session.connection.streams.find(1).?;
+    try std.testing.expectEqual(initial, session.connection.connection_receive_window);
+    try std.testing.expectEqual(initial - 1, session.connection.streams.receive_windows[index]);
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "cd");
+    try std.testing.expectEqualStrings("a", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 0), state.ends);
+
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqualStrings("abcd", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    session.close_profiles();
+    session.close_profiles();
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .connection_closed), state.reason);
+}
+
+test "http2 profile: RST_STREAM and connection reuse invalidate output tokens exactly once" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    const first = state.token.?;
+    const canceled = [4]u8{ 0, 0, 0, @intFromEnum(http2_server.ErrorCode.cancel) };
+    try profile_receive_frame(&session, callbacks, .rst_stream, 0, 1, &canceled);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .reset), state.reason);
+    try std.testing.expectError(error.StreamClosed, first.finish(&.{}));
+
+    try session.reset();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    try profile_receive_frame(&session, callbacks, .headers, 0x5, 1, block);
+    try std.testing.expectEqual(first.index, state.token.?.index);
+    try std.testing.expectEqual(first.id, state.token.?.id);
+    try std.testing.expectError(error.StreamClosed, first.finish(&.{}));
+    try state.token.?.finish(&.{});
+    try std.testing.expectEqual(@as(usize, 2), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .completed), state.reason);
+}
+
+test "http2 profile: blocked WINDOW_UPDATE restores each window once after drain" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block: [128]u8 = undefined;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, try profile_request_block(&block));
+
+    state.flow.output_length = 0;
+    state.flow.write_capacity = 0;
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "abc");
+    const index = session.connection.streams.find(1).?;
+    const initial = http2.default_window_size;
+    try std.testing.expectEqual(initial - 3, session.connection.streams.receive_windows[index]);
+    try std.testing.expectEqual(initial - 3, session.connection.connection_receive_window);
+    try std.testing.expectEqual(@as(usize, 0), state.flow.output_length);
+    state.flow.drain();
+    state.flow.write_capacity = 128;
+    try session.pump_profiles(callbacks);
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqual(initial, session.connection.streams.receive_windows[index]);
+    try std.testing.expectEqual(initial, session.connection.connection_receive_window);
+    const output = state.flow.output[0..state.flow.output_length];
+    try std.testing.expectEqual(@as(usize, 1), try frame_count(output, .window_update, 0));
+    try std.testing.expectEqual(@as(usize, 1), try frame_count(output, .window_update, 1));
+}
+
+test "http2 profile: terminal initial HEADERS discard inbound DATA without reopening" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{ .terminal_at_open = true };
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    state.flow.output_length = 0;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    try std.testing.expectEqual(@as(?anyerror, null), state.initial_error);
+    const header = try http2.FrameHeader.parse(state.flow.output[0..9]);
+    try std.testing.expectEqual(@as(u8, 0x5), header.flags);
+    try std.testing.expectEqual(@as(usize, 0), state.closes);
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "discard");
+    try std.testing.expectEqual(@as(usize, 0), state.observed_len);
+    try std.testing.expectEqual(@as(usize, 0), state.ends);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .completed), state.reason);
+
+    state.closes = 0;
+    try profile_receive_frame(&session, callbacks, .headers, 0x5, 3, block);
+    try std.testing.expect(!state.close_during_open);
+    try std.testing.expect(state.request_valid_after_open_write);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+}
+
+test "http2 profile: SETTINGS ACK applies the smaller receive window without rejecting empty END_STREAM" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    const index = session.connection.streams.find(1).?;
+    const initial = http2.default_window_size;
+    try std.testing.expectEqual(initial, session.connection.streams.receive_windows[index]);
+
+    state.flow.write_capacity = 0;
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "abcdefghijk");
+    try std.testing.expectEqual(initial - 11, session.connection.streams.receive_windows[index]);
+    try profile_receive_frame(&session, callbacks, .settings, 0x1, 0, "");
+    try std.testing.expectEqual(@as(u32, 8), session.connection.local_settings.initial_window_size);
+    try std.testing.expectEqual(@as(i64, -3), session.connection.streams.receive_windows[index]);
+    try std.testing.expectEqual(initial - 11, session.connection.connection_receive_window);
+
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "");
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    state.flow.drain();
+    state.flow.write_capacity = 128;
+    try session.pump_profiles(callbacks);
+    try state.token.?.finish(&.{});
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 3, block);
+    const new_index = session.connection.streams.find(3).?;
+    try std.testing.expectEqual(@as(i64, 8), session.connection.streams.receive_windows[new_index]);
+}
+
+test "http2 profile: pre-ACK buffer admission preserves sibling connection credit" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{ .pause_once = true };
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 3, block);
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "ab");
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "cdefghijk");
+    const output = state.flow.output[0..state.flow.output_length];
+    try std.testing.expectEqual(@as(usize, 1), try reset_count(output, 1, .flow_control_error));
+    try std.testing.expectEqual(http2.default_window_size, session.connection.connection_receive_window);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .reset), state.reason);
+
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 3, "sibling");
+    try std.testing.expectEqualStrings("asibling", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try state.token.?.finish(&.{});
 }

@@ -1,12 +1,13 @@
 const std = @import("std");
 const connection_module = @import("connection.zig");
 const hpack = @import("hpack.zig");
+const profile = @import("profile.zig");
 const request_module = @import("../http/request.zig");
 const Request = request_module.Request;
 
 /// Checked layout and borrowed storage for a fixed number of HTTP/2 streams.
 /// The caller owns the region and must keep it stable while a session borrows it.
-pub fn session_storage(comptime max_streams: usize) type {
+pub fn session_storage(comptime max_streams: usize, comptime ProfileRuntime: type) type {
     if (max_streams == 0) @compileError("HTTP/2 server stream capacity must be positive");
 
     return struct {
@@ -31,6 +32,8 @@ pub fn session_storage(comptime max_streams: usize) type {
             dynamic_table_size: usize = 4096,
             /// Route-capture slots per stream beyond the inline arrays.
             route_param_extra_capacity: usize = 0,
+            /// Optional worker-profile state per stream, in bytes.
+            profile_state_size: usize = 0,
         };
 
         /// Borrowed typed storage for one session.
@@ -77,6 +80,11 @@ pub fn session_storage(comptime max_streams: usize) type {
             route_param_names: [][]const u8,
             /// Flat per-stream route-capture value pointer slots.
             route_param_values: [][]const u8,
+            /// Flat aligned profile state. Empty when the profile is disabled.
+            profile_states: []align(profile.state_alignment) u8 = &.{},
+            profile_runtime: ?*ProfileRuntime = null,
+            profile_state_stride: usize = 0,
+            profile_state_size: usize = 0,
             /// Byte distance between consecutive request-header slabs.
             request_header_stride: usize,
             /// Byte distance between consecutive body slabs.
@@ -87,9 +95,15 @@ pub fn session_storage(comptime max_streams: usize) type {
             header_extra_capacity: usize,
         };
 
-        /// Alignment every carved region base must satisfy for `storage_bytes`
-        /// to be the exact consumed size.
+        /// Minimum base alignment. A profile raises it through
+        /// `storage_alignment_for` to align callback-owned state.
         pub const storage_alignment = @alignOf(Storage);
+
+        /// An enabled profile adds its runtime header and aligned stream bytes.
+        pub fn storage_alignment_for(capacities: Capacities) usize {
+            if (capacities.profile_state_size == 0) return storage_alignment;
+            return @max(storage_alignment, @alignOf(ProfileRuntime), profile.state_alignment);
+        }
 
         /// Aligned byte span inside a carved session region.
         const Span = struct {
@@ -117,6 +131,9 @@ pub fn session_storage(comptime max_streams: usize) type {
             header_extra_values: Span,
             route_param_names: Span,
             route_param_values: Span,
+            profile_states: Span,
+            profile_runtime: Span,
+            profile_state_stride: usize,
             total: usize,
         };
 
@@ -162,6 +179,12 @@ pub fn session_storage(comptime max_streams: usize) type {
             const end = std.math.add(usize, start, bytes) catch return error.InvalidHttp2Capacity;
             cursor.* = end;
             return .{ .start = start, .end = end };
+        }
+
+        fn profile_stride(size: usize) error{InvalidHttp2Capacity}!usize {
+            const rounded = std.math.add(usize, size, profile.state_alignment - 1) catch
+                return error.InvalidHttp2Capacity;
+            return rounded - rounded % profile.state_alignment;
         }
 
         /// Plans the exact carve layout; `storage_bytes` and `carve_storage`
@@ -265,6 +288,15 @@ pub fn session_storage(comptime max_streams: usize) type {
                 @sizeOf([]const u8),
                 @alignOf([]const u8),
             );
+            plan.profile_state_stride = try profile_stride(capacities.profile_state_size);
+            plan.profile_runtime = if (plan.profile_state_stride == 0)
+                .{ .start = 0, .end = 0 }
+            else
+                try reserve(&cursor, 1, @sizeOf(ProfileRuntime), @alignOf(ProfileRuntime));
+            plan.profile_states = if (plan.profile_state_stride == 0)
+                .{ .start = 0, .end = 0 }
+            else
+                try reserve(&cursor, max_streams, plan.profile_state_stride, profile.state_alignment);
             plan.total = cursor;
             return plan;
         }
@@ -285,19 +317,19 @@ pub fn session_storage(comptime max_streams: usize) type {
         /// Carves `region` into typed, aligned slices for `capacities`.
         ///
         /// The carved layout consumes exactly `storage_bytes` bytes from the
-        /// first address in `region` that satisfies `storage_alignment`; a
-        /// misaligned base therefore needs up to `storage_alignment - 1` extra
-        /// bytes.
+        /// first address in `region` that satisfies `storage_alignment_for`;
+        /// a misaligned region needs at most one alignment unit of padding.
         pub fn carve_storage(
             region: []u8,
             capacities: Capacities,
         ) error{InvalidHttp2Capacity}!Storage {
             const plan = try plan_storage(capacities);
+            const alignment = storage_alignment_for(capacities);
             const base = @intFromPtr(region.ptr);
-            const padded = std.math.add(usize, base, storage_alignment - 1) catch {
+            const padded = std.math.add(usize, base, alignment - 1) catch {
                 return error.InvalidHttp2Capacity;
             };
-            const start = padded - (padded % storage_alignment);
+            const start = padded - (padded % alignment);
             const prefix = start - base;
             if (prefix > region.len) return error.InvalidHttp2Capacity;
             if (plan.total > region.len - prefix) return error.InvalidHttp2Capacity;
@@ -371,6 +403,16 @@ pub fn session_storage(comptime max_streams: usize) type {
                     prefix,
                     plan.route_param_values,
                 ),
+                .profile_states = if (plan.profile_state_stride == 0)
+                    &.{}
+                else
+                    @alignCast(region[prefix + plan.profile_states.start .. prefix + plan.profile_states.end]),
+                .profile_runtime = if (plan.profile_state_stride == 0)
+                    null
+                else
+                    &carved_slice(ProfileRuntime, region, prefix, plan.profile_runtime)[0],
+                .profile_state_stride = plan.profile_state_stride,
+                .profile_state_size = capacities.profile_state_size,
                 .request_header_stride = capacities.request_header_size,
                 .body_stride = capacities.body_size,
                 .response_header_stride = capacities.response_header_size,
@@ -386,6 +428,8 @@ pub fn session_storage(comptime max_streams: usize) type {
             }
             const extra_capacity = header_extra_capacity_for(capacities);
             const extra_slot_count = max_streams * extra_capacity;
+            const state_stride = profile_stride(capacities.profile_state_size) catch
+                @compileError("invalid HTTP/2 profile state size");
             return struct {
                 const BundleSelf = @This();
 
@@ -407,6 +451,8 @@ pub fn session_storage(comptime max_streams: usize) type {
                 header_extra_values: [extra_slot_count][]const u8 = undefined,
                 route_param_names: [max_streams * capacities.route_param_extra_capacity][]const u8 = undefined,
                 route_param_values: [max_streams * capacities.route_param_extra_capacity][]const u8 = undefined,
+                profile_states: [max_streams * state_stride]u8 align(profile.state_alignment) = undefined,
+                profile_runtime: [@intFromBool(state_stride != 0)]ProfileRuntime = undefined,
 
                 comptime {
                     // `storage_bytes` already rejected bad capacities at
@@ -437,6 +483,10 @@ pub fn session_storage(comptime max_streams: usize) type {
                         .header_extra_values = &self.header_extra_values,
                         .route_param_names = &self.route_param_names,
                         .route_param_values = &self.route_param_values,
+                        .profile_states = &self.profile_states,
+                        .profile_runtime = if (state_stride == 0) null else &self.profile_runtime[0],
+                        .profile_state_stride = state_stride,
+                        .profile_state_size = capacities.profile_state_size,
                         .request_header_stride = capacities.request_header_size,
                         .body_stride = capacities.body_size,
                         .response_header_stride = capacities.response_header_size,

@@ -40,6 +40,7 @@ const file_watch_module = @import("../observability/file_watch.zig");
 const ebpf_module = @import("../observability/ebpf.zig");
 const xdp_transport_module = @import("../xdp/transport.zig");
 const http_rejection = @import("../http/rejection.zig");
+const http2_profile = @import("../http2/profile.zig");
 /// Worker-local resource registration and lifecycle contracts.
 pub const module_service = @import("../modules/service.zig");
 
@@ -206,6 +207,7 @@ pub fn configured_app_with_route_params(
         h2_sessions: []u8,
         h2_session_stride: usize,
         h2_capacities: core_tcp.Http2Session.Capacities,
+        h2_profile: ?http2_profile.Profile = null,
         max_body_size: usize,
         reject_policy: http_rejection.RejectionPolicy = .{},
         ws_message_storage: []u8,
@@ -671,6 +673,21 @@ pub fn configured_app_with_route_params(
                 return error.ServiceRegistrationClosed;
             }
             try self.services.provide(hooks);
+        }
+
+        /// Installs one worker-local HTTP/2 profile before any listener binds.
+        /// Its context must remain valid until the application's shutdown drains.
+        pub fn set_http2_profile(self: *Self, profile: http2_profile.Profile) !void {
+            if (self.routes_locked or self.shutting_down or self.deinitialized) {
+                return error.ProfileRegistrationClosed;
+            }
+            if (self.h2_profile != null) return error.ProfileAlreadyRegistered;
+            if (self.h2_capacities.profile_state_size == 0 or
+                profile.state_size > self.h2_capacities.profile_state_size)
+            {
+                return error.ProfileStorageTooSmall;
+            }
+            self.h2_profile = profile;
         }
 
         /// Returns the first unready owner; reasons never include credentials.
@@ -1430,11 +1447,16 @@ pub fn configured_app_with_route_params(
                 close_socket_now(socket);
                 return;
             };
+            const profile_generation = if (conn.h2.profile_runtime) |runtime| runtime.generation else 0;
             conn.h2 = core_tcp.Http2Session.init(h2_storage) catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);
                 return;
             };
+            if (conn.h2.profile_runtime) |runtime| {
+                runtime.generation = profile_generation;
+                runtime.registration = if (self.h2_profile) |*profile| profile else null;
+            }
             conn.reset_protocol() catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);

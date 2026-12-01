@@ -209,6 +209,14 @@ pub fn configured_builder(comptime config: ServerConfig) type {
             return .{ .io = self.io };
         }
 
+        /// Reserves optional protocol profile scratch per HTTP/2 stream.
+        pub fn with_max_h2_profile_state_size(
+            self: Self,
+            comptime value: usize,
+        ) configured_builder(config.with(.{ .max_h2_profile_state_size = value })) {
+            return .{ .io = self.io };
+        }
+
         /// Overrides the largest accepted HTTP/3 request body.
         pub fn with_max_h3_body_size(
             self: Self,

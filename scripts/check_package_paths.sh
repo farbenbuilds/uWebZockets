@@ -27,7 +27,8 @@ package_hash=$(zig fetch "$archive" | tail -n 1)
 
 consumer_dir=$tmp_dir/consumer
 mkdir -p "$consumer_dir"
-cp tests/package_consumer/build.zig tests/package_consumer/main.zig "$consumer_dir/"
+cp tests/package_consumer/build.zig tests/package_consumer/main.zig \
+    tests/package_consumer/proto_only.zig "$consumer_dir/"
 cat > "$consumer_dir/build.zig.zon" <<EOF
 .{
     .name = .package_paths_probe,
@@ -44,6 +45,7 @@ cat > "$consumer_dir/build.zig.zon" <<EOF
         "build.zig",
         "build.zig.zon",
         "main.zig",
+        "proto_only.zig",
     },
 }
 EOF

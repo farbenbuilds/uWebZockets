@@ -243,12 +243,19 @@ test "config: default slab carries the router region at the end" {
         .windows => 690_312_832,
         else => 689_821_312,
     };
-    comptime std.debug.assert(total == expected_total);
-    try std.testing.expectEqual(expected_total, total);
+    if (comptime support.tcp.max_http2_streams == 8) {
+        comptime std.debug.assert(total == expected_total);
+        try std.testing.expectEqual(expected_total, total);
+    } else {
+        // A deliberately enlarged build must reserve additional stream slots.
+        try std.testing.expect(total > expected_total);
+    }
     // The default route-param extras stride is zero: the region extends the
     // slab by exactly one router region's bytes.
     try std.testing.expectEqual(@as(usize, 0), try config.extra_route_param_stride());
-    try std.testing.expectEqual(expected_total - router_bytes, total - router_bytes);
+    if (comptime support.tcp.max_http2_streams == 8) {
+        try std.testing.expectEqual(expected_total - router_bytes, total - router_bytes);
+    }
 }
 
 test "config: slab bytes grow with each router capacity knob" {
@@ -278,6 +285,7 @@ test "config: slab bytes grow with each HTTP/2 capacity knob" {
         .{ .max_h2_body_size = base.max_h2_body_size + 4096 },
         .{ .max_h2_response_header_size = base.max_h2_response_header_size + 4096 },
         .{ .max_h2_response_header_count = base.max_h2_response_header_count + 8 },
+        .{ .max_h2_profile_state_size = 17 },
         // Decoded field count drives the per-stream header-overflow pointers.
         .{ .max_header_count = base.max_header_count + 32 },
     };
@@ -293,6 +301,7 @@ test "config: slab bytes grow with each HTTP/2 capacity knob" {
     try std.testing.expectEqual(@as(usize, 16 * 1024), defaults.max_h2_body_size);
     try std.testing.expectEqual(@as(usize, 4 * 1024), defaults.max_h2_response_header_size);
     try std.testing.expectEqual(@as(usize, 32), defaults.max_h2_response_header_count);
+    try std.testing.expectEqual(@as(usize, 0), defaults.max_h2_profile_state_size);
 }
 
 test "config: validate rejects invalid HTTP/2 capacities" {
@@ -302,6 +311,7 @@ test "config: validate rejects invalid HTTP/2 capacities" {
         .{ .max_h2_response_header_size = 0 },
         .{ .max_h2_response_header_count = 0 },
         .{ .max_h2_body_size = std.math.maxInt(usize) / 2 },
+        .{ .max_h2_profile_state_size = std.math.maxInt(usize) },
     };
     for (invalid) |config| {
         try std.testing.expectError(error.InvalidHttp2Capacity, config.validate());

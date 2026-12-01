@@ -3,6 +3,27 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.5.0] - 2026-12-02
+
+### Added
+
+- Optional `uz.proto` with explicit Zig schemas, bounded field decoding, and
+  allocation-free encoding into caller storage.
+- Optional `uz.grpc` with unary, client-streaming, server-streaming, and
+  bidirectional calls over cleartext or TLS HTTP/2.
+- HttpArena `BenchmarkService/GetSum` implementation and a standalone
+  Protobuf codec benchmark.
+
+### Changed
+
+- HTTP/2 profiles can write DATA and trailers while a request is streaming,
+  with bounded backpressure and stream cancellation callbacks.
+
+### Security
+
+- Protobuf and gRPC enforce configured wire, message, and storage limits.
+  The package build checks that the core links independently of both modules.
+
 ## [2.4.1] - 2026-12-02
 
 Patch release that completes the Autobahn compliance migration. No runtime,

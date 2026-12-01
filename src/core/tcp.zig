@@ -32,6 +32,7 @@ const request_body = @import("../http/request_body.zig");
 const streaming_request_module = @import("../http/streaming_request.zig");
 const dev_log = @import("../observability/dev_log.zig");
 const metrics = @import("../observability/metrics.zig");
+const module_options = @import("module_options");
 const zslay = @import("zslay");
 
 const log = std.log.scoped(.tcp);
@@ -46,7 +47,7 @@ pub const request_buffer_capacity = http_parser.max_request_line_size +
 /// Default bounded pending-output capacity per TCP connection.
 pub const default_write_queue_capacity = 64 * 1024;
 /// Maximum simultaneous HTTP/2 request streams per TCP connection.
-pub const max_http2_streams = 8;
+pub const max_http2_streams = module_options.h2_max_streams;
 /// Kernel-streamed bytes one connection may push in a single loop tick.
 pub const file_tick_budget: usize = 4 * zero_copy.max_chunk;
 /// First delayed accept retry after a repeated listener failure.
@@ -517,6 +518,9 @@ pub const TcpConnection = struct {
     }
 
     pub fn http2_callbacks(self: *TcpConnection) http2_server.Callbacks {
+        const registration = if (self.h2.profile_runtime) |runtime| runtime.registration else null;
+        // Profiles cannot opt a request into TLS early-data replay.
+        const profile = if (registration != null and self.early_data_forbids(.post)) null else registration;
         return .{
             .context = self,
             .write_fn = write_http2_parts,
@@ -525,6 +529,7 @@ pub const TcpConnection = struct {
             .stream_closed_fn = close_http2_stream,
             .request_head_fn = begin_http2_body,
             .body_chunk_fn = h2_body_chunk,
+            .profile = profile,
             .max_frame_payload = http2_frame_payload_capacity(
                 self.write_queue.len,
                 self.ssl != null,
@@ -1240,6 +1245,14 @@ pub const TcpConnection = struct {
 
     /// Resumes every armed HTTP/2 producer after queued output drains.
     pub fn pump_http2_streams(self: *TcpConnection) void {
+        if (self.h2.profile_runtime != null and self.protocol_state == .http2 and
+            !self.closing and !self.close_when_drained)
+        {
+            self.h2.pump_profiles(self.http2_callbacks()) catch {
+                close_connection(self);
+                return;
+            };
+        }
         for (0..self.h2_stream_producers.len) |slot| {
             if (self.closing or self.close_when_drained) return;
             if (self.h2_stream_producers[slot] == null) continue;
@@ -2827,6 +2840,7 @@ pub fn close_connection(conn: *TcpConnection) void {
     conn.protocol_probe_len = 0;
     conn.cancel_timers();
     conn.async_response_state.cancel();
+    conn.h2.close_profiles();
     for (&conn.h2_async_states) |*state| state.cancel();
     for (0..max_http2_streams) |index| {
         conn.cancel_http2_body(@intCast(index), .shutdown);

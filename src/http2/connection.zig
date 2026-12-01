@@ -525,6 +525,13 @@ pub fn connection(comptime max_streams: usize) type {
             return increment;
         }
 
+        /// Replenishes a stream after its consumer accepts DATA. Connection
+        /// credit is independent so a paused stream cannot pin its siblings.
+        pub fn restore_stream_receive_credit(self: *Self, index: u16, amount: u32) !void {
+            if (index >= max_streams or !self.streams.active[index]) return error.StreamClosed;
+            self.streams.receive_windows[index] = try add_window(self.streams.receive_windows[index], amount);
+        }
+
         /// Closes the local side and releases a fully closed stream slot.
         ///
         /// The return value reports whether the slot was released and may be
@@ -745,10 +752,12 @@ pub fn connection(comptime max_streams: usize) type {
             if (flow_length > self.connection_receive_window) {
                 return error.ConnectionFlowControlError;
             }
-            if (flow_length > self.streams.receive_windows[index]) {
+            // Even DATA rejected at stream scope uses connection credit.
+            // An empty DATA frame can also end a stream with a negative window.
+            self.connection_receive_window -= flow_length;
+            if (flow_length != 0 and flow_length > self.streams.receive_windows[index]) {
                 return error.StreamFlowControlError;
             }
-            self.connection_receive_window -= flow_length;
             self.streams.receive_windows[index] -= flow_length;
             return .{ .data = .{
                 .stream_index = index,
@@ -795,7 +804,9 @@ pub fn connection(comptime max_streams: usize) type {
                     else => {},
                 }
             }
-            try self.update_initial_send_window(
+            try update_initial_window(
+                &self.streams.active,
+                &self.streams.send_windows,
                 self.peer_settings.initial_window_size,
                 next.initial_window_size,
             );
@@ -804,16 +815,34 @@ pub fn connection(comptime max_streams: usize) type {
             return .settings;
         }
 
-        fn update_initial_send_window(self: *Self, old: u32, new: u32) !void {
+        /// Applies our advertised SETTINGS_INITIAL_WINDOW_SIZE on peer ACK.
+        pub fn apply_initial_receive_window(self: *Self, value: u32) !void {
+            if (value > 0x7fff_ffff) return error.FlowControlError;
+            try update_initial_window(
+                &self.streams.active,
+                &self.streams.receive_windows,
+                self.local_settings.initial_window_size,
+                value,
+            );
+            self.local_settings.initial_window_size = value;
+        }
+
+        fn update_initial_window(
+            active: *const [max_streams]bool,
+            windows: *[max_streams]i64,
+            old: u32,
+            new: u32,
+        ) !void {
             const delta = @as(i64, new) - @as(i64, old);
-            for (self.streams.active, self.streams.send_windows) |is_active, window| {
+            if (delta == 0) return;
+            for (active, windows) |is_active, window| {
                 if (!is_active) continue;
                 const updated = window + delta;
                 if (updated > 0x7fff_ffff or updated < -0x7fff_ffff) {
                     return error.FlowControlError;
                 }
             }
-            for (self.streams.active, &self.streams.send_windows) |is_active, *window| {
+            for (active, windows) |is_active, *window| {
                 if (is_active) window.* += delta;
             }
         }

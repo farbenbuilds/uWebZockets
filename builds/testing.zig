@@ -1,4 +1,5 @@
 const std = @import("std");
+const protocol_modules = @import("protocol_modules.zig");
 const sanitizers = @import("sanitizers.zig");
 const sql = @import("sql.zig");
 const vendor = @import("vendor/root.zig");
@@ -21,6 +22,7 @@ pub fn inject(
     zslay: *std.Build.Module,
     xev: *std.Build.Module,
     sql_config: sql.Config,
+    protocol_packages: protocol_modules.Modules,
 ) Steps {
     add_compliance_server(
         b,
@@ -62,6 +64,8 @@ pub fn inject(
     test_support.addImport("xev", xev);
     test_support.addImport("zslay", zslay);
     sql_config.attach(test_support);
+    test_support.linkLibrary(library);
+    dependencies.link(test_support);
 
     const test_module = b.createModule(.{
         .root_source_file = b.path("src/tests/main.zig"),
@@ -101,8 +105,6 @@ pub fn inject(
         postgres_module.addImport("uWebZockets", test_support);
         test_module.addImport("sql_postgres", postgres_module);
     }
-    test_module.linkLibrary(library);
-    dependencies.link(test_module);
     sanitizer.attach(test_module);
 
     const test_filter = b.option([]const u8, "test-filter", "Select centralized tests by name");
@@ -133,6 +135,9 @@ pub fn inject(
     const test_compile_step = b.step("test-compile", "Compile tests without running them");
     test_compile_step.dependOn(&centralized_tests.step);
     if (archive_check) |check| test_compile_step.dependOn(&check.step);
+    protocol_modules.add_tests(b, target, optimize, sanitizer, test_support, protocol_packages.proto, test_filters, unit_test_step, test_step, test_compile_step);
+    const protocol_import_check = b.addSystemCommand(&.{ "sh", b.pathFromRoot("scripts/check_protocol_imports.sh") });
+    b.step("check-protocol-imports", "Check the optional protocol dependency direction").dependOn(&protocol_import_check.step);
     const template_checks = add_template_rejections(b, target, optimize);
     test_step.dependOn(template_checks);
     unit_test_step.dependOn(template_checks);

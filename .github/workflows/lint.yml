@@ -44,6 +44,9 @@ jobs:
       - name: Check repository conventions
         run: sh scripts/check_conventions.sh
 
+      - name: Check optional protocol imports
+        run: sh scripts/check_protocol_imports.sh
+
       - name: Check dependency forks
         run: sh scripts/check_dependency_forks.sh
 

@@ -31,7 +31,7 @@
       }: let
         inherit (pkgs) lib;
         isLinux = pkgs.stdenv.hostPlatform.isLinux;
-        releaseVersion = "2.4.1";
+        releaseVersion = "2.5.0";
         pkgsMusl =
           if isLinux
           then pkgs.pkgsMusl

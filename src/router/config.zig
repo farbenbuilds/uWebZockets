@@ -139,6 +139,8 @@ pub const ServerConfig = struct {
     ///
     /// Includes the status field and the generated `content-length` field.
     max_h2_response_header_count: usize = 32,
+    /// Optional protocol profile scratch bytes per HTTP/2 stream.
+    max_h2_profile_state_size: usize = 0,
     /// Largest accepted HTTP/3 request body in bytes per stream.
     ///
     /// The QUIC engine reserves this much body storage per configured client
@@ -235,6 +237,8 @@ pub const ServerConfig = struct {
         max_h2_response_header_size: ?usize = null,
         /// Replaces `max_h2_response_header_count` when non-null.
         max_h2_response_header_count: ?usize = null,
+        /// Replaces `max_h2_profile_state_size` when non-null.
+        max_h2_profile_state_size: ?usize = null,
         /// Replaces `max_h3_body_size` when non-null.
         max_h3_body_size: ?usize = null,
         /// Replaces `max_h3_response_header_size` when non-null.
@@ -291,6 +295,7 @@ pub const ServerConfig = struct {
         if (overrides.max_h2_body_size) |value| result.max_h2_body_size = value;
         if (overrides.max_h2_response_header_size) |value| result.max_h2_response_header_size = value;
         if (overrides.max_h2_response_header_count) |value| result.max_h2_response_header_count = value;
+        if (overrides.max_h2_profile_state_size) |value| result.max_h2_profile_state_size = value;
         if (overrides.max_h3_body_size) |value| result.max_h3_body_size = value;
         if (overrides.max_h3_response_header_size) |value| result.max_h3_response_header_size = value;
         if (overrides.max_h3_response_header_count) |value| result.max_h3_response_header_count = value;
@@ -530,6 +535,7 @@ pub const ServerConfig = struct {
             .body_size = self.max_h2_body_size,
             .response_header_size = self.max_h2_response_header_size,
             .response_header_count = self.max_h2_response_header_count,
+            .profile_state_size = self.max_h2_profile_state_size,
             .decoded_header_count = self.max_header_count,
             .dynamic_table_size = Http2Session.default_capacities.dynamic_table_size,
             .route_param_extra_capacity = self.max_route_params -| request_module.max_route_params,
@@ -544,7 +550,7 @@ pub const ServerConfig = struct {
 
     /// Aligned per-connection stride of the HTTP/2 session storage region.
     pub fn h2_session_stride(self: ServerConfig) Error!usize {
-        return align_checked(try self.h2_session_bytes(), Http2Session.storage_alignment);
+        return align_checked(try self.h2_session_bytes(), Http2Session.storage_alignment_for(self.h2_capacities()));
     }
 
     /// Capacity set projected into the QUIC engine's per-stream storage.
@@ -916,7 +922,7 @@ fn layout_offsets(config: ServerConfig) Error!LayoutOffsets {
 
     // HTTP/2 session storage is carved per connection; the stride is aligned so
     // each region can be re-tagged as `Http2Session.Storage` without slack.
-    cursor = try align_checked(cursor, Http2Session.storage_alignment);
+    cursor = try align_checked(cursor, Http2Session.storage_alignment_for(config.h2_capacities()));
     offsets.h2_session_start = cursor;
     cursor = try add_product(cursor, h2_session_stride, config.max_connections);
     offsets.h2_session_end = cursor;

@@ -12,6 +12,7 @@ pub fn inject(
     zslay: *std.Build.Module,
     xev: *std.Build.Module,
     sql_config: sql.Config,
+    proto: *std.Build.Module,
 ) void {
     const test_support = b.createModule(.{
         .root_source_file = b.path("src/test_support.zig"),
@@ -53,6 +54,12 @@ pub fn inject(
         .optimize = optimize,
     });
     fuzz_support.addImport("zslay", zslay);
+    fuzz_support.addImport("uz.proto", proto);
+    fuzz_support.addImport("grpc_frame", b.createModule(.{
+        .root_source_file = b.path("src/grpc/frame.zig"),
+        .target = target,
+        .optimize = optimize,
+    }));
 
     const targets = [_]Target{
         .{ .name = "http_framing", .source = "fuzz/http_framing.zig", .smoke = "fuzz/smoke_http.zig" },
@@ -62,6 +69,8 @@ pub fn inject(
         .{ .name = "cookie_parse", .source = "fuzz/cookie_parse.zig", .smoke = "fuzz/smoke_cookie.zig" },
         .{ .name = "multipart_streaming", .source = "fuzz/multipart_streaming.zig", .smoke = "fuzz/smoke_multipart.zig" },
         .{ .name = "sql_parse", .source = "fuzz/sql_parse.zig", .smoke = "fuzz/smoke_sql.zig" },
+        .{ .name = "proto_wire", .source = "fuzz/proto_wire.zig", .smoke = "fuzz/smoke_proto.zig" },
+        .{ .name = "grpc_frame", .source = "fuzz/grpc_frame.zig", .smoke = "fuzz/smoke_grpc.zig" },
     };
 
     const object_step = b.step("oss-fuzz-objects", "Build libFuzzer ABI objects with sanitizer coverage");

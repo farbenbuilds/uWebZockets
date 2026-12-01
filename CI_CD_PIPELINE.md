@@ -10,7 +10,7 @@ it is not a proof that all memory or security defects are absent.
 | Workflow | Trigger | Environment | Purpose |
 | --- | --- | --- | --- |
 | `lint.yml` | pushes and pull requests to `main`, manual | `Linting` | Zig formatting and repository conventions |
-| `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Parallel Debug, sanitizer, fuzz, ReleaseSafe, and ReleaseFast verification |
+| `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, ReleaseSafe, and ReleaseFast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in ReleaseSafe and ASan/UBSan modes |
 | `windows.yml` | manual, reusable from tagged publishing | `Testing` | Native `x86_64-windows-gnu` ReleaseSafe compilation, static-library build, and runtime test suite |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
@@ -115,6 +115,24 @@ also runs `zig build udp-fuzz --fuzz=100K -Doptimize=ReleaseSafe`, so ancillary
 metadata receives its own coverage run rather than only seed execution in
 the combined test binary.
 
+### Protobuf and gRPC gates
+
+`zig build test-proto test-grpc` runs canonical wire vectors, bounded parser
+tests, and gRPC lifecycle checks. The fuzz job also runs both test targets with
+Smith. The OSS-Fuzz build exports separate Protobuf wire and gRPC frame targets.
+`scripts/check_protocol_feature_gates.sh` checks symbols in disabled and
+Protobuf-only consumers, and the lint job verifies the allowed import direction.
+The h2c allocation test allows one startup slab allocation and verifies that
+serving a unary request makes no further calls to the application allocator.
+
+The Linux workflow builds the optional gRPC benchmark server and runs
+`scripts/test_grpc.sh` with tools pinned by the repository's Nix lock. The
+loopback test checks unary, client-streaming, server-streaming, bidirectional
+calls, error status and trailers over h2c and TLS. It checks that synthetic
+authorization and cookie values stay out of responses and server logs. The
+service uses a compiled Zig schema. Only grpcurl reads the `.proto` fixture.
+[Application and reproduction guide](https://github.com/farbenbuilds/uWebZockets/wiki/grpc)
+
 Debug tests cover parser limits, malformed framing, partial reads and writes,
 pool ownership, router method behavior, handshake validation, close codes,
 fragmentation, streaming UTF-8, SIMD masking, pub/sub cleanup, and large
@@ -164,16 +182,17 @@ build, and a full-suite run. The decision is repeated in
 The fuzz job runs Zig's native fuzzer for 100,000 iterations over bounded
 HTTP, multipart streaming, HTTP/3 metadata, WebSocket extension, and zslay receive-state targets.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
-It separately compiles the six sanitizer-coverage libFuzzer objects used by
+It separately compiles the nine sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
-parsing, cookie parsing, and incremental multipart parsing.
+parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, and
+gRPC.
 
 ## OSS-Fuzz compatibility
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
 Docker build copies the exact revision under test, verifies the Zig 0.16.0
-archive checksum, builds all six `LLVMFuzzerTestOneInput` entrypoints, links
+archive checksum, builds all nine `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
