@@ -75,6 +75,20 @@ uses Semantic Versioning.
   `85bd081c9103c077a7cc98271d09334d0f1043d4` pending the separate `uwz/main`
   sync.
 
+## [2.4.0] - 2026-12-01
+
+### Added
+
+- `uz.template.render` checks HTML text positions, model fields, loops, and
+  conditions at compile time. It streams escaped HTML to a caller-owned Zig
+  writer without allocating. Entity scanning uses AVX2 or AArch64 NEON when
+  the target enables it.
+- `AsyncResponse.complete_with_writer` renders into an empty plaintext
+  HTTP/1 write slab. Rendering failures leave the response pending so the
+  caller can send a fallback.
+- The SQL HttpArena example serves `/fortunes` from PostgreSQL. It inserts the
+  runtime row, sorts by message bytes, and renders the embedded HTML template.
+
 ## [2.3.1] - 2026-11-25
 
 Patch release that repairs the 2.3.0 release provenance gate. No runtime, API,

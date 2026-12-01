@@ -1804,7 +1804,7 @@ dynamic allocations.
 
 - Render into the per-connection write slab:
   ```zig
-  pub fn render(writer: anytype, comptime template_str: []const u8, data: anytype) !void;
+  pub fn render(writer: *std.Io.Writer, comptime source: []const u8, model: anytype) std.Io.Writer.Error!void;
   ```
 - No intermediate strings or heap builders.
 
@@ -7164,7 +7164,11 @@ End of Part II.
       [escape benchmark record](benchmarks/results/template_escape_v1/2026_12_01/README.md).
 - [x] Direct response rendering (H-3) writes to the connection slab without
       allocating and commits only after successful rendering.
-- [ ] `/fortunes` (H-4) renders with exact byte accuracy.
+- [x] `/fortunes` (H-4) renders with exact byte accuracy against the pinned
+      PostgreSQL seed and passes the
+      [HttpArena validation checks](benchmarks/results/template_fortunes_v1/2026_12_01/README.md).
+- [ ] The upstream HttpArena adapter subscribes to `fortunes` after the
+      maintainer publishes the 2.4.0 release and the adapter pins it.
 
 ### v2.5.0 checklist (`uz.proto` and gRPC)
 

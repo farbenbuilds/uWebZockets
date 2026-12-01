@@ -29,6 +29,10 @@ thread each, and reused without locking.
 
 Optional worker-local database access is available through [SQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql)
 with `-Dsql=true`; [module hooks](https://github.com/farbenbuilds/uWebZockets/wiki/modules) define startup and shutdown.
+
+`uz.template.render` validates HTML templates and typed model fields at compile
+time and writes escaped text without allocating. The SQL HttpArena example
+renders its [Fortunes template](examples/sql/fortunes.html) from PostgreSQL.
 The optional SQLite backend additionally requires `-Dsqlite=true` and uses
 the documented SQL-ALLOC-001 exception for upstream C allocations. The v2.3.0
 candidate still has an open strict allocation gate for PostgreSQL TLS:
@@ -337,7 +341,7 @@ normal shutdown path; clusters use `Cluster.catch_shutdown_signals()`.
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.3.1  ready in
+summary before the first accepting listener: `µWebZockets v2.4.0  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
