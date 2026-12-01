@@ -1,4 +1,4 @@
-//! Current HttpArena async-db and delay contracts, using worker-owned SQL.
+//! HttpArena async-db, fortunes and delay routes using worker-owned SQL.
 const std = @import("std");
 const uz = @import("uWebZockets");
 
@@ -8,6 +8,11 @@ pub const pool_connections = 8;
 const request_capacity = 128;
 const response_bytes = 32 * 1024;
 const empty_response = "{\"items\":[],\"count\":0}";
+const fortune_db_rows = 200;
+const fortune_html = @embedFile("sql/fortunes.html");
+const fortune_headers = "Content-Type: text/html; charset=utf-8\r\n";
+// Leave room for the HTTP/1 framing when a busy ring requires staging.
+const fortune_fallback_bytes = http_config.write_queue_size - 128;
 
 /// GET-only fixture keeps 32K admission without the general-purpose H2 slabs.
 pub const http_config: uz.ServerConfig = .{
@@ -77,7 +82,7 @@ pub fn configuration(init: std.process.Init) !Configuration {
                 .server_name = environment.get("PGSSLSERVERNAME") orelse tls_server_name(raw_host),
             } else null,
             .write_bytes = 8192,
-            .limits = .{ .max_rows = 50, .max_columns = 9, .max_field_bytes = 4096, .max_message_bytes = 64 * 1024, .max_response_bytes = 128 * 1024 },
+            .limits = .{ .max_rows = fortune_db_rows, .max_columns = 9, .max_field_bytes = 4096, .max_message_bytes = 64 * 1024, .max_response_bytes = 128 * 1024 },
         },
     };
 }
@@ -123,6 +128,7 @@ pub const Context = struct {
     sql: uz.sql.Sql,
     slots: [request_capacity]Slot = undefined,
     free: [request_capacity]usize = undefined,
+    fortune_fallback: [fortune_fallback_bytes]u8 = undefined,
     free_count: usize = request_capacity,
     rendered_queries: u64 = 0,
     empty_fallbacks: u64 = 0,
@@ -137,7 +143,7 @@ pub const Context = struct {
         }
     }
 
-    /// HttpArena requires an empty HTTP response when its optional DB is down.
+    /// Startup may proceed without the optional benchmark database.
     pub fn hooks(self: *Context) uz.modules.ServiceHooks {
         return .{ .name = "httparena_sql", .context = self, .start = start, .stop = stop, .ready = ready, .deinit = deinit };
     }
@@ -176,19 +182,16 @@ pub const Context = struct {
             complete_empty(self, token);
             return;
         }
-        if (self.free_count == 0) {
+        const slot = claim_slot(self, token) orelse {
             reject(self, token, "503 Service Unavailable");
             return;
-        }
+        };
         const parameters = request.query_params() catch {
             reject(self, token, "400 Bad Request");
+            release(slot);
             return;
         };
         const range = query_range(parameters);
-        self.free_count -= 1;
-        const slot = &self.slots[self.free[self.free_count]];
-        slot.active = true;
-        slot.token = token;
         slot.limit = @intCast(range.limit);
         slot.params = .{
             .{ .value = .{ .int4 = range.minimum } },
@@ -207,7 +210,38 @@ pub const Context = struct {
         };
         self.sql.db.query(&slot.query) catch |err| finish_failure(slot, err);
     }
+
+    pub fn fortunes_handler(context: *anyopaque, _: *uz.Request, token: uz.AsyncResponse) void {
+        const self: *Context = @ptrCast(@alignCast(context));
+        if (!self.sql.db.ready()) {
+            reject(self, token, "503 Service Unavailable");
+            return;
+        }
+        const slot = claim_slot(self, token) orelse {
+            reject(self, token, "503 Service Unavailable");
+            return;
+        };
+        slot.query = .{
+            .statement = .{ .name = "httparena_fortunes", .sql = "SELECT id, message FROM fortune" },
+            .context = slot,
+            .callback = on_fortunes,
+        };
+        self.sql.db.query(&slot.query) catch |err| {
+            log.debug("benchmark fortunes query admission failed: {}", .{err});
+            reject(self, token, "503 Service Unavailable");
+            release(slot);
+        };
+    }
 };
+
+fn claim_slot(owner: *Context, token: uz.AsyncResponse) ?*Slot {
+    if (owner.free_count == 0) return null;
+    owner.free_count -= 1;
+    const slot = &owner.slots[owner.free[owner.free_count]];
+    slot.active = true;
+    slot.token = token;
+    return slot;
+}
 
 fn integer(raw: ?[]const u8, fallback: i32) i32 {
     return std.fmt.parseInt(i32, raw orelse return fallback, 10) catch fallback;
@@ -269,6 +303,80 @@ fn reject(owner: *Context, token: uz.AsyncResponse, status: []const u8) void {
     if (!token.is_pending()) return;
     owner.rejected_responses +|= 1;
     complete_json(token, status, "{\"error\":\"SQL request unavailable\"}");
+}
+
+fn on_fortunes(context: *anyopaque, outcome: uz.sql.QueryOutcome) void {
+    const slot: *Slot = @ptrCast(@alignCast(context));
+    defer release(slot);
+    if (!slot.token.is_pending()) return;
+    const result = switch (outcome) {
+        .success => |result| result,
+        .failure => |err| {
+            log.debug("benchmark fortunes query failed: {}", .{err});
+            reject(slot.owner, slot.token, "503 Service Unavailable");
+            return;
+        },
+    };
+    complete_fortunes(slot.owner, slot.token, result.rows) catch |err| {
+        log.debug("benchmark fortunes response failed: {}", .{err});
+        reject(slot.owner, slot.token, "503 Service Unavailable");
+    };
+}
+
+fn complete_fortunes(owner: *Context, token: uz.AsyncResponse, rows: uz.sql.Rows) !void {
+    var source = rows;
+    token.complete_with_writer("200 OK", fortune_headers, &source, write_fortunes) catch |err| switch (err) {
+        error.ResponseWriterUnavailable, error.WouldBlock => {
+            // Completion copies the body before dispatch can reenter this worker.
+            var writer: std.Io.Writer = .fixed(&owner.fortune_fallback);
+            try render_fortunes(&writer, rows);
+            return token.complete_with_headers("200 OK", fortune_headers, writer.buffered());
+        },
+        else => return err,
+    };
+}
+
+fn write_fortunes(context: *anyopaque, writer: *std.Io.Writer) !void {
+    const source: *const uz.sql.Rows = @ptrCast(@alignCast(context));
+    try render_fortunes(writer, source.*);
+}
+
+/// One fortune borrows immutable text from the SQL response frames.
+const Fortune = struct {
+    message: []const u8,
+    id: i32,
+};
+
+/// Page model holds the ordered rows through synchronous rendering.
+const FortunesPage = struct { items: []const Fortune };
+
+/// Sorts bounded row references while the query still owns their bytes.
+pub fn render_fortunes(writer: *std.Io.Writer, source: uz.sql.Rows) !void {
+    var rows = source;
+    var items: [fortune_db_rows + 1]Fortune = undefined;
+    var count: usize = 0;
+    while (try rows.next()) |row| {
+        if (count == fortune_db_rows) return error.TooManyRows;
+        if (row.fields.len != 2) return error.InvalidResult;
+        const message = switch (try row.value(1)) {
+            .text => |bytes| bytes,
+            else => return error.InvalidResult,
+        };
+        items[count] = .{ .id = try row.get(i32, 0), .message = message };
+        count += 1;
+    }
+    items[count] = .{ .id = 0, .message = "Additional fortune added at request time." };
+    const ordered = items[0 .. count + 1];
+    std.mem.sortUnstable(Fortune, ordered, {}, fortune_before);
+    try uz.template.render(writer, fortune_html, FortunesPage{ .items = ordered });
+}
+
+fn fortune_before(_: void, left: Fortune, right: Fortune) bool {
+    return switch (std.mem.order(u8, left.message, right.message)) {
+        .lt => true,
+        .eq => left.id < right.id,
+        .gt => false,
+    };
 }
 
 /// Encodes only current-row borrows into caller-owned fixed response storage.
@@ -423,6 +531,7 @@ pub fn main(init: std.process.Init) !void {
             return err;
         };
         _ = try worker.get_async_context("/async-db", context, Context.handler);
+        _ = try worker.get_async_context("/fortunes", context, Context.fortunes_handler);
         _ = try worker.get_async("/delay/:ms", delay);
     }
     const port = std.fmt.parseInt(u16, init.environ_map.get("UWZ_HTTP_PORT") orelse "8080", 10) catch return error.InvalidPort;
