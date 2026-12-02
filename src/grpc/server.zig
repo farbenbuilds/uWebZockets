@@ -449,17 +449,22 @@ fn drive(raw: h2.Call) void {
     }
 }
 
-fn write_message(stream: h2.Stream, slot: View) bool {
+fn begin_response(stream: h2.Stream, slot: View) bool {
     const runtime = slot.runtime;
-    if (!runtime.headers_sent) {
-        var headers: [3]h2.Header = undefined;
-        const count = response_headers(slot, &headers);
-        stream.begin(200, headers[0..count]) catch |err| {
-            write_error(stream, runtime, err);
-            return false;
-        };
-        runtime.headers_sent = true;
-    }
+    if (runtime.headers_sent) return true;
+    var headers: [3]h2.Header = undefined;
+    const count = response_headers(slot, &headers);
+    stream.begin(200, headers[0..count]) catch |err| {
+        write_error(stream, runtime, err);
+        return false;
+    };
+    runtime.headers_sent = true;
+    return true;
+}
+
+fn write_message(stream: h2.Stream, slot: View) bool {
+    if (!begin_response(stream, slot)) return false;
+    const runtime = slot.runtime;
     while (runtime.output_pos < runtime.output_len) {
         const consumed = stream.write(slot.output[runtime.output_pos..runtime.output_len]) catch |err| {
             write_error(stream, runtime, err);
@@ -489,6 +494,7 @@ fn write_status(stream: h2.Stream, slot: View) void {
         runtime.closed = true;
         return;
     }
+    if (terminal.code == .ok and !begin_response(stream, slot)) return;
     var headers: [5]h2.Header = undefined;
     var count: usize = if (runtime.headers_sent) 0 else response_headers(slot, headers[0..3]);
     headers[count] = .{ .name = "grpc-status", .value = status.wire_value(terminal.code) };

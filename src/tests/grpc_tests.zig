@@ -375,11 +375,40 @@ test "gRPC cancellation releases a blocked executor exactly once" {
     try std.testing.expectEqual(0, fixture.wire.trailers);
 }
 
+test "gRPC sends separate trailers for a successful empty stream" {
+    var fixture: Fixture = .{};
+    try fixture.open(.bidirectional, "/test.Service/Call", "application/grpc");
+    fixture.wire.block_initial = true;
+    fixture.wire.block_terminal = true;
+    fixture.end();
+    try std.testing.expectEqual(0, fixture.wire.initial_heads);
+    try std.testing.expectEqual(0, fixture.wire.trailers);
+
+    fixture.wire.block_initial = false;
+    fixture.writable();
+    try std.testing.expectEqual(1, fixture.wire.initial_heads);
+    try std.testing.expectEqual(200, fixture.wire.http_status);
+    try std.testing.expectEqual(0, fixture.wire.status_len);
+    try std.testing.expectEqual(0, fixture.wire.trailers);
+
+    fixture.wire.block_terminal = false;
+    fixture.writable();
+    fixture.writable();
+    try std.testing.expectEqual(1, fixture.wire.initial_heads);
+    try std.testing.expectEqual(1, fixture.wire.trailers);
+    try std.testing.expectEqual(0, fixture.wire.terminal_heads);
+    try std.testing.expectEqual(0, fixture.wire.output_len);
+    try std.testing.expectEqualStrings("0", fixture.wire.status[0..fixture.wire.status_len]);
+    try std.testing.expectEqual(1, fixture.execution.half_closes);
+}
+
 test "gRPC emits mapped trailers-only statuses and percent-encodes messages" {
     var fixture: Fixture = .{};
     try fixture.open(.unary, "/test.Service/Missing", "application/grpc");
     try std.testing.expectEqual(0, fixture.execution.opens);
     try std.testing.expectEqual(200, fixture.wire.http_status);
+    try std.testing.expectEqual(0, fixture.wire.initial_heads);
+    try std.testing.expectEqual(1, fixture.wire.terminal_heads);
     try std.testing.expectEqualStrings("12", fixture.wire.status[0..fixture.wire.status_len]);
 
     try fixture.open(.unary, "/test.Service/Call", "application/json");
@@ -449,6 +478,7 @@ const Wire = struct {
     trailers: usize = 0,
     resets: usize = 0,
     http_status: u16 = 0,
+    block_initial: bool = false,
     block_terminal: bool = false,
     encoding: bool = false,
 };
@@ -610,7 +640,7 @@ fn reverse(input: []const u8, output: []u8) grpc.CodecError!usize {
 
 fn write_head(stream: h2.Stream, kind: h2.HeadKind, http_status: u16, fields: []const h2.Header) h2.WriteError!void {
     const wire: *Wire = @ptrCast(@alignCast(stream.context));
-    if (kind != .initial and wire.block_terminal) return error.WouldBlock;
+    if (if (kind == .initial) wire.block_initial else wire.block_terminal) return error.WouldBlock;
     switch (kind) {
         .initial => wire.initial_heads += 1,
         .terminal => wire.terminal_heads += 1,
