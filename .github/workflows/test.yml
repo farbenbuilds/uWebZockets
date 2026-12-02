@@ -110,7 +110,8 @@ jobs:
     name: Downstream consumer
     runs-on: ubuntu-24.04
     environment: Testing
-    timeout-minutes: 30
+    # A cold Nix setup plus the package build can exceed 30 minutes.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -135,7 +136,9 @@ jobs:
     name: Fuzz smoke
     runs-on: ubuntu-24.04
     environment: Testing
-    timeout-minutes: 20
+    # Cold Nix setup can spend most of the old 20-minute budget before the
+    # fuzz targets start. Keep a finite bound with room for that setup.
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -151,6 +154,9 @@ jobs:
 
       - name: Fuzz bounded protocol parsers
         run: nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
+
+      - name: Fuzz UDP ancillary metadata and GRO boundaries
+        run: nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=ReleaseSafe
 
   artifacts:
     name: Cross-target compile checks
