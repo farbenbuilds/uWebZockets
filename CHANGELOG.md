@@ -17,6 +17,9 @@ API, C ABI, or maintained-dependency pin changes are included.
   that embeds the exact 517-case baseline. It rejects missing, extra, duplicate,
   or reclassified cases and requires 514 `OK` plus 3 `INFORMATIONAL` results for
   both protocol and close behavior. The verifier tests run in `zig build test`.
+- The package manifest ships only library build inputs, sources, headers, licenses,
+  and documentation. Examples, tests, fuzz harnesses, benchmark probes, and the
+  static-archive check are not fetched by downstream consumers.
 
 ## [2.4.0] - 2026-12-02
 
