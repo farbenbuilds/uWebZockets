@@ -48,11 +48,17 @@ const DecodeScope = struct {
 pub fn decode(comptime T: type, input: []const u8, limits: wire.Limits) Error!T {
     var result: T = .{};
     var remaining_fields = limits.max_fields;
-    try decode_message(T, &result, input, .{ .limits = limits, .remaining_fields = &remaining_fields, .depth = 0 });
+    _ = try decode_message(T, &result, input, .{ .limits = limits, .remaining_fields = &remaining_fields, .depth = 0 }, null);
     return result;
 }
 
-fn decode_message(comptime T: type, result: *T, input: []const u8, scope: DecodeScope) Error!void {
+fn decode_message(
+    comptime T: type,
+    result: *T,
+    input: []const u8,
+    scope: DecodeScope,
+    comptime ClosedMapValue: ?type,
+) Error!bool {
     comptime schema.validate(T);
     var scanner = try Decoder.init(input, scope.limits);
     scanner.remaining_fields = scope.remaining_fields.*;
@@ -62,10 +68,21 @@ fn decode_message(comptime T: type, result: *T, input: []const u8, scope: Decode
         .remaining_fields = &scanner.remaining_fields,
         .depth = scope.depth,
     };
+    var retain = true;
     while (try scanner.next()) |record| {
+        if (ClosedMapValue != null and record.number == 2 and record.value == .varint) {
+            if (try scalar.from_wire(ClosedMapValue.?, .enum_value, record.value)) |known| {
+                result.value = known;
+            } else {
+                // Discard the entry, but charge every field to the shared limit.
+                retain = false;
+            }
+            continue;
+        }
         try apply_field(T, fields, result, record, inner);
     }
     scope.remaining_fields.* = scanner.remaining_fields;
+    return retain;
 }
 
 fn apply_field(
@@ -132,15 +149,16 @@ fn decode_oneof(
 }
 
 fn decode_value(comptime T: type, comptime kind: schema.Kind, result: *T, value: wire.Value, scope: DecodeScope) Error!bool {
-    if (kind == .message) {
-        if (scope.depth == @min(scope.limits.max_depth, wire.max_depth)) return error.DepthLimit;
-        var inner = scope;
-        inner.depth += 1;
-        try decode_message(T, result, value.bytes, inner);
-        return true;
-    }
+    if (kind == .message) return decode_message(T, result, value.bytes, try descend(scope), null);
     result.* = (try scalar.from_wire(T, kind, value)) orelse return false;
     return true;
+}
+
+fn descend(scope: DecodeScope) Error!DecodeScope {
+    if (scope.depth == @min(scope.limits.max_depth, wire.max_depth)) return error.DepthLimit;
+    var inner = scope;
+    inner.depth += 1;
+    return inner;
 }
 
 fn decode_packed(
@@ -180,8 +198,11 @@ fn decode_map(
     value: wire.Value,
     scope: DecodeScope,
 ) Error!void {
+    const Value = @FieldType(Entry, "value");
+    const Element = if (@typeInfo(Value) == .optional) @typeInfo(Value).optional.child else Value;
+    const ClosedEnum: ?type = if (@typeInfo(Element) == .@"enum" and @typeInfo(Element).@"enum".mode == .exhaustive) Element else null;
     var entry: Entry = .{};
-    _ = try decode_value(Entry, .message, &entry, value, scope);
+    if (!try decode_message(Entry, &entry, value.bytes, try descend(scope), ClosedEnum)) return;
     const Key = @FieldType(Entry, "key");
     for (result.items[0..result.len]) |*previous| {
         if (!scalar.eql(Key, previous.key, entry.key)) continue;

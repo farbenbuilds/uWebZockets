@@ -206,6 +206,58 @@ test "protobuf: closed enums ignore unknown values and booleans accept nonzero" 
     try testing.expectEqual(Phase.none, (try proto.decode(ScalarVector, "\x40\x17", .{})).state);
 }
 
+fn enum_entries(comptime Value: type, comptime default_value: Value, comptime mode: proto.Mode) type {
+    const Entry = struct {
+        key: u32 = 0,
+        value: Value = default_value,
+
+        pub const proto_fields: []const proto.FieldSpec = &.{
+            .{ .number = 1, .field = "key", .kind = .uint32 },
+            .{ .number = 2, .field = "value", .kind = .enum_value, .mode = mode },
+        };
+    };
+    return proto.repeated(Entry, 2);
+}
+
+const EnumMaps = struct {
+    closed: enum_entries(Phase, .none, .implicit) = .{},
+    optional: enum_entries(?Phase, null, .optional) = .{},
+    open: enum_entries(OpenPhase, .none, .implicit) = .{},
+
+    pub const proto_fields: []const proto.FieldSpec = &.{
+        .{ .number = 1, .field = "closed", .kind = .message, .mode = .map },
+        .{ .number = 2, .field = "optional", .kind = .message, .mode = .map },
+        .{ .number = 3, .field = "open", .kind = .message, .mode = .map },
+    };
+};
+
+test "protobuf: closed enum maps discard entries containing unknown numerals" {
+    const known = "\x0a\x04\x08\x01\x10\x02";
+    const duplicate_unknown = "\x0a\x04\x08\x01\x10\x17";
+    const parsed = try proto.decode(EnumMaps, known ++ duplicate_unknown, .{});
+    try testing.expectEqual(1, parsed.closed.len);
+    try testing.expectEqual(Phase.ready, parsed.closed.items[0].value);
+
+    const early_unknown = "\x0a\x06\x08\x02\x10\x17\x10\x02";
+    try testing.expectError(error.FieldCountLimit, proto.decode(EnumMaps, early_unknown, .{ .max_fields = 3 }));
+    const discarded = early_unknown ++ "\x0a\x06\x08\x03\x10\x02\x10\x17";
+    const absent = "\x0a\x02\x08\x04";
+    const last_known = "\x0a\x06\x08\x05\x10\x00\x10\x02";
+    const remaining = try proto.decode(EnumMaps, discarded ++ absent ++ last_known, .{});
+    try testing.expectEqual(2, remaining.closed.len);
+    try testing.expectEqual(4, remaining.closed.items[0].key);
+    try testing.expectEqual(Phase.none, remaining.closed.items[0].value);
+    try testing.expectEqual(5, remaining.closed.items[1].key);
+    try testing.expectEqual(Phase.ready, remaining.closed.items[1].value);
+
+    const other = try proto.decode(EnumMaps, "\x12\x04\x08\x01\x10\x17\x12\x02\x08\x02\x1a\x04\x08\x01\x10\x17", .{});
+    try testing.expectEqual(1, other.optional.len);
+    try testing.expectEqual(2, other.optional.items[0].key);
+    try testing.expectEqual(null, other.optional.items[0].value);
+    try testing.expectEqual(1, other.open.len);
+    try testing.expectEqual(23, @backingInt(other.open.items[0].value));
+}
+
 const MapEntry = struct {
     key: []const u8 = "",
     value: i32 = 0,

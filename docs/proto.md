@@ -42,15 +42,17 @@ low 32 bits on decode, matching protobuf integer widening behavior.
 | `.optional` | `?T` initialized to `null`. A present value is encoded even if it is zero or empty. Singular messages use this mode. |
 | `.repeated` | `proto.repeated(T, capacity)` with a zero default length. Numeric repeats decode packed and expanded records and emit expanded records. |
 | `.packed_repeated` | The same inline storage for numeric and boolean values. Decodes both forms and emits one packed record. |
-| `.map` | Inline repeated storage of `.message` entries. Each entry declares an implicit `key` as field 1 and a `value` as field 2. Keys are integral, boolean, or string scalars. On decode, the last entry for a key replaces its previous entry. |
+| `.map` | Inline repeated storage of `.message` entries. Each entry declares an implicit `key` as field 1 and a `value` as field 2. Keys are integral, boolean, or string scalars. On decode, the last accepted entry for a key replaces its previous entry. |
 | `.oneof` | One `?union(enum)` initialized to `null`. Each tag requires one mapping with its branch name and field number. |
 
 Singular values use the last compatible record. Multiple occurrences of a
 singular embedded message merge recursively. Repeating the active message
 branch of a oneof merges its fields. Selecting a different branch replaces
 the active branch. Unknown fields and known numbers with a different valid
-wire type are skipped. The raw `Decoder` yields records in input order for
-callers that choose to retain or inspect them.
+wire type are skipped. A map entry containing an unrecognized closed enum
+numeral is discarded before it can replace the value for an existing key. If
+the value is absent, the entry uses its declared default. The raw `Decoder`
+yields records in input order for callers that choose to inspect them.
 
 ## Ownership and limits
 
