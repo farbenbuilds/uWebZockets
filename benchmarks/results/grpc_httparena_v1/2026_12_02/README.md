@@ -89,3 +89,31 @@ The dedicated adapter proposal prepares the two subscriptions. Official
 activation awaits a reviewed release commit, its full dependency pin, and
 the complete upstream validation and benchmark on the designated host.
 [HttpArena adapter proposal](../../../httparena_grpc_adapter.patch)
+
+## Prepare the upstream adapter
+
+HttpArena's standard build commands leave `UWEBZOCKETS_REVISION` to the
+Dockerfile default. Use a checkout of `farbenbuilds/uWebZockets` with the
+published `v2.5.0` tag to render its adapter template with the tag's full
+commit ID.
+Set `arena` to a clean checkout at the tested HttpArena revision.
+
+```sh
+(
+    set -eu
+    arena=/path/to/HttpArena
+    revision=$(git rev-parse --verify 'refs/tags/v2.5.0^{commit}')
+    test "${#revision}" -eq 40
+    test "$(git -C "$arena" rev-parse HEAD)" = 42feb9fe376932753cb5a24c90ac9831bad7af14
+    template=$(git show "$revision:benchmarks/httparena_grpc_adapter.patch")
+    test "$(printf '%s\n' "$template" | grep -Fxc '+ARG UWEBZOCKETS_REVISION')" -eq 1
+    patch=$(mktemp)
+    printf '%s\n' "$template" |
+        sed "s/^+ARG UWEBZOCKETS_REVISION$/+ARG UWEBZOCKETS_REVISION=$revision/" > "$patch"
+    git -C "$arena" apply --check "$patch"
+    printf '%s\n' "$patch"
+)
+```
+
+Apply the patch at the printed path in that HttpArena checkout before running
+the upstream validator and benchmark for `unary-grpc` and `unary-grpc-tls`.
