@@ -77,10 +77,13 @@ apply.
   `.opencode/opencode.json` and `.codex/config.toml`.
 - **Process**: `using-agent-skills` routes the phase; `spec-driven-development`,
   `planning-and-task-breakdown`, and `incremental-implementation` shape new
-  work; `test-driven-development` proves behavior changes;
-  `debugging-and-error-recovery` owns failures; `code-review-and-quality` and
-  `doubt-driven-development` gate high-stakes diffs;
-  `constraint-driven-development` guards the quality bar.
+  work; **test-first is mandatory for behavior changes**: add or extend a test
+  that fails for the intended behavior, confirm the failure, then implement to
+  green, and behavior-preserving refactors keep existing tests green and add
+  characterization coverage where needed; `test-driven-development` proves
+  behavior changes; `debugging-and-error-recovery` owns failures;
+  `code-review-and-quality` and `doubt-driven-development` gate high-stakes
+  diffs; `constraint-driven-development` guards the quality bar.
 - **Architecture**: `improve-codebase-architecture` scans for deep-module
   opportunities and writes a throwaway HTML report; pair it with
   `codebase-design` for the module vocabulary and `domain-modeling` when a
@@ -202,8 +205,12 @@ Follow this sequence:
    `improve-codebase-architecture` when the request is explicitly a
    deep-module scan.
 2. **Developer** implements the assigned slice, consulting the relevant
-   domain specialist where useful. Developers report changed files, commands,
-   and unresolved questions; they do not claim unrun checks passed.
+   domain specialist where useful. Before implementing a behavior change, add
+   or extend a test that fails for the intended behavior, confirm the failure,
+   then implement to green; behavior-preserving refactors keep existing tests
+   green and add characterization coverage where needed. Developers report
+   changed files, commands, and unresolved questions; they do not claim unrun
+   checks passed.
 3. **Reviewer** independently reviews the resulting diff and evidence for
    correctness, security, compatibility, tests, conventions, and scope. The
    reviewer is read-only and reports findings with file and line references.

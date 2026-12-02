@@ -11,10 +11,14 @@ focused.
 1. `architect` reads the request, relevant instructions, and specialist
    ownership boundaries. It returns assumptions, a scoped plan, dependencies,
    and acceptance criteria. It does not edit files.
-2. `developer` implements the assigned slice. For protocol or subsystem work,
-   the root agent selects the matching domain specialist as the developer or
-   asks it for focused guidance. Independent slices may run in parallel only
-   when they do not edit the same files.
+2. `developer` implements the assigned slice. Before implementing a behavior
+   change, it adds or extends a failing test for the intended behavior,
+   confirms the failure, then implements to green; behavior-preserving
+   refactors keep existing tests green and add characterization coverage where
+   needed. For protocol or subsystem work, the root agent selects the matching
+   domain specialist as the developer or asks it for focused guidance.
+   Independent slices may run in parallel only when they do not edit the same
+   files.
 3. `reviewer` receives the final diff and verification evidence after
    implementation. It is read-only and reports actionable findings with
    file/line references. Findings return to the developer; changed work gets
