@@ -287,16 +287,12 @@ on ignored developer certificates.
 
 ## Maintained dependency provenance
 
-`build.zig.zon` pins the maintained forks
-<https://github.com/farbenbuilds/libxev> at
-`b2b9304825fc8fe3c42a32d5308a554633bc8abf` on `uwz/zig-0.17` and
-<https://github.com/farbenbuilds/lsquic> at
-`85bd081c9103c077a7cc98271d09334d0f1043d4` on `uwz/main`. The h1spec
-submodule points at <https://github.com/farbenbuilds/h1spec> commit
-`999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main`. The libxev ledger
-carries XEV-001 through XEV-005 and XEV-009. lsquic carries LSQ-001 and
-LSQ-002, and h1spec carries H1S-001 ([ADR 0005](docs/adr/0005-libxev-fork.md),
-[ADR 0006](docs/adr/0006-dependency-forks.md)). `patches/` and
+`build.zig.zon` pins the maintained libxev and lsquic forks to full commits.
+`.gitmodules` identifies the maintained h1spec fork, and the submodule gitlink
+pins its commit. The current commits, integration branches, and patch ledger
+are recorded in the [maintained-fork policy](docs/dependency_forks.md). The
+branch model is defined in [ADR 0005](docs/adr/0005-libxev-fork.md) and
+[ADR 0006](docs/adr/0006-dependency-forks.md). `patches/` and
 `vendor/lsquic_overlay` are deleted.
 
 CI verifies every pin with `scripts/check_dependency_forks.sh`, including the

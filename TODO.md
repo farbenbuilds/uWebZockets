@@ -4647,8 +4647,8 @@ them.
 
 1. **Keep libxev.** The runtime stays on the maintained
    `farbenbuilds/libxev` fork pinned in `build.zig.zon`.
-   - Current pin: `c49f6dfb83038c146232472c063e4b2681d098d8`
-     (`uwz/zig-0.16`, XEV-001 through XEV-005).
+   - The [maintained-fork policy](docs/dependency_forks.md) records the
+     current pin, integration branch, and downstream patches.
    - Do not migrate to `std.Io.Evented`, `zio`, or a home-grown event loop as
      part of this work.
    - Do not push, open issues, or submit patches to `mitchellh/libxev`.

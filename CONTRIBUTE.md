@@ -200,11 +200,8 @@ libxev, lsquic, and h1spec are maintained at
 `litespeedtech/lsquic`, and `uNetworking/h1spec` are fetch-only: do not push,
 open issues or pull requests, comment, or send patches there.
 
-| Dependency | Integration branch | Current pin | Downstream ledger |
-| --- | --- | --- | --- |
-| libxev | `uwz/zig-0.17` | `b2b9304825fc8fe3c42a32d5308a554633bc8abf` | XEV-001 through XEV-005 and XEV-009 |
-| lsquic | `uwz/main` | `85bd081c9103c077a7cc98271d09334d0f1043d4` | LSQ-001, LSQ-002 |
-| h1spec | `uwz/main` | `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` | H1S-001 |
+The current integration branches, full commit pins, and downstream patch
+ledger are recorded in the [maintained-fork policy](docs/dependency_forks.md).
 
 For every maintained dependency:
 

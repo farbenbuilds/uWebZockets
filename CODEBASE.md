@@ -464,14 +464,9 @@ deterministically, and defines native and musl compile checks. `build.zig.zon`
 pins zslay, libxev, BoringSSL, lsquic, ls-qpack, ls-hpack, libdeflate, and zlib
 by immutable URL or commit plus Zig package hash.
 
-Dependency provenance follows the [fork policy](docs/dependency_forks.md).
-`build.zig.zon` pins `farbenbuilds/libxev` at
-`b2b9304825fc8fe3c42a32d5308a554633bc8abf` on `uwz/zig-0.17` with XEV-001
-through XEV-005 and XEV-009, and `farbenbuilds/lsquic` at
-`85bd081c9103c077a7cc98271d09334d0f1043d4` on `uwz/main` with LSQ-001 and
-LSQ-002. The h1spec submodule points at
-`999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main` with H1S-001.
-`patches/` and `vendor/lsquic_overlay` are deleted;
+The [fork policy](docs/dependency_forks.md) records the current libxev, lsquic,
+and h1spec pins, integration branches, and patch ledger.
+`patches/` and `vendor/lsquic_overlay` are deleted.
 `scripts/check_dependency_forks.sh` checks all pins, dependency views, remote
 commits, and the reviewed mirror records in `scripts/dependency_mirrors.env`.
 `--exact-mirrors` additionally requires live upstream equality and runs on
