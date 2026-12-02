@@ -78,6 +78,8 @@ pub const OwnedRequest = @import("http/request.zig").OwnedRequest;
 pub const Response = @import("http/response.zig").Response;
 /// Copyable, generation-checked one-shot asynchronous response token.
 pub const AsyncResponse = @import("http/response.zig").AsyncResponse;
+/// Renders a body synchronously into the supplied bounded writer.
+pub const AsyncRenderFn = @import("http/response.zig").AsyncRenderFn;
 /// Drain-driven chunked response producer callback.
 pub const StreamProducer = @import("http/response.zig").StreamProducer;
 /// Outcome of one drain-driven producer invocation.

@@ -194,17 +194,26 @@ pub fn write_http1_rendered(
     const framing_space = largest_head.len + "\r\n".len;
     if (framing_space > conn.write_queue.len or headers.len > conn.write_queue.len - framing_space) return error.WouldBlock;
     const body_start = framing_space + headers.len;
-    var writer: std.Io.Writer = .fixed(conn.write_queue[body_start..]);
-    try render(context, &writer);
+    const body_length = length: {
+        if (conn.suppress_response_body) {
+            var discard_buffer: [64]u8 = undefined;
+            var discarding: std.Io.Writer.Discarding = .init(&discard_buffer);
+            try render(context, &discarding.writer);
+            break :length std.math.cast(usize, discarding.fullCount()) orelse return error.WriteFailed;
+        }
+        var writer: std.Io.Writer = .fixed(conn.write_queue[body_start..]);
+        try render(context, &writer);
+        break :length writer.end;
+    };
 
-    const framing = try http_status.format_http1_framing(&framing_buffer, status, writer.end);
+    const framing = try http_status.format_http1_framing(&framing_buffer, status, body_length);
     const header_start = body_start - (framing.len + headers.len + "\r\n".len);
     const head_length = body_start - header_start;
     @memcpy(conn.write_queue[header_start..][0..framing.len], framing);
     @memcpy(conn.write_queue[header_start + framing.len ..][0..headers.len], headers);
     @memcpy(conn.write_queue[body_start - "\r\n".len .. body_start], "\r\n");
     conn.write_head = header_start;
-    conn.write_len = head_length + if (conn.suppress_response_body) 0 else writer.end;
+    conn.write_len = head_length + if (conn.suppress_response_body) 0 else body_length;
     if (conn.write_batch_depth == 0) tcp_file.flush_batched(conn);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     log_http_request(conn, code);

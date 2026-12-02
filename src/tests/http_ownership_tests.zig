@@ -201,6 +201,23 @@ test "http ownership: direct render writes into the ring and commits complete fr
     try std.testing.expectEqualStrings(expected[0 .. expected.len - body.len], queue[conn.write_head..][0..conn.write_len]);
 }
 
+test "http ownership: HEAD direct render counts a body larger than the ring" {
+    var queue: [128]u8 = undefined;
+    var conn = support.tcp.TcpConnection{
+        .socket = undefined,
+        .write_queue = &queue,
+        .write_batch_depth = 1,
+    };
+    conn.suppress_response_body = true;
+    var body: []const u8 = "x" ** 512;
+    const headers = "Content-Type: text/html\r\n";
+    try response.write_http1_rendered(&conn, "200 OK", headers, @ptrCast(&body), RenderCapture.render);
+
+    const expected = "HTTP/1.1 200 OK\r\nContent-Length: 512\r\n" ++ headers ++ "\r\n";
+    try std.testing.expectEqual(expected.len, conn.write_len);
+    try std.testing.expectEqualStrings(expected, queue[conn.write_head..][0..conn.write_len]);
+}
+
 const AsyncCapture = struct {
     owner: *response.AsyncResponseState,
     completions: usize = 0,
