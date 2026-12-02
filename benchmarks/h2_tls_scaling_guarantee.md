@@ -206,6 +206,13 @@ manifest, and verifies the manifest.
 
 ## Current status
 
+The 2.5.5 Linux preview completed all 60 plaintext and TLS cluster samples on
+io_uring with zero request failures. The record includes throughput, p99
+spread, RSS, and shutdown status. The native macOS matrix awaits the published
+fork pins. [2.5.5 Linux measurements](results/h2_tls_scaling_v1/2026_12_03/README.md)
+
+### Historical 1.9.0 measurements
+
 The contract, runner, and controls ship with the 1.8.9 declared-limits work.
 The 1.9.0 characterization ran the full 64-2,048 connection sweep on a shared
 development host with real PEM credentials and the io_uring backend. The raw

@@ -2224,7 +2224,7 @@ and publish the reviewed integration refs before pin adoption.
 | C2 | The FreeBSD 14.4 kernel suite passed 63 tests in Debug and Safe, with 15 skips in each run. Regression cases cover queued reads and accepted sockets, completed close, submitted connect, no rearm after cancellation, and a second timer reset before the first receipt. | Native macOS kqueue execution and fork adoption. |
 | C3 | `56576b8` latches timer failure and reports it after draining active services. Zig and C destruction release a drained application. The Linux suite passed 1,183 tests and the C smoke test with the declared candidate pins. | Repeat on the final release tree. |
 | C4 | `d7e0219` makes full Apple silicon and Intel test runs prerequisites of Test and Publish. The UMEM fixture covers 4 KiB and 16 KiB target pages. | Run both hosted jobs after the pins publish. |
-| C5 | `3a0feb4` runs plaintext and TLS back to back with the fixed benchmark contract and archives their completion status. | Run the manual native macOS matrix after the pins publish. |
+| C5 | Both Linux io_uring clusters completed all 60 samples with zero request failures and clean shutdown. [Linux measurements](benchmarks/results/h2_tls_scaling_v1/2026_12_03/README.md) | Run the manual native macOS matrix after the pins publish. |
 | C6 | Reviewed local lsquic `97c5972` passed the HTTP/3 gate and the peer observed application close code zero. [Evidence](benchmarks/results/lsquic_sync_v2_5_5/2026_12_03/README.md) | The release and build/vendor maintainers adopt the source-list change, all four dependency views and the ledger together when the protected `uwz/main` contains the reviewed merge. |
 | C7 | XEV-010 classifies only confirmed `ECONNRESET` as a peer reset. The FreeBSD run passed socket FIN and RST cases and retained unrelated errors. | Verify the Darwin peer-close path in the macOS runtime gate. |
 | C8 | The 2.5.0 candidate already requires the native Windows job in Publish. | Run it on the final release commit. |
@@ -2444,26 +2444,21 @@ platform-specific slab/UMEM assumptions.
 
 #### 11.1.8 M5 — Full H2/TLS matrix and macOS harness
 
-**Objective:** produce fresh, reproducible 2.1.x H2 evidence after the timer
+**Objective:** produce fresh, reproducible 2.5.5 H2 evidence after the timer
 and libxev changes.
 
 **Checklist:**
 
-- [ ] Run the committed full matrix: 64, 256, 512, 1,024, and 2,048
-      connections; 1 and 8 streams; three 10-second samples with the
-      documented 2-second warmup.
-- [ ] Run the plaintext-cluster control and the TLS-cluster cohort.
-- [ ] Keep macOS and Linux results in separate host/backend cohorts.
+- [x] Run both Linux io_uring cluster modes at 64, 256, 512, 1,024 and 2,048
+      connections with 1 and 8 streams. Take three 10-second samples per
+      cohort after 2 seconds of warmup.
+- [x] Archive Linux throughput, p99 spread, first/peak/last RSS and terminal
+      status. Keep the README and checksum manifest under
+      `benchmarks/results/` and the raw archive in the release evidence directory.
+- [ ] Run both cluster modes on one native macOS host once the pins publish.
 - [ ] Run the macOS harness path (`lsof`, `ps`, CPU/RSS sampling) and verify
       listener ownership and clean shutdown.
-- [ ] Record first, peak, and last RSS, cohort medians, p99 spread, and the
-      run-status sentinel.
-- [ ] Archive the raw output under `benchmarks/results/` using the
-      three-file policy: archive, README, manifest.
-- [ ] Compare only same-host, same-backend cohorts; do not turn the result
-      into a competitive claim.
-- [ ] If the matrix cannot run, re-declare the limit with the host blocker and
-      a restoration date.
+- [ ] Retain separate macOS results, with commit, host and backend recorded.
 
 **Acceptance:** fresh artifacts and a filled characterization table; every
 number links to raw evidence; no hand-edited output.
