@@ -20,25 +20,26 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compare the tag with the manifest
+      - name: Validate the release tag and metadata
         id: read
         shell: bash
         run: |
           version=$(sed -n 's/^[[:space:]]*\.version = "\([^"]*\)",$/\1/p' build.zig.zon)
           test -n "$version"
           if [ "$GITHUB_REF_NAME" = "v$version" ]; then
+            sh scripts/check_release_version.sh "$version"
             echo "release=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           echo "release=false" >> "$GITHUB_OUTPUT"
-          printf '%s\n' "::notice title=Not a release tag::${GITHUB_REF_NAME} does not match manifest version ${version}; verification runs, release creation is skipped."
           # A plain vX.Y.Z tag is release-shaped, so a mismatch is a release
           # error. A suffixed tag is a downstream pin and only gets verified.
           if printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             printf '%s\n' "${GITHUB_REF_NAME} does not match manifest version ${version}" >&2
             exit 1
           fi
+          printf '%s\n' "::notice title=Verification tag::${GITHUB_REF_NAME} differs from manifest version ${version}. Standard verification runs for this tag."
 
   autobahn:
     name: Autobahn compliance
@@ -59,6 +60,12 @@ jobs:
     name: OSS-Fuzz compatibility
     needs: metadata
     uses: ./.github/workflows/oss_fuzz.yml
+
+  windows:
+    name: Windows build and runtime verification
+    needs: metadata
+    if: needs.metadata.outputs.release == 'true'
+    uses: ./.github/workflows/windows.yml
 
   verify:
     name: Verify tagged source
@@ -130,6 +137,7 @@ jobs:
       - h1spec
       - http3
       - oss_fuzz
+      - windows
       - verify
     if: needs.metadata.outputs.release == 'true'
     runs-on: ubuntu-24.04

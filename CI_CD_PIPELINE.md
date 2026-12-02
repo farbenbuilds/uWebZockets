@@ -12,17 +12,17 @@ it is not a proof that all memory or security defects are absent.
 | `lint.yml` | pushes and pull requests to `main`, manual | `Linting` | Zig formatting and repository conventions |
 | `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
-| `windows.yml` | manual, reusable from tagged publishing | `Testing` | Native `x86_64-windows-gnu` safe compilation, static-library build, and runtime test suite |
+| `windows.yml` | manual, reusable from matching release tags | — | Native `x86_64-windows-gnu` safe compilation, static-library build, and runtime test suite |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
 | `http3_compliance.yml` | pushes and pull requests to `main`, manual | `HTTP3 Compliance` | curl/ngtcp2 and aioquic HTTP/3 interoperability |
 | `benchmark.yml` | pull requests to `main`, nightly, manual | `Benchmarking` | HTTP throughput regression |
 | `dependency_mirrors.yml` | weekly, manual | `Linting` | Exact live equality of every maintained fork mirror |
-| `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and seven-target static-library release |
+| `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and source-only release |
 
-Every workflow uses a GitHub environment so repository deployments and any
-environment protection rules remain visible in GitHub.
+The listed environments keep deployments and their protection rules visible
+in GitHub.
 
 `test.yml`, `autobahn_compliance.yml`, and `h1spec_compliance.yml` share the
 `.github/actions/setup-build` composite action. It caches the Zig global package
@@ -357,18 +357,21 @@ artifacts and records provenance; never compare its numbers to shared runners.
 
 ## Publishing
 
-A `v*` tag gates four release phases.
+A `v*` tag that matches the manifest triggers four release phases. A
+mismatched plain version tag fails metadata validation. Other nonmatching
+tags run the five standard verification jobs.
 
-1. A native verification job checks formatting and conventions, runs the
+1. Metadata validation requires a valid Semantic Versioning tag that matches
+   the Zig package, centralized Nix version, C ABI macros/string, C/C++ smoke
+   tests, changelog, and versioned documentation.
+2. A native verification job checks formatting and conventions, runs the
    centralized Debug and ASan/UBSan suite plus the MSan dependency-boundary
    smoke, compiles safe tests and all OSS-Fuzz objects, and builds the
    downstream package consumer from the exact tagged source. The reusable
    Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run in
-   parallel against that same tag. Release creation cannot start until all five
-   verification paths pass.
-2. The tag must be valid Semantic Versioning and match the Zig package,
-   centralized Nix version, C ABI macros/string, C/C++ smoke tests, changelog,
-   and versioned documentation before the release job runs.
+   parallel against that same tag. A matching release tag also runs the
+   reusable Windows native compile and runtime checks. Release creation waits
+   for all six verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are
