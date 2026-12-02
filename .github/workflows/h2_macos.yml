@@ -17,6 +17,13 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Install benchmark clients and provenance tools
+        run: |
+          brew install nghttp2 curl openssl@3 ripgrep
+          for formula in nghttp2 curl openssl@3 ripgrep; do
+            printf '%s/bin\n' "$(brew --prefix "$formula")" >> "$GITHUB_PATH"
+          done
+
       - name: Verify published fork pins
         run: sh scripts/check_dependency_forks.sh
 
@@ -30,13 +37,6 @@ jobs:
         run: |
           test "$(zig version)" = 0.17.0
           zig build -Doptimize=fast
-
-      - name: Install benchmark clients
-        run: |
-          brew install nghttp2 curl openssl@3
-          for formula in nghttp2 curl openssl@3; do
-            printf '%s/bin\n' "$(brew --prefix "$formula")" >> "$GITHUB_PATH"
-          done
 
       - name: Issue a loopback certificate
         run: |
