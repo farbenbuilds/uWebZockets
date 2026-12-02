@@ -371,10 +371,12 @@ tags run the five standard verification jobs.
    Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run in
    parallel against that same tag. A matching release tag also checks the
    pinned Zig version, runs the live gRPC loopback matrix, and verifies the
-   optional-protocol symbols and clean standalone Protobuf consumer. Separate
-   jobs run the reusable Windows compile and runtime checks and build the
-   default native Nix package with the committed lock file. Release creation
-   waits for all seven verification jobs to pass.
+   optional-protocol symbols and clean standalone Protobuf consumer. It fetches
+   the public tag through Zig and compares the resolved commit and filtered
+   package hash with the release checkout. Separate jobs run the reusable
+   Windows compile and runtime checks and build the default native Nix package
+   with the committed lock file. Release creation waits for all seven
+   verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are
@@ -398,8 +400,8 @@ the same tag.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the
   pinned commit from a second machine and against the retained archive.
 - Create and push `v<version>` only after the release commit is final.
-- Confirm the release notes render the changelog and the tag resolves through
-  `zig fetch`; there are no archives or checksums to review.
+- Confirm the release notes render the changelog and the public source-tag
+  verification passed.
 
 The benchmark workflow is advisory for release tags because it runs on pull
 requests and nightly rather than on `publish.yml`. Performance claims must cite

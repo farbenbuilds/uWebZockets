@@ -121,6 +121,12 @@ jobs:
         if: needs.metadata.outputs.release == 'true'
         run: test "$(nix develop "path:." -c zig version)" = 0.17.0
 
+      - name: Verify the public source tag
+        if: needs.metadata.outputs.release == 'true'
+        run: |
+          nix develop "path:." -c sh scripts/check_release_source_tag.sh \
+            "git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}#${GITHUB_REF_NAME}"
+
       - name: Check formatting and conventions
         run: |
           nix develop "path:." -c zig fmt --check build.zig build.zig.zon builds src examples tests fuzz
