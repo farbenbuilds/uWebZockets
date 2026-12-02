@@ -5,8 +5,9 @@ The ReleaseSafe SQL HttpArena example at commit
 Two GET responses matched an independent document assembled from the seeded
 PostgreSQL rows. HEAD returned the same Content-Length and an empty body.
 A subsequent `/async-db` request returned the seven items in the requested
-price range. The same checks passed with the 2.4.0 version metadata, and
-the client verified all four requests used one TCP socket.
+price range. The same checks passed with the 2.4.0 version metadata; that
+rerun used commit `0a58d4a87d37e8f06e91d101a356a3de50df2f7a`, not only
+`c8ecd3a`. The client verified all four requests used one TCP socket.
 
 | Check | Result |
 | --- | --- |

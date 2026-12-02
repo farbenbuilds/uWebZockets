@@ -55,10 +55,12 @@ const Access = struct {
 /// array, or pointer to an array and binds a local name. Both close with
 /// `{{ end }}`. Locals shadow outer names within their block.
 ///
-/// Directives can appear only in HTML text. Tags, quoted attributes, comments,
-/// and plain static titles must be complete. Blocks preserve element nesting.
-/// Serve the output as UTF-8 HTML. The writer may retain a partial result on
-/// failure. The caller owns its capacity and flushing.
+/// This strict HTML subset allows directives only in HTML text, requires
+/// explicit element nesting and quoted attribute values, and rejects script,
+/// style, foreign, and title interpolation. Tags and comments must be
+/// complete. Blocks preserve element nesting. Serve the output as UTF-8 HTML.
+/// The writer may retain a partial result on failure. The caller owns its
+/// capacity and flushing.
 pub fn render(writer: *Writer, comptime source: []const u8, model: anytype) Writer.Error!void {
     if (comptime @typeInfo(@TypeOf(model)) != .@"struct") @compileError("template: model must be a struct");
     const instructions = comptime parsed: {

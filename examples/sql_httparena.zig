@@ -11,7 +11,7 @@ const empty_response = "{\"items\":[],\"count\":0}";
 const fortune_db_rows = 200;
 const fortune_html = @embedFile("sql/fortunes.html");
 const fortune_headers = "Content-Type: text/html; charset=utf-8\r\n";
-// Leave room for the HTTP/1 framing when a busy ring requires staging.
+// Bounded fallback leaves room for HTTP/1 framing when the transport can copy it.
 const fortune_fallback_bytes = http_config.write_queue_size - 128;
 
 /// GET-only fixture keeps 32K admission without the general-purpose H2 slabs.

@@ -40,6 +40,9 @@ approval; SQLite's exception does not cover it.
 `uz.template.render` validates HTML templates and typed model fields at compile
 time and writes escaped text without allocating. The SQL HttpArena example
 renders its [Fortunes template](examples/sql/fortunes.html) from PostgreSQL.
+Template syntax is a strict HTML subset: directives only in HTML text, explicit
+element nesting, quoted attribute values, and no script, style, foreign, or
+title interpolation.
 
 ## Quick start
 

@@ -85,7 +85,7 @@ uses Semantic Versioning.
   the target enables it.
 - `AsyncResponse.complete_with_writer` renders into an empty plaintext
   HTTP/1 write slab. Rendering failures leave the response pending so the
-  caller can send a fallback.
+  caller can retry or fall back.
 - The SQL HttpArena example serves `/fortunes` from PostgreSQL. It inserts the
   runtime row, sorts by message bytes, and renders the embedded HTML template.
 
