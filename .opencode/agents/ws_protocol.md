@@ -53,7 +53,7 @@ adversarial review, and measured paths.
   `src/router/radix.zig`; route registration and deflate scratch allocation in
   `src/router/app.zig` (shared ownership with `dx_router`).
 - Tests: `src/tests/ws_tests.zig`, fuzz targets `fuzz/ws_masking.zig`, and the
-  Autobahn runner under `tests/autobahn/`.
+  Autobahn target under `tests/autobahn/`.
 
 # Strict Constraints
 
@@ -109,10 +109,10 @@ adversarial review, and measured paths.
 - Apply `test-driven-development` and `doubt-driven-development`: a frame or
   compression defect starts as a failing Autobahn case or fuzz seed, and
   masking-position or compression-ceiling changes get adversarial review.
-- Run `zig build test --summary all` for every change and
-  `zig build autobahn -Doptimize=ReleaseSafe` plus the Deno runner at
-  `tests/autobahn/server_test.js` for parser, handshake, masking, close, or
-  compression changes.
+- Run `zig build test --summary all` for every change. For parser, handshake,
+  masking, close, or compression changes, run the pinned
+  `farbenbuilds/autobahn-action` compliance workflow and
+  `zig build autobahn-verify -Doptimize=ReleaseSafe`.
 - Run `zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe` when touching the
   receive state machine or masking, and extend `fuzz/ws_masking.zig` seeds for
   new boundary cases.

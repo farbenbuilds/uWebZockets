@@ -186,25 +186,28 @@ refer only to the separate C/C++ dependency checks described above.
 
 ## Autobahn WebSockets compliance
 
-The Autobahn job builds `autobahn_server` in ReleaseSafe. The pinned action
-starts it, waits for a WebSocket handshake on port 9001, and launches the
+The Autobahn job builds `autobahn_server` in ReleaseSafe and runs the base
+protocol cases plus twelve compression batches sequentially through the pinned
+[`farbenbuilds/autobahn-action`](https://github.com/farbenbuilds/autobahn-action)
+commit `1c4d57b3ca48e1ddf742e5ae1ab4ce5b51625b36` (v1.0.0). Each step starts a
+fresh server, waits for a WebSocket handshake on port 9001, and runs the
 digest-pinned
 `crossbario/autobahn-testsuite:0.8.2@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074`
-container as a fuzzing client.
-[`farbenbuilds/autobahn-action`](https://github.com/farbenbuilds/autobahn-action)
+container with `fail-on: non-strict`. There is no matrix and no local
+JavaScript runner.
 
-The base protocol cases run together. Each compression dataset gets a fresh
-server and container. If the container exits with code 137, CI retries the batch
-once with a fresh server, container, and report directory. A separate verifier
-writes a merged JSON index and checks the complete baseline. The workflow
-uploads the available reports even when a batch or baseline check fails.
+The Zig verifier in `tests/autobahn/verify_report.zig`, built as
+`zig build autobahn-verify`, embeds `tests/autobahn/baseline.json`, merges the
+thirteen report indexes, rejects duplicate, missing, or extra cases, and
+requires the exact baseline: all 517 cases, with 514 `OK` and 3
+`INFORMATIONAL` results for both protocol and close behavior. It writes the
+merged index to `tests/autobahn/reports/servers/index.json`; any failed,
+`NON-STRICT`, invalid, or reclassified result fails the job.
 
-The configuration selects groups 1-7, 9-13 with no exclusions. The report gate
-requires the verified 1.0.0 aggregate baseline: all 517 cases, with 514 `OK`
-and 3 `INFORMATIONAL` results for both protocol and close behavior. Any failed,
-`NON-STRICT`, missing, additional, or reclassified result fails the job. RFC
-7692 groups 12 and 13 pass through negotiated no-context-takeover per-message
-deflate; no case is excluded or suppressed.
+The workflow uploads `tests/autobahn/reports/` even when a batch or the
+baseline check fails. The configuration selects groups 1-7 and 9-13 with no
+exclusions. RFC 7692 groups 12 and 13 pass through negotiated
+no-context-takeover per-message deflate; no case is excluded or suppressed.
 
 ## h1spec compliance
 

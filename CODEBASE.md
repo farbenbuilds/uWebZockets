@@ -124,7 +124,7 @@ uWebZockets/
 ├── fuzz/                     # libFuzzer ABI targets and local smoke drivers
 ├── oss-fuzz/                 # Google OSS-Fuzz build and corpus metadata
 ├── tests/
-│   ├── autobahn/             # RFC 6455 target, Deno runner, and config
+│   ├── autobahn/             # RFC 6455 target, baseline, and Zig report verifier
 │   └── h1spec/               # HTTP/1.1 compliance target
 ├── examples/                 # HTTP, HTTPS, WebSocket, JSON-RPC, builder, and cluster examples
 └── vendor/                   # h1spec compliance submodule

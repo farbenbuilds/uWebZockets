@@ -134,6 +134,7 @@ pub fn inject(
     test_compile_step.dependOn(&centralized_tests.step);
     test_compile_step.dependOn(&archive_check.step);
 
+    add_autobahn_verify(b, target, optimize, test_step, test_compile_step);
     add_c_api_smoke(
         b,
         target,
@@ -172,6 +173,36 @@ fn add_compliance_server(
     b.installArtifact(executable);
     const run = sanitizers.add_run_artifact(b, executable, sanitizer.run);
     b.step(step_name, description).dependOn(&run.step);
+}
+
+fn add_autobahn_verify(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    test_step: *std.Build.Step,
+    test_compile_step: *std.Build.Step,
+) void {
+    const executable_module = b.createModule(.{
+        .root_source_file = b.path("tests/autobahn/verify_report.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const executable = b.addExecutable(.{
+        .name = "autobahn_verify",
+        .root_module = executable_module,
+    });
+    const install = b.addInstallArtifact(executable, .{});
+    b.step("autobahn-verify", "Build the Autobahn report verifier").dependOn(&install.step);
+
+    const test_module = b.createModule(.{
+        .root_source_file = b.path("tests/autobahn/verify_report.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const tests = b.addTest(.{ .root_module = test_module });
+    const run_tests = b.addRunArtifact(tests);
+    test_step.dependOn(&run_tests.step);
+    test_compile_step.dependOn(&tests.step);
 }
 
 fn add_c_api_smoke(
