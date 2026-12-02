@@ -1958,6 +1958,12 @@ and six development shells, including both Linux musl targets.
 The Safe test binaries, including Protobuf and gRPC suites, compiled
 for ARM64 Linux GNU and musl and x86-64 Linux musl.
 
+Both C and C++ probes compiled, linked, and ran with Zig 0.17.0 against
+the six installed archives on x86-64 Linux. The C ABI retains its 40
+public symbols. The clean default and Protobuf-only downstream consumers
+also built with Zig 0.17.0. All 54 external CI action references retain
+their pinned revisions from the rebased main baseline.
+
 Release acceptance still requires protected-fork verification, hosted CI
 including native Windows, and the stock Nix package build. The exact
 packaging stdenv and bootstrap source are absent from the local store.
@@ -2042,13 +2048,13 @@ Acceptance:
       in the [toolchain migration ADR](docs/adr/0015-zig-0-17-toolchain.md).
 - [ ] Land the upgrade as its own reviewable change before or after the gRPC
       work, never mixed with protocol implementation commits.
-- [ ] Update the toolchain pins and every derived view: `flake.nix`,
+- [x] Update the toolchain pins and every derived view: `flake.nix`,
       `flake.lock` (`zig-overlay`), `build.zig.zon`
       (`minimum_zig_version`), `build.zig.zon.nix`, and the `zig` package
       version used by the Nix shell.
-- [ ] Update CI toolchain installs in `.github/workflows/*` from 0.16.0 to
+- [x] Update CI toolchain installs in `.github/workflows/*` from 0.16.0 to
       0.17.0 and keep the pinned action SHAs unchanged.
-- [ ] Update the C ABI and package-consumer checks so they build with the same
+- [x] Update the C ABI and package-consumer checks so they build with the same
       compiler version as the library.
 - [ ] Migrate source, examples, tests, fuzz targets, and build scripts; do not
       leave compatibility shims for 0.16.0 unless they are required by a
