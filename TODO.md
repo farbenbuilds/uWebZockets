@@ -1823,9 +1823,14 @@ dynamic allocations.
 library dependencies and without coupling protobuf to the server core.
 
 **Patch note:** the 2.1.6 follow-up closure is scheduled as 2.5.5 in section
-11.1. It is a carry-over track, not a prerequisite for the proto/gRPC work. `uz.proto` is a shared, bounded wire codec used by gRPC,
-OTLP tracing, and application messages. It is not a `.proto` generator and it
-does not require protoc.
+11.1. It is a carry-over track, not a prerequisite for the proto/gRPC work.
+
+The 2.5.0 candidate provides `uz.proto` as the shared, bounded wire codec for
+gRPC and application messages. An OTLP trace request golden payload exercises
+the same codec. The production OTLP/HTTP exporter will reuse it in 2.8.0.
+Applications declare schemas in Zig and build without `protoc`.
+[Task O-7](#task-o-7-otlphttp-exporter) ·
+[ADR 0025](docs/adr/0025-standalone-protobuf-and-grpc.md)
 
 **Isolation decision (2026-11-19):** `uz.proto` is an optional standalone
 module. The server core, HTTP transports, WebSocket path, and `src/root.zig`
@@ -1868,8 +1873,10 @@ application schemas.
 
 ### Task R-0: `uz.proto` shared wire codec (`src/proto/`)
 
-- Public module `uz.proto`; gRPC imports it downward, and tracing uses it for
-  OTLP. Do not keep a second protobuf decoder under `src/grpc/`.
+- gRPC imports the public `uz.proto` module for its sole Protobuf decoder.
+- The conformance suite uses `uz.proto` to encode and decode the golden OTLP
+  `ExportTraceServiceRequest` payload. Task O-7 integrates the same codec into
+  the production exporter in 2.8.0. [Payload test](src/tests/proto_tests.zig)
 - Supported wire types: varint (int32/int64/uint32/uint64/bool/enum), zigzag
   sint32/sint64, fixed32/fixed64 (including float/double), and
   length-delimited bytes/string/embedded messages.
@@ -3842,8 +3849,8 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This is the state at 2.1.6. Do not create a duplicate module where an existing
-one already owns the behavior.
+This inventory reflects the 2.5.0 candidate. Extend the existing module where
+it already owns the behavior.
 
 | Capability | Current state | Public name today | New module or change |
 | --- | --- | --- | --- |
@@ -3853,9 +3860,9 @@ one already owns the behavior.
 | Metrics | Fixed counters and Prometheus in `src/observability/metrics.zig` | `uz.metrics` | Expand in place |
 | JSON-RPC | `src/rpc/json_rpc.zig` | `uz.json_rpc` | Keep |
 | OpenAPI | `src/http/openapi.zig` | `uz.openapi` | Keep |
-| HTTP client | Bounded HTTP/1.1 in `src/client/` | `uz.client` | S3, JWKS, and OTLP exporter use it |
+| HTTP client | Bounded HTTP/1.1 in `src/client/` | `uz.client` | Reuse for S3, JWKS, and the OTLP exporter |
 | Web Crypto subset | AES-GCM/HMAC/SHA in `src/crypto/subtle.zig` | `uz.crypto_subtle` | Sessions/JWT use it |
-| SQL | Not present; planned in section 9 | none | `uz.sql` |
+| SQL | Worker-local PostgreSQL and SQLite in `src/sql/` | `uz.sql` (`-Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
 | S3 | Not present | none | `uz.s3` |
 | Jobs | Not present | none | `uz.jobs` |
 | In-process cache | Not present | none | `uz.memory_cache` |
