@@ -1933,13 +1933,42 @@ application schemas.
 - Verify on `unary-grpc` (h2c) and `unary-grpc-tls` (h2).
 - Record the proto codec cost separately from the HTTP/2 transport cost.
 
+Local verification used candidate `66e8d6b7e1a49bfe8e2ee26bc5930b5e484db9e8`.
+
+- [x] Stock HttpArena discovery found the adapter and both gRPC profiles.
+- [x] The amd64 adapter passed both local profile validators. The ARM64
+      static musl cross-build passed all 18 steps.
+- [x] The standalone Protobuf benchmark measured a median of 19.5 ns per
+      decode, add, and encode operation across seven pinned-core samples.
+- [ ] Run both profiles on the designated HttpArena host and confirm their
+      upstream activation.
+
 ### Task R-6: Toolchain upgrade to Zig 0.17.0
+
+Local verification confirmed all eight source URLs across the four
+manifest views and all Zig package identifiers across ZON, JSON, and Nix.
+The zlib hash in JSON matched the compressed archive, and the Nix hash
+matched the unpacked tree. The locked development shell reported Zig
+0.17.0. The local HTTP throughput comparison reached 100.34% of the
+rebased main baseline, clearing the 90% threshold.
+
+Offline evaluation of the locked Nix flake passed for all four declared
+hosts. It verified four native package derivations, six compile checks,
+and six development shells, including both Linux musl targets.
+The Safe test binaries, including Protobuf and gRPC suites, compiled
+for ARM64 Linux GNU and musl and x86-64 Linux musl.
+
+Release acceptance still requires protected-fork verification, hosted CI
+including native Windows, and the stock Nix package build. The exact
+packaging stdenv and bootstrap source are absent from the local store.
+Wiki publication and public source-tag verification also remain open.
+Daybreak-dependent work remains [deferred](tasks/next_version.md).
 
 **Release notes:** <https://ziglang.org/download/0.17.0/release-notes.html>
 
-**Baseline:** The 2.4.0 checkout uses Zig 0.16.0. The 2.5.0 candidate
-pins Zig 0.17.0 in a separately reviewable migration. Release acceptance
-requires the maintained fork and CI checks listed below.
+The rebased 2.4.1 baseline at `4ed72d39bc350db83460429460b586aa3ef13317`
+pins Zig 0.16.0. The 2.5.0 candidate pins Zig 0.17.0. The toolchain change
+has its own commit alongside the protocol work.
 
 #### R-6.1 Skill refresh (mandatory before toolchain edits)
 
