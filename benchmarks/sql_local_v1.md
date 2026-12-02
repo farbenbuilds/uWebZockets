@@ -73,8 +73,8 @@ sh scripts/benchmark_sql.sh /tmp/sql_eight_workers 8 db
 sh scripts/benchmark_sql.sh /tmp/sql_twelve_workers 12 db
 ```
 
-Each output directory must start empty. The harness builds ReleaseFast
-artifacts, records their hashes, checks server startup and shutdown, retains
+Each output directory must start empty. The harness builds artifacts with
+`-Doptimize=fast`, records their hashes, checks server startup and shutdown, retains
 raw wrk/probe/resource output, and writes `summary.json` without hand edits.
 It captures the commit, tracked binary patch, untracked-file checksums, and a
 source archive containing the native benchmark's build inputs. Build-input

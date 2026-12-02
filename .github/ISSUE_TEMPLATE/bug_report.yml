@@ -63,7 +63,7 @@ body:
     id: additional-info
     attributes:
       label: Additional Information
-      description: Any other context, such as compiler optimization flags (e.g., `-O ReleaseFast`) or specific memory layout constraints you are hitting.
+      description: Any other context, such as compiler optimization flags (e.g., `-O fast`) or specific memory layout constraints you are hitting.
       placeholder: E.g. I am compiling with musl on aarch64 and noticed...
     validations:
       required: false

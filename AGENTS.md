@@ -125,6 +125,9 @@ Vendored skills are pinned by `skills-lock.json`; do not hand-edit their
   requests the pass, by reading the pinned `SKILL.md` and following it.
   `grill-me` routes to `grilling`; the architect and reviewer instructions name
   these passes explicitly.
+- Use `zig-0-17` for Zig 0.17 API and command syntax when another pinned
+  skill gives an older example. The current build modes are `debug`, `safe`,
+  `fast`, and `small`.
 - **No emojis**: replace emoji markers in a skill's output template with plain
   text (`Q1`, `->`, `[strong]`).
 - **`improve-codebase-architecture`**: `CODEBASE.md` is the current domain

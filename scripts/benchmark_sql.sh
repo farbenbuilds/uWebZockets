@@ -187,7 +187,7 @@ printf 'workers=%s\nconnections=%s\nthreads=%s\nroutes=%s\n' "$workers" "$connec
     else
         printf 'postgres_tls=disabled; explicit development opt-in\n'
     fi
-    printf 'optimization=ReleaseFast\nworkers=%s\npool_connections_per_worker=%s\n' "$workers" "$SQL_POOL_CONNECTIONS"
+    printf 'optimization=fast\nworkers=%s\npool_connections_per_worker=%s\n' "$workers" "$SQL_POOL_CONNECTIONS"
     printf 'build_command=zig build sql-bench -Dsql=true -Doptimize=fast\n'
     sha256sum "$(command -v "$zig_binary")" "$(command -v "$wrk_binary")" flake.lock build.zig.zon
 } > "$output/tools.txt"

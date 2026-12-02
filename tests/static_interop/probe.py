@@ -511,7 +511,7 @@ def run(args: argparse.Namespace) -> None:
     tools["curl"] = {"path": curl, **digest_file(Path(curl))}
     (args.artifacts / "tool_identity.json").write_text(json.dumps(tools, indent=2) + "\n", encoding="utf-8")
     (args.artifacts / "server.sha256").write_text(json.dumps(digest_file(args.server)) + "\n", encoding="ascii")
-    results = {"optimization": "ReleaseSafe", "client_versions": expected, "large_bytes": LARGE_SIZE, "comparison_chunk_bound": CHUNK_SIZE, "allocation_scope": "Application comparison reads, file copies, and qlog writes are bounded. App/TLS/QUIC startup slabs and client-library internal allocations are not allocator-instrumented. No whole response body is retained by the harness."}
+    results = {"optimization": "safe", "client_versions": expected, "large_bytes": LARGE_SIZE, "comparison_chunk_bound": CHUNK_SIZE, "allocation_scope": "Application comparison reads, file copies, and qlog writes are bounded. App/TLS/QUIC startup slabs and client-library internal allocations are not allocator-instrumented. No whole response body is retained by the harness."}
     try:
         with tempfile.TemporaryDirectory(prefix="uwz-static-interop-") as temporary:
             runtime = Path(temporary)

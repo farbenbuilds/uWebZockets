@@ -2,7 +2,8 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Current release: 2.2.0 (2026-11-10). Open patch: 2.5.5 (Section 11.1).
+> The 2.5.0 release candidate is tracked in Section 11. The next planned
+> patch is 2.5.5 (Section 11.1).
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
 > target, to decide what is open.
@@ -61,7 +62,7 @@ dossier in the same PR.
 | --- | --- | --- |
 | Open patch | 2.5.5: XEV-006/XEV-007, scheduler fail-stop, macOS runtime, H2/TLS matrix, lsquic sync | Section 11.1 |
 | Release preflight | Install `caldoai/skills --skill untangle-codebase` and wire it into the agent roster before 2.5.5 work | Section 11.1.0 |
-| Toolchain | Zig 0.17: install `zig-0-17`, remove `zig-0.16`, update skill lock and agent prompts | Section 11, R-6.1 |
+| Toolchain | Finish the Zig 0.17 fork and release gates for the 2.5.0 candidate | Section 11, R-6 |
 | Module track | `uz.sql`, `uz.s3`, `uz.jobs`, `uz.memory_cache`, `uz.sessions`, `uz.jwt`, `uz.proto`, `uz.metrics`, `uz.trace` | Section 17 |
 | Agent surface | MCP server over Streamable HTTP, tools derived from OpenAPI/JSON-RPC | Section 18 |
 | Hardening | v3.0.0-v3.9.0 security boundary closure | Section 16 |
@@ -85,12 +86,12 @@ dossier in the same PR.
 | MCP integration | Section 18 | Section 18 plus P15 security rules |
 | Security closure | Section 16 | P18, P19, P20 |
 
-**Non-negotiables:** keep the `farbenbuilds/libxev` fork; Zig 0.16 now and
-0.17 later; zero request-path allocation; fixed capacity and explicit
-exhaustion; per-worker ownership; shared-nothing; C ABI core-only; optional
-modules; no new build-time Python/CMake/Ninja/Go/Perl; no weakened gate. Before
-the Zig 0.17 upgrade, install `zig-0-17` and remove `zig-0.16` exactly as
-section 11, R-6.1 requires.
+**Non-negotiables:** keep the `farbenbuilds/libxev` fork and use the Zig
+version pinned by the checkout. The 2.5.0 candidate uses Zig 0.17.0. Preserve
+zero request-path allocation, fixed capacity, explicit exhaustion, per-worker
+ownership, shared-nothing execution, the core-only C ABI, and optional
+modules. Keep the existing verification gates and avoid new build-time
+requirements on Python, CMake, Ninja, Go, or Perl.
 
 ---
 
@@ -171,15 +172,15 @@ Additional gates by touch point:
 
 | Touch point | Gate |
 | :--- | :--- |
-| Memory or transport | `zig build test -Dsanitize=true -Doptimize=ReleaseSafe` |
+| Memory or transport | `zig build test -Dsanitize=true -Doptimize=safe` |
 | Portability | `zig build test-compile -Dtarget=x86_64-windows-gnu` and `-Dtarget=aarch64-macos` |
-| Public API | `tests/package_consumer` `zig build check -Doptimize=ReleaseSafe` |
+| Public API | `tests/package_consumer` `zig build check -Doptimize=safe` |
 | WebSocket framing | Autobahn target |
 | HTTP/1.1 parsing/framing | h1spec target |
 | HTTP/2 or HPACK | Centralized malformed-frame, flow-control, Huffman, table-size, header-list tests |
 | HTTP/3 | `http3_server` build plus the pinned curl/ngtcp2 and aioquic gate |
 | Module (FS-0 through FS-10) | Feature-gate disabled build, unit/vector tests, mock or live integration, allocation test, secret-redaction test, fuzz where the module parses peer input |
-| Fuzzing | `zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe` and `oss-fuzz-smoke` |
+| Fuzzing | `zig build fuzz --fuzz=100K -Doptimize=safe` and `oss-fuzz-smoke` |
 
 ### 1.4 The evidence contract
 
@@ -1936,10 +1937,9 @@ application schemas.
 
 **Release notes:** <https://ziglang.org/download/0.17.0/release-notes.html>
 
-**Current state:** 1.9.0 pins Zig 0.16.0 in the Nix shell, the package
-manifest, CI workflows, agents, skills, and documentation. The 2.5.0 upgrade
-moves the whole repository to 0.17.0; it is a platform change, not part of the
-gRPC protocol work.
+**Baseline:** The 2.4.0 checkout uses Zig 0.16.0. The 2.5.0 candidate
+pins Zig 0.17.0 in a separately reviewable migration. Release acceptance
+requires the maintained fork and CI checks listed below.
 
 #### R-6.1 Skill refresh (mandatory before toolchain edits)
 
@@ -1996,17 +1996,17 @@ load instruction. `npx skills list --json` must show `zig-0-17` and no
 
 Acceptance:
 
-- [ ] `zig-0-17` is installed and pinned in `skills-lock.json`.
-- [ ] `zig-0.16` is absent from `.agents/skills/`, `skills-lock.json`, and all
+- [x] `zig-0-17` is installed and pinned in `skills-lock.json`.
+- [x] `zig-0.16` is absent from `.agents/skills/`, `skills-lock.json`, and all
       agent prompts.
-- [ ] The skill update is committed with the Zig 0.17 toolchain pin.
-- [ ] Offline/CI restore uses `npx skills experimental_install
-      --frozen-lockfile` after the lock is committed.
-- [ ] No vendored `SKILL.md` was hand-edited.
+- [x] The skill update is committed with the Zig 0.17 toolchain pin.
+- [x] The committed lock passed a `npx skills experimental_install
+      --frozen-lockfile` restore.
+- [x] The Skills CLI managed the vendored `SKILL.md` updates.
 
 **Requirements:**
 
-- [ ] Complete R-6.1: install `zig-0-17`, remove `zig-0.16`, update
+- [x] Complete R-6.1: install `zig-0-17`, remove `zig-0.16`, update
       `skills-lock.json`, and update every agent prompt that names the skill.
 - [ ] Read the 0.17.0 release notes and inventory every breaking change that
       affects this repository: `std.Io`, `@cImport`, build APIs, allocator
@@ -2037,7 +2037,7 @@ Acceptance:
 
 **Acceptance:**
 
-- [ ] R-6.1 is green: `zig-0-17` is installed and pinned, `zig-0.16` is absent
+- [x] R-6.1 is green: `zig-0-17` is installed and pinned, `zig-0.16` is absent
       from the skill tree, lock file, and agent prompts.
 - [ ] `zig version` reports 0.17.0 in the pinned Nix shell and in CI.
 - [ ] Every gate in section 1.3 passes, plus the sanitizer, MSan,
@@ -2513,15 +2513,15 @@ sh scripts/check_dependency_forks.sh --exact-mirrors
 zig build test --summary all
 
 # Sanitizers and portability
-nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Dtarget=aarch64-macos -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --summary all
+nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe --summary all
+nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
+zig build test-compile -Dtarget=aarch64-macos -Doptimize=safe --summary all
+zig build test-compile -Dtarget=x86_64-windows-gnu -Doptimize=safe --summary all
 
 # Fuzz and package
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
+zig build fuzz --fuzz=100K -Doptimize=safe
 sh scripts/check_package_paths.sh
-(cd tests/package_consumer && nix develop "path:../.." -c zig build check -Doptimize=ReleaseSafe --summary all)
+(cd tests/package_consumer && nix develop "path:../.." -c zig build check -Doptimize=safe --summary all)
 
 # Empty-cache rebuild
 cache=$(mktemp -d)
@@ -2531,10 +2531,10 @@ ZIG_GLOBAL_CACHE_DIR="$cache/global" ZIG_LOCAL_CACHE_DIR="$cache/local" \
 # libxev fork checks
 cd /path/to/farbenbuilds/libxev
 zig build test --summary all
-zig build test -Doptimize=ReleaseSafe --summary all
-zig build -Dtarget=aarch64-macos -Doptimize=ReleaseSafe --summary all
-zig build -Dtarget=x86_64-freebsd -Doptimize=ReleaseSafe --summary all
-zig build -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --summary all
+zig build test -Doptimize=safe --summary all
+zig build -Dtarget=aarch64-macos -Doptimize=safe --summary all
+zig build -Dtarget=x86_64-freebsd -Doptimize=safe --summary all
+zig build -Dtarget=x86_64-windows-gnu -Doptimize=safe --summary all
 ```
 
 ---
@@ -2997,10 +2997,10 @@ sh scripts/check_release_version.sh
 sh scripts/check_docs.sh
 sh scripts/check_security_boundaries.sh
 zig build test
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe
-zig build test-compile -Doptimize=ReleaseSafe
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build oss-fuzz-smoke -Doptimize=ReleaseSafe
+zig build test -Dsanitize=true -Doptimize=safe
+zig build test-compile -Doptimize=safe
+zig build fuzz --fuzz=100K -Doptimize=safe
+zig build oss-fuzz-smoke -Doptimize=safe
 ```
 
 Additional gates by touch point:
@@ -4618,9 +4618,10 @@ them.
      part of this work.
    - Do not push, open issues, or submit patches to `mitchellh/libxev`.
    - Follow `docs/dependency_forks.md`; pin full 40-hex commits only.
-2. **Zig 0.16 now, Zig 0.17 later.** Do not mix the upgrade into engine-seam or
-   memory work. The 0.17 upgrade is its own milestone and its own libxev
-   integration branch (`uwz/zig-0.17`, already anticipated by policy).
+2. **Use the toolchain pinned by the checkout.** The 2.5.0 toolchain
+   migration is independent of engine-seam and memory work and requires the
+   libxev integration branch `uwz/zig-0.17`. Use Zig 0.16.0 only when
+   reproducing results from older checkouts that pin it.
 3. **Keep the zero-allocation request path.** No request, parse, route, or write
    path may allocate in steady state. New features must either fit the startup
    slab, use caller-owned storage, or be explicitly opt-in with a documented
@@ -4969,8 +4970,8 @@ Why this shape:
   zig fmt src builds examples tests fuzz
   sh scripts/check_conventions.sh
   zig build test
-  zig build test -Dsanitize=true -Doptimize=ReleaseSafe
-  zig build test-compile -Doptimize=ReleaseSafe
+  zig build test -Dsanitize=true -Doptimize=safe
+  zig build test-compile -Doptimize=safe
   ```
 - [ ] Run the HTTP throughput contract and compare against the baseline.
 - [ ] Run H2/TLS scaling and WebSocket smoke tests.
@@ -5634,7 +5635,7 @@ and the release notes link the run.
 Definition of done:
 
 - `windows.yml` runs `zig build test --summary all` and
-  `zig build test-compile -Doptimize=ReleaseSafe` successfully.
+  `zig build test-compile -Doptimize=safe` successfully.
 - No Windows test is skipped except a documented platform limitation.
 - The IOCP accept and queued-close regressions have tests.
 - README, roadmap, and ADR 0004 status are updated.
@@ -5688,10 +5689,9 @@ Definition of done:
 
 ### P11.1 Problem
 
-The project pins Zig 0.16.0. Dusty already supports 0.16 and 0.17. The Zig
-ecosystem will move; staying on 0.16 indefinitely narrows adoption and makes
-every dependency upgrade harder. The libxev fork policy already anticipates an
-`uwz/zig-0.17` branch.
+The 2.4.0 baseline pins Zig 0.16.0. The 2.5.0 migration updates the
+compiler to 0.17.0 so newer dependency releases can be reviewed. The libxev
+fork policy requires an `uwz/zig-0.17` integration branch.
 
 ### P11.2 Goal and definition of done
 
@@ -6592,9 +6592,9 @@ zig build test
 ### P18.2 Required for transport/runtime changes
 
 ```sh
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
 sh scripts/check_static_archive.sh
 ```
 
@@ -6946,9 +6946,9 @@ rg -n 'get_xev_loop|xev_loop' src
 
 ```sh
 zig build test --summary all
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
 ```
 
 ### Formatting and conventions
@@ -7250,10 +7250,9 @@ End of Part II.
 - [ ] `docs/proto.md` and `docs/grpc.md` are published.
       The [Protobuf](docs/proto.md) and [gRPC](docs/grpc.md) contracts are in
       the repository.
-- [ ] R-6.1: `zig-0-17` installed, `zig-0.16` removed, `skills-lock.json` and
-      agent prompts updated.
-      The pinned replacement skill has passed a fresh frozen-lock restore.
-      Agent prompt changes are part of the separate compiler migration.
+- [x] R-6.1: `zig-0-17` installed, `zig-0.16` removed, `skills-lock.json` and
+      agent prompts updated in the separate compiler migration. The pinned
+      replacement skill passed a fresh frozen-lock restore.
 - [ ] R-6: Zig 0.17.0 toolchain pin and migration gates are green.
       The maintained-fork candidate is
       `b2b9304825fc8fe3c42a32d5308a554633bc8abf`. Integrating the compiler pin
