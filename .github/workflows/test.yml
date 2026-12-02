@@ -17,6 +17,10 @@ permissions:
   contents: read
 
 jobs:
+  macos:
+    name: macOS runtime verification
+    uses: ./.github/workflows/macos.yml
+
   debug:
     name: Debug tests
     runs-on: ubuntu-24.04
@@ -210,6 +214,7 @@ jobs:
   checks:
     name: Checks & Tests
     needs:
+      - macos
       - debug
       - asan-ubsan
       - msan
@@ -229,6 +234,6 @@ jobs:
           set -euo pipefail
           results='${{ join(needs.*.result, ',') }}'
           case ",$results," in
-            *,failure,*|*,cancelled,*) printf 'failed jobs: %s\n' "$results" >&2; exit 1 ;;
+            *,failure,*|*,cancelled,*|*,skipped,*) printf 'incomplete verification: %s\n' "$results" >&2; exit 1 ;;
           esac
           printf 'all verification jobs succeeded: %s\n' "$results"

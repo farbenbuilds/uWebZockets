@@ -12,6 +12,7 @@ it is not a proof that all memory or security defects are absent.
 | `lint.yml` | pushes and pull requests to `main`, manual | `Linting` | Zig formatting and repository conventions |
 | `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
+| `macos.yml` | manual, reusable from Test and matching release tags | — | Native arm64 and x86_64 macOS runtime test suites |
 | `windows.yml` | manual, reusable from matching release tags | — | Native `x86_64-windows-gnu` safe compilation, static-library build, and runtime test suite |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
@@ -60,12 +61,12 @@ and the dependency-fork policy remain repository files.
 
 ## Unit and build verification
 
-The test workflow fans the checks out into parallel jobs: Debug tests, ASan and
+The Linux jobs in the test workflow run Debug tests, ASan and
 UBSan, MemorySanitizer, safe compilation, the downstream package
-consumer, the bounded fuzz run, and fast artifacts. Each job checks out
+consumer, the bounded fuzz run, and fast artifacts. Each Linux build checks out
 the h1spec submodule and restores the shared build cache before entering the Nix
-development shell. A final `Checks & Tests` job aggregates the parallel results,
-so one status reflects the whole workflow. The jobs run:
+development shell. The final `Checks & Tests` job requires these jobs and
+the native macOS test suites to succeed. The Linux jobs run:
 
 ```sh
 zig build test --summary all
@@ -254,6 +255,8 @@ targets are:
 
 The Test artifacts job and matching release verification cross-compile the
 ARM64 macOS safe test graph on Linux, including the Protobuf and gRPC suites.
+The reusable macOS workflow runs the full `zig build test --summary all` on
+Apple silicon (`macos-latest`) and Intel (`macos-15-intel`) with Zig 0.17.0.
 
 Releases distribute source tags. Consumers use `zig fetch` so their own
 toolchain builds the pinned dependencies.
@@ -376,9 +379,9 @@ tags run the five standard verification jobs.
    parsers, UDP metadata and GRO boundaries, and Protobuf and gRPC framing. It
    fetches the public tag through Zig and compares the resolved commit and
    filtered package hash with the release checkout. Separate jobs run the
-   reusable Windows compile and runtime checks and build the default native Nix
-   package with the committed lock file. Release creation waits for all seven
-   verification jobs to pass.
+   reusable macOS runtime and Windows compile and runtime checks and build the
+   default native Nix package with the committed lock file. Release creation
+   requires all verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are

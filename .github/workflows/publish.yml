@@ -67,6 +67,12 @@ jobs:
     if: needs.metadata.outputs.release == 'true'
     uses: ./.github/workflows/windows.yml
 
+  macos:
+    name: macOS runtime verification
+    needs: metadata
+    if: needs.metadata.outputs.release == 'true'
+    uses: ./.github/workflows/macos.yml
+
   nix_package:
     name: Build the locked Nix package
     needs: metadata
@@ -196,6 +202,7 @@ jobs:
       - http3
       - oss_fuzz
       - windows
+      - macos
       - nix_package
       - verify
     if: needs.metadata.outputs.release == 'true'

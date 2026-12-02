@@ -16,18 +16,13 @@ test "kernel: resolve_mode falls back to standard off Linux" {
     try std.testing.expectEqual(transport.Mode.standard, transport.resolve_mode(.standard));
 }
 
-test "kernel: validate_umem accepts page-aligned power-of-two regions" {
-    const umem = try std.heap.page_allocator.alignedAlloc(
-        u8,
-        .fromByteUnits(std.heap.page_size_min),
-        6 * 4096,
-    );
-    defer std.heap.page_allocator.free(umem);
-
-    try std.testing.expectEqual(@as(u32, 12), try transport.validate_umem(umem, 2048));
-    try std.testing.expectEqual(@as(u32, 6), try transport.validate_umem(umem, 4096));
-    try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(umem, 0));
-    try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(umem, 3000));
+test "kernel: validate_umem accepts page-aligned regions with power-of-two chunks" {
+    var umem: [6 * std.heap.page_size_min]u8 align(std.heap.page_size_min) = undefined;
+    try std.testing.expectEqual(@as(u32, umem.len / 2048), try transport.validate_umem(&umem, 2048));
+    try std.testing.expectEqual(@as(u32, umem.len / 4096), try transport.validate_umem(&umem, 4096));
+    try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(&umem, 0));
+    try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(&umem, 3000));
+    try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(umem[0 .. umem.len - 2048], 2048));
 }
 
 test "kernel: frame addresses round trip with alignment checks" {
