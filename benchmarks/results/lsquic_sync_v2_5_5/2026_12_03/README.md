@@ -81,10 +81,11 @@ dependency views and the ledger together using the published commit and
 hashes, apply the native source list in the same change, and rerun the
 empty-cache and HTTP/3 gates. [Pinning rules](../../../../docs/dependency_forks.md)
 
-The development workspace retains these files under
-`.zig-cache/uwz-v255-evidence/lsquic/`. The fork bundle reconstructs the
-entire history and passed a fresh clone and connectivity check. The
-application bundle applies over the development base listed above.
+The development machine retains these files under
+`../uwz-2.5.5-evidence/lsquic/` relative to the repository root. The fork
+bundle reconstructs the entire history and passed a fresh clone and
+connectivity check. The application bundle applies over the development
+base listed above.
 
 | Local file | SHA-256 |
 | --- | --- |
