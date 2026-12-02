@@ -138,6 +138,7 @@ pub fn inject(
     protocol_modules.add_tests(b, target, optimize, sanitizer, test_support, protocol_packages.proto, test_filters, unit_test_step, test_step, test_compile_step);
     const protocol_import_check = b.addSystemCommand(&.{"sh"});
     protocol_import_check.addFileArg(b.path("scripts/check_protocol_imports.sh"));
+    protocol_import_check.addFileArg(.zig_exe);
     b.step("check-protocol-imports", "Check the optional protocol dependency direction").dependOn(&protocol_import_check.step);
     const template_checks = add_template_rejections(b, target, optimize);
     test_step.dependOn(template_checks);
