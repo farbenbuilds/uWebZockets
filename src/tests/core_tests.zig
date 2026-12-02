@@ -146,6 +146,48 @@ test "core: timer scheduler fires one wheel deadline and drains" {
     try event_loop.xev_loop.run(.until_done);
 }
 
+test "core: scheduler failure prevents later timer arms" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+
+    try std.testing.expectError(error.Unexpected, timer.testing.deliver_scheduler_error(&scheduler, error.Unexpected));
+    try std.testing.expect(!scheduler.active);
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 60_000, &fired, mark_fired);
+    const armed_on_schedule = scheduler.active;
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+    scheduler.start(&event_loop);
+    const armed_on_restart = scheduler.active;
+    try std.testing.expect(scheduler.cancel(&node));
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+
+    try std.testing.expect(!armed_on_schedule);
+    try std.testing.expect(!armed_on_restart);
+    try std.testing.expect(!fired);
+}
+
+test "core: canceled scheduler tick can be started again" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+    try timer.testing.deliver_scheduler_error(&scheduler, error.Canceled);
+    try std.testing.expect(!scheduler.active);
+
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 1, &fired, mark_fired);
+    try loop.run(&event_loop);
+    try std.testing.expect(fired);
+}
+
 test "core: scheduler tick delay stays inside the current second" {
     const ns_per_ms = std.time.ns_per_ms;
     try std.testing.expectEqual(timer.tick_ms, timer.tick_delay_ms(0));

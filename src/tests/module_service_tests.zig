@@ -273,6 +273,48 @@ test "modules: App starts bound owners and drains their tasks before deinit" {
     try std.testing.expectEqual(@as(usize, 1), probe.deinits);
 }
 
+test "modules: shutdown reports scheduler failure after the active service drains" {
+    var app = try TestApp.init(std.testing.io);
+    var probe = LoopProbe{ .app = &app };
+    defer app.deinit();
+    try app.provide(probe.hooks("loop_resource"));
+    try app.listen("127.0.0.1", 0);
+    try std.testing.expectError(error.Unexpected, support.timer.testing.deliver_scheduler_error(&app.scheduler.?, error.Unexpected));
+
+    try std.testing.expectError(error.ShutdownIncomplete, app.run());
+    try std.testing.expectError(error.ShutdownIncomplete, app.shutdown());
+    try std.testing.expect(probe.stop_drained_http);
+    try std.testing.expect(!app.service_timer_active and !probe.active);
+    try std.testing.expectEqual(@as(usize, 1), probe.stops);
+    app.deinit();
+    try std.testing.expectEqual(@as(usize, 1), probe.deinits);
+}
+
+test "modules: deinit drains an active service after scheduler failure" {
+    var app = try TestApp.init(std.testing.io);
+    var probe = LoopProbe{ .app = &app, .request_stop = false };
+    defer app.deinit();
+    try app.provide(probe.hooks("loop_resource"));
+    try app.listen("127.0.0.1", 0);
+    app.service_timer = try xev.Timer.init();
+    const worker = service.WorkerContext{
+        .worker_index = 0,
+        .io = app.io,
+        .loop = &app.loop,
+        .config = &app.worker_config,
+        .scheduler = &app.scheduler.?,
+    };
+    try app.services.start(&worker);
+    try std.testing.expect(probe.active);
+    try std.testing.expectError(error.Unexpected, support.timer.testing.deliver_scheduler_error(&app.scheduler.?, error.Unexpected));
+
+    app.deinit();
+    try std.testing.expect(app.deinitialized);
+    try std.testing.expect(probe.stop_drained_http and !probe.active);
+    try std.testing.expectEqual(@as(usize, 1), probe.stops);
+    try std.testing.expectEqual(@as(usize, 1), probe.deinits);
+}
+
 test "modules: App startup rollback drains pending tasks and preserves the owner" {
     var app = try TestApp.init(std.testing.io);
     var first = LoopProbe{ .app = &app, .request_stop = false };

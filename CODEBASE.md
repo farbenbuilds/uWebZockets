@@ -189,6 +189,10 @@ descriptors through libxev, and runs the loop until every callback is disarmed.
 `src/core/udp.zig` owns its fixed receive buffer, QUIC engine, read, timer,
 cancellation, and close completions as one unit. Only after both transports
 drain are TLS state, QUIC state, the loop, and contiguous slabs released.
+A driving timer fault permanently disarms the scheduler. The application
+drains active services and transports before returning `error.ShutdownIncomplete`
+from `shutdown` or the enclosing `run`. Deinitialization releases the drained
+resources. Ordinary timer cancellation leaves the scheduler healthy.
 
 The registration-to-handler map for native callbacks is in
 [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle).

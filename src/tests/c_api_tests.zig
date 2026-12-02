@@ -233,6 +233,26 @@ test "C ephemeral TLS applications create and destroy" {
     try std.testing.expect(http3_handle != null);
 }
 
+test "C destroy releases a drained handle after scheduler failure" {
+    var handle: ?*anyopaque = null;
+    try std.testing.expectEqual(ok, uwz_app_create(&handle));
+    defer if (handle != null) {
+        _ = uwz_app_destroy(&handle);
+    };
+    const owner: *support.CApp = @ptrCast(@alignCast(handle.?));
+    const address = "127.0.0.1";
+    try std.testing.expectEqual(ok, uwz_app_listen(handle, address.ptr, address.len, 0));
+    try std.testing.expectError(error.Unexpected, support.timer.testing.deliver_scheduler_error(&owner.app.scheduler.?, error.Unexpected));
+
+    try std.testing.expectEqual(invalid_state, uwz_app_shutdown(handle));
+    owner.app.service_timer_active = true;
+    try std.testing.expectEqual(invalid_state, uwz_app_destroy(&handle));
+    try std.testing.expectEqual(@as(?*anyopaque, owner), handle);
+    owner.app.service_timer_active = false;
+    try std.testing.expectEqual(ok, uwz_app_destroy(&handle));
+    try std.testing.expect(handle == null);
+}
+
 test "C errors classify invalid listener and pubsub input" {
     var app: ?*anyopaque = null;
     try std.testing.expectEqual(ok, uwz_app_create(&app));

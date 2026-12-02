@@ -2,6 +2,7 @@ pub const fuzz_http_body = @import("fuzz_support.zig").fuzz_http_body;
 pub const streaming_request = @import("http/streaming_request.zig");
 pub const request_body = @import("http/request_body.zig");
 pub const public_api = @import("root.zig");
+pub const CApp = @import("c_api/types.zig").CApp;
 /// Public aliases keep example tests within the existing production type graph.
 pub const Request = public_api.Request;
 pub const AsyncResponse = public_api.AsyncResponse;

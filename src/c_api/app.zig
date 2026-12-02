@@ -46,7 +46,6 @@ const max_route_path_size = types.max_route_path_size;
 const ok = types.ok;
 const invalid_argument = types.invalid_argument;
 const out_of_memory = types.out_of_memory;
-const invalid_state = types.invalid_state;
 const capacity = types.capacity;
 
 /// Creates a plaintext application with fixed ABI capacities.
@@ -93,9 +92,7 @@ pub export fn uwz_app_shutdown(app_pointer: ?*anyopaque) c_int {
 pub export fn uwz_app_destroy(app_pointer: ?*?*anyopaque) c_int {
     const handle = app_pointer orelse return invalid_argument;
     const app = cast_app(handle.*) orelse return invalid_argument;
-    if (app.app.is_running()) return invalid_state;
-    app.app.shutdown() catch |err| return errors.map_error(err);
-    app.app.deinit();
+    app.app.deinit_checked() catch |err| return errors.map_error(err);
     app.threaded.deinit();
     std.heap.page_allocator.destroy(app);
     handle.* = null;

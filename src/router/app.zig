@@ -576,15 +576,19 @@ pub fn configured_app_with_route_params(
 
         /// Releases all application resources after shutdown has drained completions.
         pub fn deinit(self: *Self) void {
-            if (self.deinitialized) return;
-            if (self.running) {
-                std.debug.panic("cannot deinitialize an application from its event loop", .{});
-            }
-            self.shutdown() catch |err| {
+            self.deinit_checked() catch |err| {
                 // Returning would leave kernel completions pointing at storage
                 // the caller is about to release.
                 std.debug.panic("application shutdown failed: {}", .{err});
             };
+        }
+
+        /// Releases the drained application. On a drain error the caller retains ownership.
+        pub fn deinit_checked(self: *Self) !void {
+            if (self.deinitialized) return;
+            if (self.running) return error.ApplicationAlreadyRunning;
+            self.begin_shutdown();
+            try self.drive_shutdown();
 
             self.services.deinit();
             if (self.service_timer) |*timer| timer.deinit();
@@ -652,6 +656,7 @@ pub fn configured_app_with_route_params(
         /// active run drain; from outside a run it drives the loop itself.
         /// Cross-thread callers must use `request_shutdown`, which marshals the
         /// request onto the owning loop instead of touching its completions.
+        /// A failed scheduler reports `ShutdownIncomplete` after the drain.
         pub fn shutdown(self: *Self) !void {
             if (self.deinitialized) return error.ApplicationDeinitialized;
 
@@ -659,6 +664,7 @@ pub fn configured_app_with_route_params(
             if (self.running) return;
 
             try self.drive_shutdown();
+            try self.verify_scheduler_health();
         }
 
         /// Requests shutdown from any thread without touching loop state.
@@ -792,12 +798,18 @@ pub fn configured_app_with_route_params(
             self.running = true;
             defer self.running = false;
             try core_loop.run(&self.loop);
-            try self.verify_shutdown();
+            try self.verify_drained();
         }
 
-        fn verify_shutdown(self: *const Self) !void {
+        fn verify_drained(self: *const Self) !void {
             try self.verify_core_shutdown();
             if (self.services.started != 0 or self.service_timer_active) return error.ShutdownIncomplete;
+        }
+
+        fn verify_scheduler_health(self: *const Self) error{ShutdownIncomplete}!void {
+            if (self.scheduler) |*scheduler| {
+                if (scheduler.failed) return error.ShutdownIncomplete;
+            }
         }
 
         fn verify_core_shutdown(self: *const Self) !void {
@@ -1785,7 +1797,10 @@ pub fn configured_app_with_route_params(
             if (self.cluster_stop_requested.load(.acquire)) self.begin_shutdown();
             try core_loop.run(&self.loop);
             self.flush_dev_log();
-            if (self.shutting_down) try self.verify_shutdown();
+            if (self.shutting_down) {
+                try self.verify_drained();
+                try self.verify_scheduler_health();
+            }
             if (self.services.failure) |failure| return failure.err;
         }
 
