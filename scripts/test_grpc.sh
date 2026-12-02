@@ -47,6 +47,7 @@ openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 \
     -keyout "$scratch/key.pem" -out "$scratch/cert.pem" >"$output/openssl.log" 2>&1
 printf '\x00\x00\x00\x00\x04\x08\x01\x10\x02' > "$scratch/unary.bin"
 printf '\x00\x00\x00\x00\x02\x08\x03' > "$scratch/unary.expected"
+printf '\x00\x00\x00\x00\x00' > "$scratch/empty_stream.bin"
 # StreamRequest.count is field 3, and 129 exceeds the application limit.
 printf '\x00\x00\x00\x00\x03\x18\x81\x01' > "$scratch/invalid_count.bin"
 
@@ -124,6 +125,28 @@ check_profile() {
     jq -se 'map(.result) == [-283]' "$output/$mode.unary.json" >/dev/null
     rpc StreamSum -d '{"a": -4, "b": 7, "count": 4}' > "$output/$mode.stream.json"
     jq -se 'map(.result) == [3, 3, 3, 3]' "$output/$mode.stream.json" >/dev/null
+
+    local empty_headers="$output/$mode.empty_stream.headers" empty_body="$output/$mode.empty_stream.bin"
+    rpc StreamSum -d '{"count":0}' > "$output/$mode.empty_stream.json"
+    [[ ! -s $output/$mode.empty_stream.json ]]
+    wire StreamSum "$scratch/empty_stream.bin" -D "$empty_headers" -o "$empty_body"
+    [[ ! -s $empty_body ]]
+    # A successful stream with no messages still sends a separate trailer block.
+    tr -d '\r' < "$empty_headers" | awk '
+        /^HTTP\// {
+            status = $0 ~ /^HTTP\/2 200([[:blank:]]|$)/
+            trailers = 0
+            success = 0
+            next
+        }
+        /^$/ { trailers = 1 }
+        tolower($0) ~ /^grpc-status:/ {
+            if (status && trailers && tolower($0) == "grpc-status: 0") success++
+            else invalid = 1
+        }
+        END { exit !(status && success == 1 && !invalid) }
+    '
+
     printf '%s\n' '{"a":1,"b":2}' '{"a":3,"b":4}' '{"a":-11,"b":1}' |
         rpc CollectSum -d @ > "$output/$mode.collect.json"
     jq -se 'map(.result) == [0]' "$output/$mode.collect.json" >/dev/null
@@ -159,7 +182,7 @@ check_profile() {
 
     local redaction_status=0
     grep -aFq -e "$authorization_probe" -e "$cookie_probe" -- \
-        "$header_file" "$body_file" "$error_headers" "$error_body" \
+        "$header_file" "$body_file" "$empty_headers" "$empty_body" "$error_headers" "$error_body" \
         "$output/$mode.server.log" || redaction_status=$?
     if (( redaction_status != 1 )); then
         printf '%s credential redaction check failed\n' "$mode" >&2
