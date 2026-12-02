@@ -127,10 +127,11 @@ jobs:
           nix develop "path:." -c sh scripts/check_release_source_tag.sh \
             "git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}#${GITHUB_REF_NAME}"
 
-      - name: Check formatting and conventions
+      - name: Check formatting, conventions, and documentation links
         run: |
           nix develop "path:." -c zig fmt --check build.zig build.zig.zon builds src examples tests fuzz
           nix develop "path:." -c sh scripts/check_conventions.sh
+          nix develop "path:." -c sh scripts/check_docs.sh
 
       - name: Check dependency fork provenance
         run: nix develop "path:." -c sh scripts/check_dependency_forks.sh --exact-mirrors
@@ -161,6 +162,13 @@ jobs:
         run: |
           nix develop "path:." -c zig build test-compile -Doptimize=safe --summary all
           nix develop "path:." -c zig build oss-fuzz-objects -Doptimize=safe --summary all
+
+      - name: Run bounded Smith fuzz tests
+        if: needs.metadata.outputs.release == 'true'
+        run: |
+          nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=safe
+          nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=safe
+          nix develop "path:." -c zig build test-proto test-grpc --fuzz=100K -Doptimize=safe
 
       - name: Compile downstream package consumer
         working-directory: tests/package_consumer

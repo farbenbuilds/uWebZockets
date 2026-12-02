@@ -360,19 +360,20 @@ tags run the five standard verification jobs.
 1. Metadata validation requires a valid Semantic Versioning tag that matches
    the Zig package, centralized Nix version, C ABI macros/string, C/C++ smoke
    tests, changelog, and versioned documentation.
-2. A native verification job checks formatting and conventions, runs the
-   centralized Debug and ASan/UBSan suite plus the MSan dependency-boundary
-   smoke, compiles safe tests and all OSS-Fuzz objects, and builds the
-   downstream package consumer from the exact tagged source. The reusable
-   Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run in
-   parallel against that same tag. A matching release tag also checks the
+2. A native verification job checks formatting, conventions, and documentation
+   links, runs the centralized Debug and ASan/UBSan suite plus the MSan
+   dependency-boundary smoke, compiles safe tests and all OSS-Fuzz objects, and
+   builds the downstream package consumer from the exact tagged source. The
+   reusable Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run
+   in parallel against that same tag. A matching release tag also checks the
    pinned Zig version, runs the live gRPC loopback matrix, and verifies the
-   optional-protocol symbols and clean standalone Protobuf consumer. It fetches
-   the public tag through Zig and compares the resolved commit and filtered
-   package hash with the release checkout. Separate jobs run the reusable
-   Windows compile and runtime checks and build the default native Nix package
-   with the committed lock file. Release creation waits for all seven
-   verification jobs to pass.
+   optional-protocol symbols and clean standalone Protobuf consumer. It runs
+   bounded Smith fuzzing for the protocol parsers, UDP metadata and GRO
+   boundaries, and Protobuf and gRPC framing. It fetches the public tag through
+   Zig and compares the resolved commit and filtered package hash with the
+   release checkout. Separate jobs run the reusable Windows compile and runtime
+   checks and build the default native Nix package with the committed lock file.
+   Release creation waits for all seven verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are
