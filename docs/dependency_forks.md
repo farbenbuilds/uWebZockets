@@ -10,7 +10,7 @@ This page is the canonical rule for maintaining downstream forks of libxev,
 lsquic, and h1spec. It replaces local patch overlays and the assumption that a
 downstream fix must wait for an upstream release.
 
-## Current state (2026-11-10, 2.2.0 release line)
+## Current state (2026-12-02, 2.4.0 release line)
 
 | Dependency | Upstream | Maintained fork | Mirror branch | Integration branch | Pinned commit |
 | --- | --- | --- | --- | --- | --- |
@@ -47,8 +47,9 @@ branch. Pull-request and `main` lint verify that the fork branch still equals
 that record. This keeps a code PR green when upstream advances; it does not
 hide a fork-only commit or a rewritten mirror. The lsquic mirror was
 fast-forwarded to `413ca7c1acb443b0f9f7aa28611ca723c6738844` for 2.1.6, to
-`cd23e526e53387ad7a2fada9a4479d2353ee2b42` after the 2.2.0 release, and to
-`9efd3898b0342860d2e97d87cdf955de5f61acea` after the 2.3.0 tag. The integration
+`cd23e526e53387ad7a2fada9a4479d2353ee2b42` after the 2.2.0 release, to
+`9efd3898b0342860d2e97d87cdf955de5f61acea` after the 2.3.0 tag, and to
+`09c914f499f7e926ae06276e3b0785cc4bb5a37c` for the 2.4.0 release. The integration
 pin remains `85bd081c9103c077a7cc98271d09334d0f1043d4`. The
 `413ca7c..cd23e52` review covers upstream v4.11.0/v4.11.1, BBRv3 and
 BBR-Copilot, ACK range-merge and ACK-frame capacity fixes, and send-controller
@@ -56,9 +57,23 @@ accounting. The `cd23e52..9efd389` review covers upstream v4.12.0: rejection
 of RETIRE_CONNECTION_ID in 0-RTT packets, Initial-packet resize after Retry,
 first preferred-address probe padding, RTT metadata on loss-chain
 acknowledgements, validated-path preservation when the path table is full, and
-QPACK-blocked HTTP/3 stream handling, with their tests. Both reviews change no
-workflow, submodule, license, process-execution, TLS, or binary surface; source
-list changes join only when `uwz/main` advances.
+QPACK-blocked HTTP/3 stream handling, with their tests. The
+`9efd389..09c914f` review covers upstream v4.12.1: bounded ACK-range merges in
+the compact receive history (GHSA-q722-vjxp-8wwg), QUIC v2 transport-parameter
+version information, Retry-token Initial-packet resize, preferred-address
+first-probe MTU validation padding, anti-amplification enforcement for queued
+path probes and PATH_RESPONSE padding (GHSA-hgqg-pxfp-29g6), expired candidate
+path reclamation and stale path-slot validation state (GHSA-453c-qxm5-97cv),
+RETIRE_CONNECTION_ID rejection in 0-RTT packets, encrypted-packet write and
+retry frame preservation, STOP_SENDING reset ordering when a queued FIN is
+elided, connection receive-credit return after read discard, and ATTQ
+rescheduling suppression during connection destruction, with regression tests.
+These reviews change no workflow, submodule gitlink, license, checked-in
+binary, process-execution, TLS, or production build-script surface, and no
+source file leaves or joins the Zig source list. The only build-system edit is
+one `tests/CMakeLists.txt` registration for the new ATTQ regression test, which
+the Zig build does not read; source list changes join only when `uwz/main`
+advances.
 
 Exact live equality is required at release and by the weekly
 `Dependency Mirrors` workflow:
