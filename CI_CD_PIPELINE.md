@@ -389,7 +389,7 @@ the same tag.
 - Run formatting, convention, and documentation link checks.
 - Run Debug tests and safe/fast build checks.
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
-- Run the ClusterFuzzLite bad-build check and bounded batch for all six
+- Run the ClusterFuzzLite bad-build check and bounded batch for all nine
   OSS-Fuzz targets.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the

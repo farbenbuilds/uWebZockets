@@ -2008,9 +2008,9 @@ Acceptance:
 
 - [x] Complete R-6.1: install `zig-0-17`, remove `zig-0.16`, update
       `skills-lock.json`, and update every agent prompt that names the skill.
-- [ ] Read the 0.17.0 release notes and inventory every breaking change that
-      affects this repository: `std.Io`, `@cImport`, build APIs, allocator
-      interfaces, threading, networking, and the C ABI shim.
+- [x] Review the Zig 0.17.0 release notes and record the affected I/O, C
+      translation, build, allocator, threading, networking, and ABI interfaces
+      in the [toolchain migration ADR](docs/adr/0015-zig-0-17-toolchain.md).
 - [ ] Land the upgrade as its own reviewable change before or after the gRPC
       work, never mixed with protocol implementation commits.
 - [ ] Update the toolchain pins and every derived view: `flake.nix`,
