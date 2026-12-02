@@ -251,9 +251,8 @@ targets are:
 - x86_64-macos
 - aarch64-macos
 
-Releases publish source tags only: no per-platform static-library archives are
-built or uploaded, and consumers use `zig fetch` so their own toolchain builds
-the pinned dependencies.
+Releases distribute source tags. Consumers use `zig fetch` so their own
+toolchain builds the pinned dependencies.
 
 The reusable Windows workflow runs separately on `windows-2025`. It installs
 the exact Zig release, compiles the safe test and C ABI graph plus the
@@ -370,10 +369,12 @@ tags run the five standard verification jobs.
    smoke, compiles safe tests and all OSS-Fuzz objects, and builds the
    downstream package consumer from the exact tagged source. The reusable
    Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run in
-   parallel against that same tag. A matching release tag also runs the live
-   gRPC loopback matrix in native verification and the reusable Windows
-   native compile and runtime checks. Release creation waits for all six
-   verification jobs to pass.
+   parallel against that same tag. A matching release tag also checks the
+   pinned Zig version, runs the live gRPC loopback matrix, and verifies the
+   optional-protocol symbols and clean standalone Protobuf consumer. Separate
+   jobs run the reusable Windows compile and runtime checks and build the
+   default native Nix package with the committed lock file. Release creation
+   waits for all seven verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are

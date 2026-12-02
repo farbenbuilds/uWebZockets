@@ -1961,8 +1961,8 @@ for ARM64 Linux GNU and musl and x86-64 Linux musl.
 Both C and C++ probes compiled, linked, and ran with Zig 0.17.0 against
 the six installed archives on x86-64 Linux. The C ABI retains its 40
 public symbols. The clean default and Protobuf-only downstream consumers
-also built with Zig 0.17.0. All 54 external CI action references retain
-their pinned revisions from the rebased main baseline.
+also built with Zig 0.17.0. The 54 external CI action references inherited
+from the rebased main baseline retain their pinned revisions.
 
 Release acceptance still requires protected-fork verification, hosted CI
 including native Windows, and the stock Nix package build. The exact

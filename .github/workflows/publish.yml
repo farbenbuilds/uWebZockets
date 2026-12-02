@@ -67,6 +67,28 @@ jobs:
     if: needs.metadata.outputs.release == 'true'
     uses: ./.github/workflows/windows.yml
 
+  nix_package:
+    name: Build the locked Nix package
+    needs: metadata
+    if: needs.metadata.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build the native package from the tagged source
+        run: nix build --no-update-lock-file --no-link --print-build-logs "path:."
+
   verify:
     name: Verify tagged source
     needs: metadata
@@ -94,6 +116,10 @@ jobs:
           key: ${{ runner.os }}-publish-zig-v7-${{ hashFiles('build.zig', 'builds/**/*.zig', 'build.zig.zon', 'flake.nix', 'flake.lock', '.gitmodules') }}
           restore-keys: |
             ${{ runner.os }}-publish-zig-v7-
+
+      - name: Verify the pinned Nix toolchain
+        if: needs.metadata.outputs.release == 'true'
+        run: test "$(nix develop "path:." -c zig version)" = 0.17.0
 
       - name: Check formatting and conventions
         run: |
@@ -137,6 +163,12 @@ jobs:
       - name: Compile a clean package consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh
 
+      - name: Verify optional protocol consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: |
+          nix develop "path:." -c sh scripts/check_protocol_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
+
   release:
     name: Create GitHub release
     needs:
@@ -146,6 +178,7 @@ jobs:
       - http3
       - oss_fuzz
       - windows
+      - nix_package
       - verify
     if: needs.metadata.outputs.release == 'true'
     runs-on: ubuntu-24.04
