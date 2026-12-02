@@ -1,5 +1,4 @@
 comptime {
-    _ = @import("template_escape_tests.zig");
     _ = @import("sql_migrate_tests.zig");
     _ = @import("sql_metrics_tests.zig");
     _ = @import("sql_fuzz_tests.zig");
@@ -80,6 +79,7 @@ comptime {
     _ = @import("schema_cookie_tests.zig");
     _ = @import("shared_nothing_tests.zig");
     _ = @import("signal_tests.zig");
+    _ = @import("template_escape_tests.zig");
     _ = @import("template_tests.zig");
     _ = @import("tls_tests.zig");
     _ = @import("tls_echo_tests.zig");

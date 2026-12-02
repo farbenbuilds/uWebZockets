@@ -30,15 +30,16 @@ thread each, and reused without locking.
 Optional worker-local database access is available through [SQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql)
 with `-Dsql=true`; [module hooks](https://github.com/farbenbuilds/uWebZockets/wiki/modules) define startup and shutdown.
 
-`uz.template.render` validates HTML templates and typed model fields at compile
-time and writes escaped text without allocating. The SQL HttpArena example
-renders its [Fortunes template](examples/sql/fortunes.html) from PostgreSQL.
 The optional SQLite backend additionally requires `-Dsqlite=true` and uses
-the documented SQL-ALLOC-001 exception for upstream C allocations. The v2.3.0
-candidate still has an open strict allocation gate for PostgreSQL TLS:
+the documented SQL-ALLOC-001 exception for upstream C allocations. The SQL
+feature still has an open strict allocation gate for PostgreSQL TLS:
 [the measured BoringSSL record path](benchmarks/results/sql_tls_allocation_v1/2026_11_11/README.md)
 allocates C heap memory after startup. SQL-ALLOC-002 is proposed, pending user
 approval; SQLite's exception does not cover it.
+
+`uz.template.render` validates HTML templates and typed model fields at compile
+time and writes escaped text without allocating. The SQL HttpArena example
+renders its [Fortunes template](examples/sql/fortunes.html) from PostgreSQL.
 
 ## Quick start
 

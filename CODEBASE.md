@@ -49,6 +49,10 @@ SQL dependency. The optional SQLite amalgamation links only with
 `-Dsqlite=true`. See [SQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql), [module lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/modules),
 and [ADR 0013](docs/adr/0013-worker-local-sql.md) for ownership and acceptance limits.
 
+`src/template/` validates HTML templates at compile time and performs
+allocation-free HTML escaping at render time; it writes escaped text to a
+caller-owned `std.Io.Writer`.
+
 1. Data is grouped by access pattern. The pool's activity bitmap and the
    router's parallel node arrays are scanned independently from cold fields.
 2. Parsing and transforms are expressed as small functions with explicit input
@@ -114,8 +118,11 @@ uWebZockets/
 │   ├── ffi/                  # bounded generation-checked shared memory
 │   ├── http/                 # strict HTTP/1.1 parser, response writer, and request helpers
 │   ├── http2/                # bounded frames, slab-carved session storage, and HPACK
+│   ├── modules/              # fixed-capacity worker lifecycle hooks
 │   ├── router/               # slab-carved radix router, App API, config, builder, worker group
 │   ├── rpc/                  # bounded JSON-RPC registry and dispatcher
+│   ├── sql/                  # optional worker-local PostgreSQL/SQLite codecs, pool, and migrations
+│   ├── template/             # compile-time HTML validation and allocation-free escaping
 │   ├── ws/                   # streams, pure backpressure, framing, pub/sub
 │   ├── observability/        # Prometheus registry, terminal dev log, and eBPF reader
 │   ├── xdp/                  # AF_XDP UMEM rings, TX path, and bypass policy
