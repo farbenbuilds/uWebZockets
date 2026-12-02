@@ -81,6 +81,7 @@
         "fuzz",
         "benchmarks/sql_query_probe.zig",
         "benchmarks/sql_cluster_server.zig",
+        "benchmarks/template_escape.zig",
         "scripts/check_static_archive.sh",
         "flake.nix",
         "flake.lock",

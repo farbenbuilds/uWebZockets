@@ -96,6 +96,7 @@ uWebZockets/
 │   ├── testing.zig             # unit, C ABI, h1spec, and Autobahn steps
 │   ├── fuzzing.zig             # deterministic and OSS-Fuzz targets
 │   ├── examples.zig            # example executables and run steps
+│   ├── template_bench.zig      # SIMD HTML escaping benchmark wiring
 │   └── targets/
 │       ├── native.zig         # TCP, io_uring/IOCP, TLS, and QUIC graph
 │       ├── wasm.zig           # freestanding and WASI edge graph
