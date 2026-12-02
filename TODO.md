@@ -2087,7 +2087,11 @@ Acceptance:
       h1spec, HTTP/3, and benchmark checks.
 - [ ] No active agent, skill, workflow, build file, or user-facing document
       still claims 0.16.0; historical release material is unchanged.
-- [ ] The upgrade commit can be reverted independently of the gRPC work.
+- [x] The upgrade commit can be reverted independently of the gRPC work.
+      A local Zig 0.16.0 rollback of `7e0fdba` retained the current protocol
+      changes after resolving overlapping follow-ups. The compile graph,
+      all 14 Protobuf tests, and the empty-stream gRPC regression passed.
+      The live h2c test still requires a runner with TCP socket access.
 
 ---
 
