@@ -2082,15 +2082,17 @@ pub const TcpConnection = struct {
         return @min(tls_plaintext_record_capacity, free - pending - tls_record_overhead);
     }
 
+    const http1_async_ops: http_response.AsyncOptionalOps = .{
+        .sleep = sleep_http1_response,
+        .complete_writer = complete_async_writer,
+    };
+
     fn async_target(self: *TcpConnection) http_response.AsyncTarget {
         return .{
             .context = self,
             .complete_fn = complete_async_response,
             .wake_fn = wake_async_dispatch,
-            .optional_ops = &.{
-                .sleep = sleep_http1_response,
-                .complete_writer = complete_async_writer,
-            },
+            .optional_ops = &http1_async_ops,
             .sleep_complete_fn = sleep_complete_http1_response,
         };
     }

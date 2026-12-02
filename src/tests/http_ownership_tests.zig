@@ -101,6 +101,7 @@ const RenderCapture = struct {
     output: []const u8 = "",
     wakes: usize = 0,
     sleep_calls: usize = 0,
+    writer_calls: usize = 0,
 
     fn complete(_: *anyopaque, _: []const u8, _: []const u8, _: []const u8) !void {
         return error.UnexpectedByteCompletion;
@@ -126,6 +127,7 @@ const RenderCapture = struct {
         render_fn: response.AsyncRenderFn,
     ) !void {
         const capture: *RenderCapture = @ptrCast(@alignCast(context));
+        capture.writer_calls += 1;
         try std.testing.expectEqual(response.AsyncState.completing, capture.owner.state);
         var writer: std.Io.Writer = .fixed(&capture.buffer);
         try render_fn(render_context, &writer);
@@ -158,6 +160,22 @@ test "http ownership: async render commits only on success and wakes once" {
     try std.testing.expectError(error.AsyncResponseAlreadyCompleted, token.complete_with_writer("200 OK", "", @ptrCast(&body), RenderCapture.render));
     owner.cancel();
     try std.testing.expectError(error.AsyncResponseExpired, token.complete_with_writer("200 OK", "", @ptrCast(&body), RenderCapture.render));
+}
+
+test "http ownership: writer completion rejects body-forbidden status without invoking the transport" {
+    var owner = response.AsyncResponseState{};
+    var capture = RenderCapture{ .owner = &owner };
+    const token = owner.arm(.{
+        .context = &capture,
+        .complete_fn = RenderCapture.complete,
+        .optional_ops = &.{ .complete_writer = RenderCapture.complete_writer },
+        .wake_fn = RenderCapture.wake,
+    });
+    var body: []const u8 = "must not render";
+    try std.testing.expectError(error.BodyNotAllowed, token.complete_with_writer("204 No Content", "", @ptrCast(&body), RenderCapture.render));
+    try std.testing.expect(token.is_pending());
+    try std.testing.expectEqual(@as(usize, 0), capture.writer_calls);
+    try std.testing.expectEqual(@as(usize, 0), capture.wakes);
 }
 
 test "http ownership: legacy async targets retain their timer callback" {

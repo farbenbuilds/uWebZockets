@@ -53,23 +53,8 @@ pub const AsyncTarget = struct {
     sleep_fn: ?AsyncSleepFn = null,
     /// Null on transports that cannot retain a completion payload.
     sleep_complete_fn: ?AsyncSleepCompleteFn = null,
-    /// Overrides sleep_fn. A supplied table must outlive the pending slot.
+    /// A present table replaces sleep_fn and must outlive the pending slot.
     optional_ops: ?*const AsyncOptionalOps = null,
-};
-
-/// A pointer-sized binding discriminated by the owning slot's shared_ops bit.
-const OptionalBinding = extern union {
-    sleep: ?AsyncSleepFn,
-    shared: *const AsyncOptionalOps,
-};
-
-/// Captured callbacks kept in the connection or stream slab.
-const ArmedTarget = struct {
-    context: *anyopaque,
-    complete_fn: AsyncCompleteFn,
-    wake_fn: AsyncWakeFn,
-    sleep_complete_fn: ?AsyncSleepCompleteFn,
-    optional: OptionalBinding,
 };
 
 /// Lifecycle of one connection-owned async response slot.
@@ -87,24 +72,15 @@ pub const AsyncState = enum(u8) {
 /// fail closed. Methods are event-loop confined; cross-thread completion must
 /// first be marshalled onto the owning loop.
 pub const AsyncResponseState = struct {
-    target: ?ArmedTarget = null,
+    target: ?AsyncTarget = null,
     generation: u64 = 0,
     state: AsyncState = .idle,
-    // Keep the discriminator beside the lifecycle state to preserve slab size.
-    shared_ops: bool = false,
 
     /// Arms the slot and returns a copyable one-shot token.
     pub fn arm(self: *AsyncResponseState, target: AsyncTarget) AsyncResponse {
         self.generation +%= 1;
         if (self.generation == 0) self.generation = 1;
-        self.shared_ops = target.optional_ops != null;
-        self.target = .{
-            .context = target.context,
-            .complete_fn = target.complete_fn,
-            .wake_fn = target.wake_fn,
-            .sleep_complete_fn = target.sleep_complete_fn,
-            .optional = if (target.optional_ops) |ops| .{ .shared = ops } else .{ .sleep = target.sleep_fn },
-        };
+        self.target = target;
         self.state = .pending;
         return .{ .owner = self, .generation = self.generation };
     }
@@ -171,8 +147,12 @@ pub const AsyncResponse = struct {
     ///
     /// Available on plaintext HTTP/1 with an empty write queue. The callback
     /// may only write to the supplied writer and must not retain it or reenter
-    /// the transport. Validation, backpressure and render errors keep the
-    /// token pending so the caller can send a fallback response.
+    /// the transport. Backpressure and render errors keep the token pending so
+    /// the caller can retry after the transport drains. A
+    /// `complete_with_headers` fallback follows the existing async completion
+    /// contract and is best-effort when the ring is still full. Body-forbidden
+    /// statuses return `error.BodyNotAllowed`; callers should use
+    /// `complete_with_headers` for an empty 204, 205, or 304.
     pub fn complete_with_writer(
         self: AsyncResponse,
         status: []const u8,
@@ -183,8 +163,8 @@ pub const AsyncResponse = struct {
         if (self.generation != self.owner.generation) return error.AsyncResponseExpired;
         if (self.owner.state != .pending) return error.AsyncResponseAlreadyCompleted;
         const target = self.owner.target orelse return error.AsyncResponseExpired;
-        if (!self.owner.shared_ops) return error.ResponseWriterUnavailable;
-        const complete_writer = target.optional.shared.complete_writer orelse return error.ResponseWriterUnavailable;
+        const optional_ops = target.optional_ops orelse return error.ResponseWriterUnavailable;
+        const complete_writer = optional_ops.complete_writer orelse return error.ResponseWriterUnavailable;
         const code = status_code(status) orelse return error.InvalidStatus;
         if (!valid_headers(headers)) return error.InvalidHeaders;
         if (status_forbids_body(code)) return error.BodyNotAllowed;
@@ -213,7 +193,7 @@ pub const AsyncResponse = struct {
     ) !void {
         if (!self.is_pending()) return error.AsyncResponseExpired;
         const target = self.owner.target orelse return error.AsyncResponseExpired;
-        const callback = if (self.owner.shared_ops) target.optional.shared.sleep else target.optional.sleep;
+        const callback = if (target.optional_ops) |optional_ops| optional_ops.sleep else target.sleep_fn;
         const sleep_fn = callback orelse return error.TimerUnavailable;
         sleep_fn(target.context, delay_ms, resume_ctx, resume_fn);
     }

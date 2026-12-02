@@ -151,6 +151,8 @@ pub const AsyncSleepFn = async_response.AsyncSleepFn;
 pub const AsyncSleepCompleteFn = async_response.AsyncSleepCompleteFn;
 /// Transport callbacks retained by a connection-owned async response state.
 pub const AsyncTarget = async_response.AsyncTarget;
+/// Optional shared async operations for one transport.
+pub const AsyncOptionalOps = async_response.AsyncOptionalOps;
 /// Lifecycle of one connection-owned async response slot.
 pub const AsyncState = async_response.AsyncState;
 /// Stable generation-checked state embedded in the owning transport.
