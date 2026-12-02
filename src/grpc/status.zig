@@ -35,8 +35,10 @@ pub const Terminal = struct {
             "invalid status message"
         else
             message;
-        for (text) |byte| {
-            if (byte >= 0x20 and byte <= 0x7e and byte != '%') {
+        for (text, 0..) |byte, index| {
+            // HTTP/2 field values cannot start or end with whitespace.
+            const boundary_space = byte == ' ' and (index == 0 or index + 1 == text.len);
+            if (byte >= 0x20 and byte <= 0x7e and byte != '%' and !boundary_space) {
                 result.bytes[result.len] = byte;
                 result.len += 1;
                 continue;

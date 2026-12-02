@@ -401,11 +401,20 @@ test "gRPC emits mapped trailers-only statuses and percent-encodes messages" {
     try std.testing.expectEqual(0, fixture.execution.messages);
 
     try fixture.open(.unary, "/test.Service/Call", "application/grpc");
-    fixture.execution.failure = "percent%\n UTF-8 \xc3\xa9";
+    fixture.execution.failure = " percent%\n UTF-8 \xc3\xa9 ";
     _ = fixture.data("\x00\x00\x00\x00\x00");
     fixture.end();
-    try std.testing.expectEqualStrings("3", fixture.wire.status[0..fixture.wire.status_len]);
-    try std.testing.expectEqualStrings("percent%25%0A UTF-8 %C3%A9", fixture.wire.message[0..fixture.wire.message_len]);
+    const status = fixture.wire.status[0..fixture.wire.status_len];
+    const message = fixture.wire.message[0..fixture.wire.message_len];
+    const headers = [_]uz.http2_hpack.Header{
+        .{ .name = "grpc-status", .value = status },
+        .{ .name = "grpc-message", .value = message },
+    };
+    var block: [128]u8 = undefined;
+    _ = try uz.http2_hpack.encode_response(200, &headers, &block);
+    _ = try uz.http2_hpack.encode_trailers(&headers, &block);
+    try std.testing.expectEqualStrings("3", status);
+    try std.testing.expectEqualStrings("%20percent%25%0A UTF-8 %C3%A9%20", message);
 }
 
 test "gRPC compression requires both configured codec and message negotiation" {
