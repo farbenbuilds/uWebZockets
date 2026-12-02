@@ -129,7 +129,17 @@ check_profile() {
     jq -se 'map(.result) == [0]' "$output/$mode.collect.json" >/dev/null
     check_echo
 
+    # EchoSum permits 128 requests. The next message must end the stream after its replies.
+    jq -cn 'range(129) | {a: ., b: 1}' > "$scratch/echo_limit.json"
     local status=0
+    rpc EchoSum -d @ < "$scratch/echo_limit.json" > "$output/$mode.echo_limit.json" \
+        2> "$output/$mode.echo_limit.log" || status=$?
+    [[ $status == 72 ]]
+    jq -se 'map(.result) == [range(1; 129)]' "$output/$mode.echo_limit.json" >/dev/null
+    grep -Fq 'Code: ResourceExhausted' "$output/$mode.echo_limit.log"
+    grep -Fq 'message count limit exceeded' "$output/$mode.echo_limit.log"
+
+    status=0
     rpc StreamSum -d '{"count":-1}' > "$output/$mode.status.json" 2> "$output/$mode.status.log" || status=$?
     [[ $status == 67 ]]
     grep -Eq 'Code: InvalidArgument' "$output/$mode.status.log"

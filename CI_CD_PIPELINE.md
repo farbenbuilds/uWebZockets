@@ -128,7 +128,8 @@ serving a unary request makes no further calls to the application allocator.
 The Linux workflow builds the optional gRPC benchmark server and runs
 `scripts/test_grpc.sh` with tools pinned by the repository's Nix lock. The
 loopback test checks unary, client-streaming, server-streaming, bidirectional
-calls, error status and trailers over h2c and TLS. It checks that synthetic
+calls, trailers-only errors, and terminal errors after streaming replies over
+h2c and TLS. It checks that synthetic
 authorization and cookie values stay out of responses and server logs. The
 service uses a compiled Zig schema. Only grpcurl reads the `.proto` fixture.
 [Application and reproduction guide](https://github.com/farbenbuilds/uWebZockets/wiki/grpc)
@@ -369,9 +370,10 @@ tags run the five standard verification jobs.
    smoke, compiles safe tests and all OSS-Fuzz objects, and builds the
    downstream package consumer from the exact tagged source. The reusable
    Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run in
-   parallel against that same tag. A matching release tag also runs the
-   reusable Windows native compile and runtime checks. Release creation waits
-   for all six verification jobs to pass.
+   parallel against that same tag. A matching release tag also runs the live
+   gRPC loopback matrix in native verification and the reusable Windows
+   native compile and runtime checks. Release creation waits for all six
+   verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are
