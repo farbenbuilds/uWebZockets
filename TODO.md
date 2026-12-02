@@ -147,9 +147,9 @@ Rules:
   Then update `skills-lock.json`, `.opencode/agents/*.md`,
   `.codex/agents/*.toml`, `AGENTS.md`, `CONTRIBUTE.md`, and every agent prompt
   that names the old skill. Verify with `npx skills list --json` and the
-  checks in section 11, R-6.1. Do not hand-edit a vendored `SKILL.md`. Do not
-  confuse the `zig-0.16` skill with the `uwz/zig-0.16` libxev integration
-  branch; the branch is renamed only when the 0.17 fork branch lands.
+  checks in section 11, R-6.1. Do not hand-edit a vendored `SKILL.md`. Keep
+  the protected `uwz/zig-0.16` libxev branch for earlier releases and publish
+  the port on the separately protected `uwz/zig-0.17` branch.
 - **2.5.5 release preflight.** Install the codebase-understanding skill before
   starting the patch:
   ```sh
@@ -1972,10 +1972,10 @@ Rules:
   `CONTRIBUTE.md`, and any other active instruction file. The agent roster
   currently names `zig-0.16` in the transport, protocol, build, crypto, FFI,
   and verification instructions.
-- Do not confuse the `zig-0.16` **skill** with the `uwz/zig-0.16` **libxev
-  integration branch**. The branch remains until `uwz/zig-0.17` exists, all
-  four dependency views are repinned, and the dependency policy review is
-  complete.
+- Keep the protected `uwz/zig-0.16` libxev integration branch for earlier
+  releases. Publish the port on the separately protected `uwz/zig-0.17`
+  branch, complete the dependency policy review, and update all four
+  dependency views together.
 - Commit the skill refresh with the toolchain pin and agent-instruction
   updates. Do not mix it with protocol or feature commits.
 
