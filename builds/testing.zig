@@ -15,7 +15,7 @@ pub fn inject(
     optimize: std.builtin.OptimizeMode,
     module: *std.Build.Module,
     library: *std.Build.Step.Compile,
-    archive_check: *std.Build.Step.Run,
+    archive_check: ?*std.Build.Step.Run,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
     zslay: *std.Build.Module,
@@ -117,7 +117,7 @@ pub fn inject(
     const run_tests = sanitizers.add_run_artifact(b, centralized_tests, sanitizer.run);
     const unit_test_step = b.step("test-unit", "Run centralized Zig tests");
     unit_test_step.dependOn(&run_tests.step);
-    unit_test_step.dependOn(&archive_check.step);
+    if (archive_check) |check| unit_test_step.dependOn(&check.step);
     if (sql_config.sqlite_enabled) {
         const sqlite_fuzz_tests = b.addTest(.{
             .root_module = test_module,
@@ -129,15 +129,16 @@ pub fn inject(
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(&archive_check.step);
+    if (archive_check) |check| test_step.dependOn(&check.step);
     const test_compile_step = b.step("test-compile", "Compile tests without running them");
     test_compile_step.dependOn(&centralized_tests.step);
-    test_compile_step.dependOn(&archive_check.step);
+    if (archive_check) |check| test_compile_step.dependOn(&check.step);
     const template_checks = add_template_rejections(b, target, optimize);
     test_step.dependOn(template_checks);
     unit_test_step.dependOn(template_checks);
     test_compile_step.dependOn(template_checks);
 
+    add_autobahn_verify(b, target, optimize, test_step, test_compile_step);
     add_c_api_smoke(
         b,
         target,
@@ -226,6 +227,36 @@ fn add_compliance_server(
     b.installArtifact(executable);
     const run = sanitizers.add_run_artifact(b, executable, sanitizer.run);
     b.step(step_name, description).dependOn(&run.step);
+}
+
+fn add_autobahn_verify(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    test_step: *std.Build.Step,
+    test_compile_step: *std.Build.Step,
+) void {
+    const executable_module = b.createModule(.{
+        .root_source_file = b.path("tests/autobahn/verify_report.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const executable = b.addExecutable(.{
+        .name = "autobahn_verify",
+        .root_module = executable_module,
+    });
+    const install = b.addInstallArtifact(executable, .{});
+    b.step("autobahn-verify", "Build the Autobahn report verifier").dependOn(&install.step);
+
+    const test_module = b.createModule(.{
+        .root_source_file = b.path("tests/autobahn/verify_report.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const tests = b.addTest(.{ .root_module = test_module });
+    const run_tests = b.addRunArtifact(tests);
+    test_step.dependOn(&run_tests.step);
+    test_compile_step.dependOn(&tests.step);
 }
 
 fn add_c_api_smoke(

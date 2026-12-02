@@ -2,7 +2,7 @@
 
 ## Scope
 
-µWebZockets 2.4.0 is a Zig 0.16.0 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
+µWebZockets 2.4.1 is a Zig 0.16.0 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
 server library with bounded HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
@@ -132,7 +132,7 @@ uWebZockets/
 ├── fuzz/                     # libFuzzer ABI targets and local smoke drivers
 ├── oss-fuzz/                 # Google OSS-Fuzz build and corpus metadata
 ├── tests/
-│   ├── autobahn/             # RFC 6455 target, Deno runner, and config
+│   ├── autobahn/             # RFC 6455 target, baseline, and Zig report verifier
 │   └── h1spec/               # HTTP/1.1 compliance target
 ├── examples/                 # HTTP, HTTPS, WebSocket, JSON-RPC, builder, and cluster examples
 └── vendor/                   # h1spec compliance submodule

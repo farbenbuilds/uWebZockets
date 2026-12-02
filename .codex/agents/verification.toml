@@ -37,7 +37,7 @@ proof, review, gate integrity, pipeline health, and failure triage.
   `query_parse.zig`, `cookie_parse.zig`, `multipart_streaming.zig`, and the
   smoke drivers; `oss-fuzz/` build script, Dockerfile, and metadata;
   `.clusterfuzzlite/`.
-- `tests/autobahn/` (Deno runner, RFC 6455 target, pinned digest container),
+- `tests/autobahn/` (RFC 6455 target, exact baseline, and Zig report verifier),
   `tests/h1spec/` (pinned submodule), `tests/sanitizers/` (MSan smoke),
   `tests/c_api/` (C and C++ consumer checks), `tests/package_consumer/`.
 - `benchmarks/`: `http_throughput_v1.env`, the v1 schema, and the guarantee

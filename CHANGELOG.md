@@ -3,6 +3,26 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.4.1] - 2026-12-02
+
+Patch release that completes the Autobahn compliance migration. No runtime,
+API, C ABI, or maintained-dependency pin changes are included.
+
+### Changed
+
+- The Autobahn gate runs `farbenbuilds/autobahn-action` v1.0.1 directly for the
+  base protocol cases and each compression batch. The Deno/Node runner,
+  JavaScript baseline helpers, and Docker exit-137 retry shim are removed.
+- `zig build autobahn-verify` merges the batch indexes through a Zig verifier
+  that embeds the exact 517-case baseline. It rejects missing, extra, duplicate,
+  or reclassified cases and requires 514 `OK` plus 3 `INFORMATIONAL` results for
+  both protocol and close behavior. The verifier tests run in `zig build test`.
+- The package manifest ships only library build inputs, sources, headers, licenses,
+  and documentation. Examples, tests, fuzz harnesses, benchmark probes, and the
+  static-archive check are not fetched by downstream consumers. Repository-only
+  build steps are skipped when their files are absent, so a fetched package still
+  builds its library.
+
 ## [2.4.0] - 2026-12-02
 
 ### Added
