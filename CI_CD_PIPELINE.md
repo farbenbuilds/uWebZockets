@@ -19,6 +19,7 @@ it is not a proof that all memory or security defects are absent.
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
 | `http3_compliance.yml` | pushes and pull requests to `main`, manual | `HTTP3 Compliance` | curl/ngtcp2 and aioquic HTTP/3 interoperability |
 | `benchmark.yml` | pull requests to `main`, nightly, manual | `Benchmarking` | HTTP throughput regression |
+| `h2_macos.yml` | manual | — | Plaintext and TLS H2 characterization on one native macOS host |
 | `dependency_mirrors.yml` | weekly, manual | `Linting` | Exact live equality of every maintained fork mirror |
 | `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and source-only release |
 
@@ -351,12 +352,12 @@ sweep on the repository host and stored raw artifacts, host metadata, and the
 filled hypothesis table under
 [`benchmarks/results/h2_tls_scaling_v1/2026_10_19/`](benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md).
 
-The contract remains intentionally out of `benchmark.yml`: shared runners
-cannot satisfy the quiet-host evidence contract, and mixing their numbers with
-the dedicated-host series would be invalid. When a dedicated quiet runner
-exists, add a `workflow_dispatch`-only, non-gating job that uploads raw
-artifacts and records provenance; never compare its numbers to shared runners.
-`http-throughput-v1` remains the only CI-enforced performance guarantee.
+Dispatch `h2_macos.yml` on the revision to measure after its fork pins reach
+their integration branches. Both cluster modes run on the same hosted Mac with
+a loopback CA and four workers. The workflow retains raw samples, RSS, backend,
+fork revisions and a completion status for each mode for 30 days. Compare
+measurements only within the same host and backend cohort.
+`http-throughput-v1` remains the CI-enforced performance guarantee.
 
 ## Publishing
 

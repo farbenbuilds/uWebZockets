@@ -1,0 +1,82 @@
+name: macOS H2 cluster benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify published fork pins
+        run: sh scripts/check_dependency_forks.sh
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+          use-cache: false
+
+      - name: Build the benchmark server
+        run: |
+          test "$(zig version)" = 0.17.0
+          zig build -Doptimize=fast
+
+      - name: Install benchmark clients
+        run: |
+          brew install nghttp2 curl openssl@3
+          for formula in nghttp2 curl openssl@3; do
+            printf '%s/bin\n' "$(brew --prefix "$formula")" >> "$GITHUB_PATH"
+          done
+
+      - name: Issue a loopback certificate
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/h2-pem"
+          cd "$RUNNER_TEMP/h2-pem"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+            -days 1 -subj '/CN=H2 benchmark CA' -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout ca.key -out ca.pem
+          openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+            -subj '/CN=localhost' -keyout server.key -out server.csr
+          printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth' \
+            'subjectAltName=IP:127.0.0.1' >leaf.ext
+          openssl x509 -req -days 1 -in server.csr -CA ca.pem -CAkey ca.key \
+            -CAcreateserial -extfile leaf.ext -out server.pem
+          openssl verify -CAfile ca.pem -verify_ip 127.0.0.1 server.pem
+
+      - name: Run both cluster modes on this host
+        env:
+          SSL_CERT_FILE: ${{ runner.temp }}/h2-pem/ca.pem
+          UWZ_TLS_CERT: ${{ runner.temp }}/h2-pem/server.pem
+          UWZ_TLS_KEY: ${{ runner.temp }}/h2-pem/server.key
+        run: |
+          ulimit -Sn 8192
+          sh scripts/benchmark_h2_clusters.sh zig-out/bin/tls_cluster "$RUNNER_TEMP/h2-results"
+
+      - name: Record unstarted modes on setup failure
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/h2-results"
+          for mode in plaintext-cluster tls-cluster; do
+            status="$RUNNER_TEMP/h2-results/$mode.status"
+            [ -f "$status" ] || printf 'not_run\n' > "$status"
+          done
+
+      - name: Upload raw measurements and completion status
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: h2-macos-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/h2-results/
+          if-no-files-found: error
+          retention-days: 30

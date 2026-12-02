@@ -180,6 +180,19 @@ runner refuses an unknown backend, writes the per-cohort medians to
 the final shutdown scan, and keeps platform-specific CPU observations in the
 schema-version-2 sampler TSV.
 
+To run the two cluster modes back to back on one host, set `SSL_CERT_FILE`,
+`UWZ_TLS_CERT`, and `UWZ_TLS_KEY`, then use a fresh output directory.
+
+```sh
+sh scripts/benchmark_h2_clusters.sh ./zig-out/bin/tls_cluster /tmp/h2-cluster-results
+```
+
+The wrapper uses four workers by default and records the server binary hash
+and both fork pins. For a development build using local fork commits, pass
+their full hashes in `UWZ_LIBXEV_REVISION` and `UWZ_LSQUIC_REVISION`.
+Each mode has its own transcript, raw measurements, and status. A failed
+mode makes the command exit nonzero after the other mode has run.
+
 ## Committed artifact policy
 
 The runner writes one file per sample for local analysis. Do not commit those
