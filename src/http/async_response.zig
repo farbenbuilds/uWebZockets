@@ -1,3 +1,4 @@
+const std = @import("std");
 const response_fields = @import("response_fields.zig");
 const status_code = response_fields.status_code;
 const status_forbids_body = response_fields.status_forbids_body;
@@ -5,6 +6,16 @@ const valid_headers = response_fields.valid_headers;
 
 /// Deferred completion callback: status, response fields, and body bytes.
 pub const AsyncCompleteFn = *const fn (*anyopaque, []const u8, []const u8, []const u8) anyerror!void;
+/// Renders a body synchronously into the supplied bounded writer.
+pub const AsyncRenderFn = *const fn (*anyopaque, *std.Io.Writer) anyerror!void;
+/// Writes a complete rendered response or leaves the transport untouched.
+pub const AsyncCompleteWriterFn = *const fn (
+    *anyopaque,
+    []const u8,
+    []const u8,
+    *anyopaque,
+    AsyncRenderFn,
+) anyerror!void;
 /// Wakes the suspended transport dispatch after deferred completion.
 pub const AsyncWakeFn = *const fn (*anyopaque) void;
 
@@ -27,15 +38,23 @@ pub const AsyncSleepCompleteFn = *const fn (
     body: []const u8,
 ) void;
 
+/// Optional operations shared by all async slots of a given transport.
+pub const AsyncOptionalOps = struct {
+    sleep: ?AsyncSleepFn = null,
+    complete_writer: ?AsyncCompleteWriterFn = null,
+};
+
 /// Transport callbacks retained by a connection-owned async response state.
 pub const AsyncTarget = struct {
     context: *anyopaque,
     complete_fn: AsyncCompleteFn,
     wake_fn: AsyncWakeFn,
-    /// Null on transports without a connection-owned timer slot.
+    /// Per-slot timer callback when the target has no shared operations.
     sleep_fn: ?AsyncSleepFn = null,
     /// Null on transports that cannot retain a completion payload.
     sleep_complete_fn: ?AsyncSleepCompleteFn = null,
+    /// A present table replaces sleep_fn and must outlive the pending slot.
+    optional_ops: ?*const AsyncOptionalOps = null,
 };
 
 /// Lifecycle of one connection-owned async response slot.
@@ -124,6 +143,43 @@ pub const AsyncResponse = struct {
         target.wake_fn(target.context);
     }
 
+    /// Completes with a body rendered once into the owning write slab.
+    ///
+    /// Available on plaintext HTTP/1 with an empty write queue. The callback
+    /// may only write to the supplied writer and must not retain it or reenter
+    /// the transport. Backpressure and render errors keep the token pending so
+    /// the caller can retry after the transport drains. A
+    /// `complete_with_headers` fallback follows the existing async completion
+    /// contract and is best-effort when the ring is still full. Body-forbidden
+    /// statuses return `error.BodyNotAllowed`; callers should use
+    /// `complete_with_headers` for an empty 204, 205, or 304.
+    pub fn complete_with_writer(
+        self: AsyncResponse,
+        status: []const u8,
+        headers: []const u8,
+        context: *anyopaque,
+        render: AsyncRenderFn,
+    ) !void {
+        if (self.generation != self.owner.generation) return error.AsyncResponseExpired;
+        if (self.owner.state != .pending) return error.AsyncResponseAlreadyCompleted;
+        const target = self.owner.target orelse return error.AsyncResponseExpired;
+        const optional_ops = target.optional_ops orelse return error.ResponseWriterUnavailable;
+        const complete_writer = optional_ops.complete_writer orelse return error.ResponseWriterUnavailable;
+        const code = status_code(status) orelse return error.InvalidStatus;
+        if (!valid_headers(headers)) return error.InvalidHeaders;
+        if (status_forbids_body(code)) return error.BodyNotAllowed;
+
+        self.owner.state = .completing;
+        errdefer if (self.generation == self.owner.generation) {
+            self.owner.state = .pending;
+        };
+        try complete_writer(target.context, status, headers, context, render);
+        if (self.generation != self.owner.generation) return;
+        self.owner.state = .completed;
+        self.owner.target = null;
+        target.wake_fn(target.context);
+    }
+
     /// Parks the response until `delay_ms` elapses, then invokes `resume`.
     ///
     /// The slot is owned by the connection or stream, so a re-armed generation
@@ -137,7 +193,8 @@ pub const AsyncResponse = struct {
     ) !void {
         if (!self.is_pending()) return error.AsyncResponseExpired;
         const target = self.owner.target orelse return error.AsyncResponseExpired;
-        const sleep_fn = target.sleep_fn orelse return error.TimerUnavailable;
+        const callback = if (target.optional_ops) |optional_ops| optional_ops.sleep else target.sleep_fn;
+        const sleep_fn = callback orelse return error.TimerUnavailable;
         sleep_fn(target.context, delay_ms, resume_ctx, resume_fn);
     }
 

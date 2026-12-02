@@ -265,7 +265,7 @@ timeline
 | **v2.1.5** | **API Hardening & Worker Manager** | Typed cluster lifecycle, worker failure detail, publish reports, worker-group extraction, TODO/docs cleanup | Public cluster API and package consumer stay source-compatible; full matrix green |
 | **v2.2.0** | **Streaming & Static Assets** | Multipart streaming, chunked transfers, `sendfile`, 100 KiB TLS echo | HttpArena `8gbit` and `static-*` active |
 | **v2.3.0** | **SQL Module** | `uz.sql`: pure-Zig PostgreSQL wire client, optional SQLite backend, per-worker pools, typed rows, migrations | PostgreSQL and SQLite integration tests pass; `async-db`/`crud` active; no request-path allocation |
-| **v2.4.0** | **Comptime SSR Engine** | Comptime HTML parser, SIMD entity escaping, `/fortunes` renderer | HttpArena `fortunes` active |
+| **v2.4.0** | **Comptime SSR Engine** | Comptime HTML parser, SIMD entity escaping, `/fortunes` renderer | Local `/fortunes` bytes and validator pass; upstream HttpArena adapter activation follows the 2.4.0 release |
 | **v2.5.0** | **Proto and gRPC** | `uz.proto` shared wire codec, protobuf framing, 5-byte length prefix, HTTP/2 trailers (`grpc-status`) | `unary-grpc` and `unary-grpc-tls` active; proto vectors pass |
 | **v2.5.5** | **Follow-up Closure** | XEV-006 timer carry, XEV-007 queued cancellation, scheduler fail-stop, macOS runtime, H2/TLS matrix, lsquic sync | Open C-items fixed or re-declared; macOS/Windows evidence; patch release |
 | **v2.6.0** | **Real-Time Push (SSE)** | `text/event-stream`, HTTP/1.1 chunking, HTTP/2 DATA framing, `Last-Event-ID` | Sub-millisecond event broadcast, zero leaks |
@@ -1804,7 +1804,7 @@ dynamic allocations.
 
 - Render into the per-connection write slab:
   ```zig
-  pub fn render(writer: anytype, comptime template_str: []const u8, data: anytype) !void;
+  pub fn render(writer: *std.Io.Writer, comptime source: []const u8, model: anytype) std.Io.Writer.Error!void;
   ```
 - No intermediate strings or heap builders.
 
@@ -7157,9 +7157,20 @@ End of Part II.
 
 ### v2.4.0 checklist (Comptime SSR Engine)
 
-- [ ] Comptime template parser (H-1) validates models at compile time.
-- [ ] SIMD HTML escaper (H-2) beats scalar loops in a measured comparison.
-- [ ] `/fortunes` (H-4) renders with exact byte accuracy.
+- [x] Comptime template parser (H-1) validates models and HTML text contexts.
+      The `test-template-compile-errors` build step checks rejected templates.
+- [x] SIMD HTML escaper (H-2) beats scalar loops on plain and mixed text.
+      The dense entity test and raw samples are in the
+      [escape benchmark record](benchmarks/results/template_escape_v1/2026_12_01/README.md).
+- [x] Direct response rendering (H-3) writes to the connection slab without
+      allocating and commits only after successful rendering.
+- [x] `/fortunes` (H-4) renders with exact byte accuracy against the pinned
+      PostgreSQL seed and passes the
+      [HttpArena validation checks](benchmarks/results/template_fortunes_v1/2026_12_01/README.md).
+- [ ] The upstream HttpArena adapter subscribes to `fortunes` after the
+      maintainer publishes the 2.4.0 release and the adapter pins it.
+      The [adapter proposal](benchmarks/httparena_fortunes_adapter.patch)
+      passes local seeded validation with the 2.4.0 source.
 
 ### v2.5.0 checklist (`uz.proto` and gRPC)
 

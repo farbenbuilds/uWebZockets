@@ -133,6 +133,10 @@ pub fn inject(
     const test_compile_step = b.step("test-compile", "Compile tests without running them");
     test_compile_step.dependOn(&centralized_tests.step);
     test_compile_step.dependOn(&archive_check.step);
+    const template_checks = add_template_rejections(b, target, optimize);
+    test_step.dependOn(template_checks);
+    unit_test_step.dependOn(template_checks);
+    test_compile_step.dependOn(template_checks);
 
     add_c_api_smoke(
         b,
@@ -147,6 +151,56 @@ pub fn inject(
     add_cpp_header_check(b, target, optimize, test_step, test_compile_step);
     add_msan_smoke(b, target, optimize, library, dependencies, sanitizer);
     return .{ .test_step = test_step, .test_compile = test_compile_step };
+}
+
+/// A template that must fail semantic analysis with a specific diagnostic.
+const TemplateRejection = struct {
+    source: []const u8,
+    diagnostic: []const u8,
+};
+
+fn add_template_rejections(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Step {
+    const check = b.step("test-template-compile-errors", "Reject invalid HTML templates and model fields");
+    const template = b.createModule(.{
+        .root_source_file = b.path("src/template/engine.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const cases = [_]TemplateRejection{
+        .{ .source = "{{ missing }}", .diagnostic = "unknown model field 'missing'" },
+        .{ .source = "{{ for item in items }}{{ item.missing }}{{ end }}", .diagnostic = "unknown model field 'missing'" },
+        .{ .source = "{{ if visible }}{{ missing }}{{ end }}", .diagnostic = "unknown model field 'missing'" },
+        .{ .source = "{{ visible }}", .diagnostic = "field must be a byte string or integer" },
+        .{ .source = "{{ if text }}{{ end }}", .diagnostic = "if path must resolve to a bool" },
+        .{ .source = "{{ for item in visible }}{{ end }}", .diagnostic = "for path must resolve to an array or slice" },
+        .{ .source = "{{ text", .diagnostic = "unclosed directive" },
+        .{ .source = "{{ if visible }}", .diagnostic = "unclosed block" },
+        .{ .source = "{{ if visible }}<b>{{ end }}</b>", .diagnostic = "block crosses an HTML element boundary" },
+        .{ .source = "<p title=\"{{ text }}\">x</p>", .diagnostic = "directive or end of source inside HTML attribute" },
+        .{ .source = "<!-- {{ text }} -->", .diagnostic = "directive or end of source inside HTML comment" },
+        .{ .source = "<title>{{ text }}</title>", .diagnostic = "title must contain only static text" },
+        .{ .source = "<script>{{ text }}</script>", .diagnostic = "unsupported raw-text or foreign HTML element" },
+        .{ .source = "<svg>{{ text }}</svg>", .diagnostic = "unsupported raw-text or foreign HTML element" },
+    };
+    for (cases, 0..) |case, index| {
+        const options = b.addOptions();
+        options.addOption([]const u8, "source", case.source);
+        const fixture = b.createModule(.{
+            .root_source_file = b.path("tests/template_rejection.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        fixture.addImport("template", template);
+        fixture.addOptions("template_options", options);
+        const compile = b.addObject(.{ .name = b.fmt("template-rejection-{d}", .{index}), .root_module = fixture });
+        compile.expect_errors = .{ .contains = b.fmt("error: template: {s}", .{case.diagnostic}) };
+        check.dependOn(&compile.step);
+    }
+    return check;
 }
 
 fn add_compliance_server(

@@ -309,6 +309,10 @@ fn streaming_route_surface(init: std.process.Init) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
+    var template_storage: [32]u8 = undefined;
+    var template_writer = std.Io.Writer.fixed(&template_storage);
+    try uz.template.render(&template_writer, "<p>{{ greeting }}</p>", .{ .greeting = "hello" });
+
     if (comptime @import("consumer_options").exercise_sql and @hasDecl(uz.sql, "Sql")) {
         if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_SQL") != null) {
             try sql_surface(init.gpa);

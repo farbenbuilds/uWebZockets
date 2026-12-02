@@ -4,6 +4,7 @@ const fuzzing = @import("../fuzzing.zig");
 const sanitizers = @import("../sanitizers.zig");
 const sql = @import("../sql.zig");
 const sql_bench = @import("../sql_bench.zig");
+const template_bench = @import("../template_bench.zig");
 const testing = @import("../testing.zig");
 const vendor = @import("../vendor/root.zig");
 
@@ -114,6 +115,8 @@ pub fn inject(
         xev,
         sql_config,
     );
+    const template_bench_step = template_bench.inject(b, target, optimize);
+    test_steps.test_step.dependOn(template_bench_step);
     fuzzing.inject(b, target, optimize, dependencies, sanitizer, zslay, xev, sql_config);
     return .{ .test_step = test_steps.test_step, .test_compile = test_steps.test_compile };
 }
