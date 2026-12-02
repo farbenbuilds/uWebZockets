@@ -15,7 +15,7 @@ pub fn inject(
     optimize: std.builtin.OptimizeMode,
     module: *std.Build.Module,
     library: *std.Build.Step.Compile,
-    archive_check: *std.Build.Step.Run,
+    archive_check: ?*std.Build.Step.Run,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
     zslay: *std.Build.Module,
@@ -117,7 +117,7 @@ pub fn inject(
     const run_tests = sanitizers.add_run_artifact(b, centralized_tests, sanitizer.run);
     const unit_test_step = b.step("test-unit", "Run centralized Zig tests");
     unit_test_step.dependOn(&run_tests.step);
-    unit_test_step.dependOn(&archive_check.step);
+    if (archive_check) |check| unit_test_step.dependOn(&check.step);
     if (sql_config.sqlite_enabled) {
         const sqlite_fuzz_tests = b.addTest(.{
             .root_module = test_module,
@@ -129,10 +129,10 @@ pub fn inject(
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(&archive_check.step);
+    if (archive_check) |check| test_step.dependOn(&check.step);
     const test_compile_step = b.step("test-compile", "Compile tests without running them");
     test_compile_step.dependOn(&centralized_tests.step);
-    test_compile_step.dependOn(&archive_check.step);
+    if (archive_check) |check| test_compile_step.dependOn(&check.step);
     const template_checks = add_template_rejections(b, target, optimize);
     test_step.dependOn(template_checks);
     unit_test_step.dependOn(template_checks);

@@ -82,10 +82,13 @@ pub fn inject(
     dependencies.link(module);
     sanitizer.attach(module);
 
-    const archive_check = b.addSystemCommand(&.{ "sh", b.pathFromRoot("scripts/check_static_archive.sh") });
-    archive_check.addFileArg(library.getEmittedBin());
+    const archive_check: ?*std.Build.Step.Run = if (has_path(b, "scripts/check_static_archive.sh")) check: {
+        const run = b.addSystemCommand(&.{ "sh", b.pathFromRoot("scripts/check_static_archive.sh") });
+        run.addFileArg(library.getEmittedBin());
+        break :check run;
+    } else null;
     const install_library = b.addInstallArtifact(library, .{});
-    install_library.step.dependOn(&archive_check.step);
+    if (archive_check) |check| install_library.step.dependOn(&check.step);
     b.getInstallStep().dependOn(&install_library.step);
     const library_step = b.step("lib", "Build and install only the static library");
     library_step.dependOn(&install_library.step);
@@ -100,25 +103,50 @@ pub fn inject(
     library_step.dependOn(&install_header.step);
     install_vendor_libraries(b, dependencies, library_step);
 
-    examples.inject(b, target, optimize, module, sanitizer, sql_config);
-    sql_bench.inject(b, target, optimize, module, xev, sanitizer, sql_config.enabled);
-    const test_steps = testing.inject(
-        b,
-        target,
-        optimize,
-        module,
-        library,
-        archive_check,
-        dependencies,
-        sanitizer,
-        zslay,
-        xev,
-        sql_config,
-    );
-    const template_bench_step = template_bench.inject(b, target, optimize);
-    test_steps.test_step.dependOn(template_bench_step);
-    fuzzing.inject(b, target, optimize, dependencies, sanitizer, zslay, xev, sql_config);
+    if (has_path(b, "examples")) {
+        examples.inject(b, target, optimize, module, sanitizer, sql_config);
+    }
+    if (has_path(b, "benchmarks/sql_query_probe.zig") and has_path(b, "benchmarks/sql_cluster_server.zig")) {
+        sql_bench.inject(b, target, optimize, module, xev, sanitizer, sql_config.enabled);
+    }
+    const test_steps: Steps = if (has_path(b, "tests"))
+        testing.inject(
+            b,
+            target,
+            optimize,
+            module,
+            library,
+            archive_check,
+            dependencies,
+            sanitizer,
+            zslay,
+            xev,
+            sql_config,
+        )
+    else
+        empty_test_steps(b);
+    if (has_path(b, "benchmarks/template_escape.zig")) {
+        const template_bench_step = template_bench.inject(b, target, optimize);
+        test_steps.test_step.dependOn(template_bench_step);
+    }
+    if (has_path(b, "fuzz")) {
+        fuzzing.inject(b, target, optimize, dependencies, sanitizer, zslay, xev, sql_config);
+    }
     return .{ .test_step = test_steps.test_step, .test_compile = test_steps.test_compile };
+}
+
+/// Returns whether a repository-relative path exists in this package.
+fn has_path(b: *std.Build, sub_path: []const u8) bool {
+    b.build_root.handle.access(b.graph.io, sub_path, .{}) catch return false;
+    return true;
+}
+
+/// Keeps the public test step names available when repository tests are absent.
+fn empty_test_steps(b: *std.Build) Steps {
+    return .{
+        .test_step = b.step("test", "Run tests"),
+        .test_compile = b.step("test-compile", "Compile tests without running them"),
+    };
 }
 
 fn install_vendor_libraries(
