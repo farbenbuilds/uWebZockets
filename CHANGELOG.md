@@ -68,14 +68,8 @@ uses Semantic Versioning.
   while keeping the executable contract parameters and schema immutable. This
   lets documented harness clarifications publish without rejecting every later
   benchmark record.
-- The lsquic read-only mirror is synchronized to upstream
-  `cd23e526e53387ad7a2fada9a4479d2353ee2b42`. The reviewed range adds BBRv3,
-  BBR-Copilot, ACK range-merge and ACK-frame capacity fixes, and send-controller
-  accounting. The integration pin remains
-  `85bd081c9103c077a7cc98271d09334d0f1043d4` pending the separate `uwz/main`
-  sync.
 
-## [2.4.0] - 2026-12-01
+## [2.4.0] - 2026-12-02
 
 ### Added
 
@@ -88,6 +82,14 @@ uses Semantic Versioning.
   caller can retry or fall back.
 - The SQL HttpArena example serves `/fortunes` from PostgreSQL. It inserts the
   runtime row, sorts by message bytes, and renders the embedded HTML template.
+
+### Fixed
+
+- The read-only lsquic mirror is synchronized to upstream `09c914f4`
+  (v4.12.1), including the security fixes for oversized ACK-range merges,
+  path-probe anti-amplification, and stale path-slot validation state. The
+  integration pin remains
+  `85bd081c9103c077a7cc98271d09334d0f1043d4`.
 
 ## [2.3.1] - 2026-11-25
 
