@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/frameworks/uwebzockets-grpc/Dockerfile
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,42 @@
 +FROM alpine:3.20 AS build
 +ARG TARGETARCH
 +ARG UWEBZOCKETS_REVISION
@@ -21,6 +21,7 @@
 +ENV PATH="/opt/zig:${PATH}"
 +
 +COPY build.zig build.zig.zon ./
++# The Zig package omits repository examples.
 +RUN set -eu; \
 +    case "$UWEBZOCKETS_REVISION" in *[!a-f0-9]*|'') exit 2 ;; esac; \
 +    test "${#UWEBZOCKETS_REVISION}" -eq 40; \
@@ -28,7 +29,13 @@
 +        amd64) ZIG_TARGET=x86_64-linux-musl; ZIG_CPU=x86_64_v3+aes+pclmul+adx ;; \
 +        arm64) ZIG_TARGET=aarch64-linux-musl; ZIG_CPU=baseline ;; \
 +    esac; \
-+    zig fetch --save=uWebZockets "git+https://github.com/farbenbuilds/uWebZockets#${UWEBZOCKETS_REVISION}"; \
++    git init -q --bare /tmp/uwebzockets.git; \
++    git -C /tmp/uwebzockets.git fetch --no-tags --depth=1 https://github.com/farbenbuilds/uWebZockets.git "$UWEBZOCKETS_REVISION"; \
++    test "$(git -C /tmp/uwebzockets.git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$UWEBZOCKETS_REVISION"; \
++    git -C /tmp/uwebzockets.git show FETCH_HEAD:examples/grpc_httparena.zig > grpc_httparena.zig; \
++    git -C /tmp/uwebzockets.git show FETCH_HEAD:examples/grpc_benchmark_proto.zig > grpc_benchmark_proto.zig; \
++    git -C /tmp/uwebzockets.git archive --format=tar.gz -o /tmp/uwebzockets.tar.gz FETCH_HEAD; \
++    zig fetch --save=uWebZockets file:///tmp/uwebzockets.tar.gz; \
 +    zig build -Dtarget="$ZIG_TARGET" -Dcpu="$ZIG_CPU" --release=fast --summary failures
 +
 +FROM alpine:3.20
@@ -51,7 +58,7 @@
 +        .@"h2-max-streams" = @as(u16, 128),
 +    });
 +    const app = b.createModule(.{
-+        .root_source_file = uz.path("examples/grpc_httparena.zig"),
++        .root_source_file = b.path("grpc_httparena.zig"),
 +        .target = target,
 +        .optimize = optimize,
 +        .strip = true,
@@ -63,13 +70,18 @@
 +}
 --- /dev/null
 +++ b/frameworks/uwebzockets-grpc/build.zig.zon
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,12 @@
 +.{
 +    .name = .uwz_arena_grpc,
 +    .version = "0.0.0",
 +    .fingerprint = 0x8dd23d4b26396777,
 +    .dependencies = .{},
-+    .paths = .{ "build.zig", "build.zig.zon" },
++    .paths = .{
++        "build.zig",
++        "build.zig.zon",
++        "grpc_benchmark_proto.zig",
++        "grpc_httparena.zig",
++    },
 +}
 --- /dev/null
 +++ b/frameworks/uwebzockets-grpc/meta.json
