@@ -163,6 +163,10 @@ jobs:
           nix develop "path:." -c zig build test-compile -Doptimize=safe --summary all
           nix develop "path:." -c zig build oss-fuzz-objects -Doptimize=safe --summary all
 
+      - name: Cross-compile ARM64 macOS tests
+        if: needs.metadata.outputs.release == 'true'
+        run: nix develop "path:." -c zig build test-compile -Dtarget=aarch64-macos -Doptimize=safe --summary all
+
       - name: Run bounded Smith fuzz tests
         if: needs.metadata.outputs.release == 'true'
         run: |

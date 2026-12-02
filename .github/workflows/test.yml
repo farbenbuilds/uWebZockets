@@ -201,6 +201,9 @@ jobs:
       - name: Build ReleaseFast library
         run: nix develop "path:." -c zig build lib -Doptimize=fast --summary all
 
+      - name: Cross-compile ARM64 macOS tests
+        run: nix develop "path:." -c zig build test-compile -Dtarget=aarch64-macos -Doptimize=safe --summary all
+
       - name: Build WASM and eBPF artifacts
         run: nix develop "path:." -c zig build all-targets -Doptimize=safe --summary all
 

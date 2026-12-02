@@ -72,6 +72,7 @@ zig build test --summary all
 zig build test -Dsanitize=true -Doptimize=safe --summary all
 zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
 zig build test-compile -Doptimize=safe --summary all
+zig build test-compile -Dtarget=aarch64-macos -Doptimize=safe --summary all
 zig build fuzz --fuzz=100K -Doptimize=safe
 zig build oss-fuzz-objects -Doptimize=safe --summary all
 zig build lib -Doptimize=fast --summary all
@@ -251,6 +252,9 @@ targets are:
 - x86_64-macos
 - aarch64-macos
 
+The Test artifacts job and matching release verification cross-compile the
+ARM64 macOS safe test graph on Linux, including the Protobuf and gRPC suites.
+
 Releases distribute source tags. Consumers use `zig fetch` so their own
 toolchain builds the pinned dependencies.
 
@@ -366,14 +370,15 @@ tags run the five standard verification jobs.
    builds the downstream package consumer from the exact tagged source. The
    reusable Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run
    in parallel against that same tag. A matching release tag also checks the
-   pinned Zig version, runs the live gRPC loopback matrix, and verifies the
-   optional-protocol symbols and clean standalone Protobuf consumer. It runs
-   bounded Smith fuzzing for the protocol parsers, UDP metadata and GRO
-   boundaries, and Protobuf and gRPC framing. It fetches the public tag through
-   Zig and compares the resolved commit and filtered package hash with the
-   release checkout. Separate jobs run the reusable Windows compile and runtime
-   checks and build the default native Nix package with the committed lock file.
-   Release creation waits for all seven verification jobs to pass.
+   pinned Zig version, cross-compiles ARM64 macOS tests, runs the live gRPC
+   loopback matrix, and verifies the optional-protocol symbols and clean
+   standalone Protobuf consumer. It runs bounded Smith fuzzing for the protocol
+   parsers, UDP metadata and GRO boundaries, and Protobuf and gRPC framing. It
+   fetches the public tag through Zig and compares the resolved commit and
+   filtered package hash with the release checkout. Separate jobs run the
+   reusable Windows compile and runtime checks and build the default native Nix
+   package with the committed lock file. Release creation waits for all seven
+   verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are

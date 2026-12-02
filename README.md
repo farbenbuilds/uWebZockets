@@ -16,10 +16,10 @@ thread each, and reused without locking.
   compile-time capacities that make exhaustion explicit.
 - **Readable types:** named callback, event, and override types instead of
   inline anonymous structs, reflection-driven shapes, or type gymnastics.
-- **Cross-platform:** Linux and macOS (x86_64 and aarch64) are supported and
-  tested. Windows (`x86_64-windows-gnu`) has a native compile and runtime job;
-  official support is claimed only after that job is green for the release
-  commit.
+- **Cross-platform:** Linux and macOS support `x86_64` and `aarch64`. Hosted CI
+  runs Linux tests and cross-compiles the ARM64 macOS test graph. Windows
+  (`x86_64-windows-gnu`) has a native compile and runtime job. Official support
+  is claimed only after that job is green for the release commit.
 
 [Getting started](https://github.com/farbenbuilds/uWebZockets/wiki/getting_started) | [API guide](https://github.com/farbenbuilds/uWebZockets/wiki/api) |
 [TLS](https://github.com/farbenbuilds/uWebZockets/wiki/tls) | [Architecture](https://github.com/farbenbuilds/uWebZockets/wiki/architecture) |
@@ -517,10 +517,10 @@ in the repository so offline checkouts and gates retain the contract.
 
 ## Platform support
 
-- Supported: Linux and macOS on `x86_64` and `aarch64`. Linux runs the hosted
-  runtime and sanitizer matrix; the macOS test graph cross-compiles on demand,
-  but no hosted macOS runner executes kqueue. Runtime coverage is tracked in
-  the roadmap.
+- Supported: Linux and macOS on `x86_64` and `aarch64`. Hosted CI runs the Linux
+  runtime and sanitizer matrix and cross-compiles the ARM64 macOS test graph in
+  branch and matching release-tag checks. Intel macOS cross-compiles on demand.
+  The roadmap tracks macOS runtime coverage.
 - Native Windows coverage: `x86_64-windows-gnu` now has compile gates plus a
   `windows-2025` runtime job. The 1.9.0 accept and queued-close fixes are
   recorded in
