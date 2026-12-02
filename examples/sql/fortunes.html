@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fortunes</title>
+</head>
+<body>
+  <h1>Fortunes</h1>
+  <table>
+    <thead><tr><th>id</th><th>message</th></tr></thead>
+    <tbody>
+{{ for item in items }}      <tr><td>{{ item.id }}</td><td>{{ item.message }}</td></tr>
+{{ end }}    </tbody>
+  </table>
+</body>
+</html>

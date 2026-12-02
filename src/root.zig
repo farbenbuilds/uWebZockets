@@ -78,6 +78,8 @@ pub const OwnedRequest = @import("http/request.zig").OwnedRequest;
 pub const Response = @import("http/response.zig").Response;
 /// Copyable, generation-checked one-shot asynchronous response token.
 pub const AsyncResponse = @import("http/response.zig").AsyncResponse;
+/// Renders a body synchronously into the supplied bounded writer.
+pub const AsyncRenderFn = @import("http/response.zig").AsyncRenderFn;
 /// Drain-driven chunked response producer callback.
 pub const StreamProducer = @import("http/response.zig").StreamProducer;
 /// Outcome of one drain-driven producer invocation.
@@ -98,6 +100,8 @@ pub const fetch = @import("http/fetch.zig");
 pub const client = @import("client/client.zig");
 /// WHATWG Streams Standard (https://streams.spec.whatwg.org/) primitives.
 pub const streams = @import("http/streams.zig");
+/// Compile-time HTML templates with typed model access and automatic escaping.
+pub const template = @import("template/engine.zig");
 /// Cooperative WinterCG cancellation shared by transports and async work.
 pub const abort = @import("http/abort.zig");
 /// libdeflate-backed CompressionStream and DecompressionStream.

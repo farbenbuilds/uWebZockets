@@ -3,10 +3,19 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
-## [Unreleased]
+## [2.4.0] - 2026-12-02
 
 ### Added
 
+- `uz.template.render` checks HTML text positions, model fields, loops, and
+  conditions at compile time. It streams escaped HTML to a caller-owned Zig
+  writer without allocating. Entity scanning uses AVX2 or AArch64 NEON when
+  the target enables it.
+- `AsyncResponse.complete_with_writer` renders into an empty plaintext
+  HTTP/1 write slab. Rendering failures leave the response pending so the
+  caller can retry or fall back.
+- The SQL HttpArena example serves `/fortunes` from PostgreSQL. It inserts the
+  runtime row, sorts by message bytes, and renders the embedded HTML template.
 - Public WebTransport child receive registration and App-affine generation
   handles, explicit cancellation/send finish, and session lifecycle callbacks.
   Streams and datagrams share sixteen endpoint paths; stream-only startup
@@ -56,8 +65,26 @@ uses Semantic Versioning.
   session cleanup and per-connection terminal-ID exhaustion policy. Ordinary
   established-datagram dispatch adds no clock read or allocation.
 
+### Changed
+
+- `AsyncResponseState.target` keeps the published `AsyncTarget` type; the
+  private packing is removed and the HTTP/1 shared callback table is named.
+  The exact default-total test records the 72-byte per-connection slab-layout
+  growth.
+- Agent developers must write or extend a failing test before implementing a
+  behavior change. Behavior-preserving refactors keep existing tests green and
+  add characterization coverage.
+
 ### Fixed
 
+- The read-only lsquic mirror is synchronized to upstream `09c914f4`
+  (v4.12.1), including the security fixes for oversized ACK-range merges,
+  path-probe anti-amplification, and stale path-slot validation state. The
+  integration pin remains
+  `85bd081c9103c077a7cc98271d09334d0f1043d4`.
+- Direct HTTP/1 rendered HEAD responses count the body through a discarding
+  writer, so `Content-Length` stays correct when the body exceeds the write
+  ring.
 - Candidate NULL-context classifier error handling recognizes a read half
   already closed during HTTP header delivery, preserving later CONNECT
   admission on the same connection.
@@ -68,12 +95,6 @@ uses Semantic Versioning.
   while keeping the executable contract parameters and schema immutable. This
   lets documented harness clarifications publish without rejecting every later
   benchmark record.
-- The lsquic read-only mirror is synchronized to upstream
-  `cd23e526e53387ad7a2fada9a4479d2353ee2b42`. The reviewed range adds BBRv3,
-  BBR-Copilot, ACK range-merge and ACK-frame capacity fixes, and send-controller
-  accounting. The integration pin remains
-  `85bd081c9103c077a7cc98271d09334d0f1043d4` pending the separate `uwz/main`
-  sync.
 
 ## [2.3.1] - 2026-11-25
 

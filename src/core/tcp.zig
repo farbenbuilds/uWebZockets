@@ -2082,12 +2082,17 @@ pub const TcpConnection = struct {
         return @min(tls_plaintext_record_capacity, free - pending - tls_record_overhead);
     }
 
+    const http1_async_ops: http_response.AsyncOptionalOps = .{
+        .sleep = sleep_http1_response,
+        .complete_writer = complete_async_writer,
+    };
+
     fn async_target(self: *TcpConnection) http_response.AsyncTarget {
         return .{
             .context = self,
             .complete_fn = complete_async_response,
             .wake_fn = wake_async_dispatch,
-            .sleep_fn = sleep_http1_response,
+            .optional_ops = &http1_async_ops,
             .sleep_complete_fn = sleep_complete_http1_response,
         };
     }
@@ -2135,6 +2140,18 @@ pub const TcpConnection = struct {
             close_connection(self);
             return err;
         };
+    }
+
+    fn complete_async_writer(
+        context: *anyopaque,
+        status: []const u8,
+        headers: []const u8,
+        render_context: *anyopaque,
+        render: http_response.AsyncRenderFn,
+    ) !void {
+        const self: *TcpConnection = @ptrCast(@alignCast(context));
+        if (self.close_complete) return error.ConnectionClosed;
+        try http_response.write_http1_rendered(self, status, headers, render_context, render);
     }
 
     fn wake_async_dispatch(context: *anyopaque) void {

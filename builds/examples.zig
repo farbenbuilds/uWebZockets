@@ -23,7 +23,7 @@ const examples = [_]Example{
 };
 
 const sql_examples = [_]Example{
-    .{ .name = "sql_httparena", .source = "examples/sql_httparena.zig", .description = "Run the current HttpArena async-db and delay routes" },
+    .{ .name = "sql_httparena", .source = "examples/sql_httparena.zig", .description = "Run the HttpArena async-db, fortunes and delay routes" },
     .{ .name = "sql_postgres", .source = "examples/sql_postgres.zig", .description = "Run the bounded PostgreSQL World routes" },
     .{ .name = "sql_transactions", .source = "examples/sql_transactions.zig", .description = "Run the transaction and outbox example" },
 };

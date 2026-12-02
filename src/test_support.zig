@@ -9,6 +9,8 @@ pub const Server = public_api.Server;
 pub const ServerConfig = public_api.ServerConfig;
 pub const ConfiguredAppWithTimeout = public_api.ConfiguredAppWithTimeout;
 pub const modules = public_api.modules;
+/// The SQL example compiles against this test module and needs the public template alias.
+pub const template = public_api.template;
 pub const sql_protocol = @import("sql/protocol.zig");
 pub const sql_migrate = @import("sql/migrate.zig");
 pub const sql_fuzz = @import("fuzz/sql_parse.zig");
@@ -23,6 +25,7 @@ pub const timer = @import("core/timer.zig");
 pub const timer_wheel = @import("core/timer_wheel.zig");
 pub const signal = @import("core/signal.zig");
 pub const simd = @import("core/simd.zig");
+pub const template_escape = @import("template/escape.zig");
 pub const transport = @import("core/transport.zig");
 pub const ktls = @import("core/ktls.zig");
 pub const zero_copy = @import("core/zero_copy.zig");

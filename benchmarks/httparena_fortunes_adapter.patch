@@ -1,0 +1,114 @@
+--- a/frameworks/uwebzockets/build.zig
++++ b/frameworks/uwebzockets/build.zig
+@@ -4,7 +4,14 @@
+     const target = b.standardTargetOptions(.{});
+     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
+
+-    const uz = b.dependency("uWebZockets", .{ .target = target, .optimize = optimize });
++    const uz = b.dependency("uWebZockets", .{ .target = target, .optimize = optimize, .sql = true });
++    const library = uz.module("uWebZockets");
++    const sql_arena = b.createModule(.{
++        .root_source_file = uz.path("examples/sql_httparena.zig"),
++        .target = target,
++        .optimize = optimize,
++    });
++    sql_arena.addImport("uWebZockets", library);
+
+     const exe = b.addExecutable(.{
+         .name = "uwebzockets",
+@@ -15,6 +22,7 @@
+             .strip = true,
+         }),
+     });
+-    exe.root_module.addImport("uWebZockets", uz.module("uWebZockets"));
++    exe.root_module.addImport("uWebZockets", library);
++    exe.root_module.addImport("sql_httparena", sql_arena);
+     b.installArtifact(exe);
+ }
+--- a/frameworks/uwebzockets/src/main.zig
++++ b/frameworks/uwebzockets/src/main.zig
+@@ -1,5 +1,6 @@
+ const std = @import("std");
+ const uz = @import("uWebZockets");
++const sql_arena = @import("sql_httparena");
+
+ const Port = struct {
+     const h1 = 8080;
+@@ -258,8 +259,37 @@
+     try group.run();
+ }
+
+-fn httpMode(init: std.process.Init) !void {
++fn database_http_mode(init: std.process.Init, database: sql_arena.Configuration, cpus: usize) !void {
++    const workers = @min(cpus, database.max_workers);
++    const contexts = try init.gpa.alloc(sql_arena.Context, workers);
++    defer init.gpa.free(contexts);
++    const http_config = comptime clusterConfig(sql_arena.http_config.max_connections).with(.{
++        .write_queue_size = sql_arena.http_config.write_queue_size,
++    });
++    var group = try uz.Server.preset(init.io, http_config)
++        .build_cluster_with_worker_count(init.gpa, sql_arena.worker_capacity, workers, .{ .cpu_affinity = false });
++    defer group.deinit();
++
++    for (contexts, 0..) |*context, index| {
++        const worker = group.worker(index) orelse return error.MissingWorker;
++        try routes(worker);
++        try context.init(init.gpa, database.sql);
++        worker.provide(context.hooks()) catch |err| {
++            context.sql.db.deinit();
++            return err;
++        };
++        _ = try worker.get_async_context("/async-db", context, sql_arena.Context.handler);
++        _ = try worker.get_async_context("/fortunes", context, sql_arena.Context.fortunes_handler);
++    }
++
++    try group.listen("0.0.0.0", Port.h1);
++    http_ready.store(true, .release);
++    try group.run();
++}
++
++fn httpMode(init: std.process.Init, database: ?sql_arena.Configuration) !void {
+     const cpus = std.Thread.getCpuCount() catch 8;
++    if (database) |config| return database_http_mode(init, config, cpus);
+     // Each cluster worker owns an independent event loop.  The benchmark
+     // cpuset contains 64 logical CPUs (and the latency profile contains 8),
+     // so use every CPU made available to the container instead of leaving
+@@ -332,9 +362,9 @@
+
+ const Mode = enum { http, h2c, tls, h3 };
+
+-fn serve(init: std.process.Init, mode: Mode) void {
++fn serve(init: std.process.Init, mode: Mode, database: ?sql_arena.Configuration) void {
+     const result = switch (mode) {
+-        .http => httpMode(init),
++        .http => httpMode(init, database),
+         .h2c => h2cMode(init),
+         .tls => tlsMode(init),
+         .h3 => h3Mode(init),
+@@ -344,11 +374,12 @@
+
+ pub fn main(init: std.process.Init) !void {
+     loadDataset(init);
++    const database = if (init.environ_map.contains("DATABASE_URL")) try sql_arena.configuration(init) else null;
+
+     var threads: [4]std.Thread = undefined;
+-    threads[0] = try std.Thread.spawn(.{}, serve, .{ init, Mode.http });
+-    threads[1] = try std.Thread.spawn(.{}, serve, .{ init, Mode.h2c });
+-    threads[2] = try std.Thread.spawn(.{}, serve, .{ init, Mode.tls });
+-    threads[3] = try std.Thread.spawn(.{}, serve, .{ init, Mode.h3 });
++    threads[0] = try std.Thread.spawn(.{}, serve, .{ init, Mode.http, database });
++    threads[1] = try std.Thread.spawn(.{}, serve, .{ init, Mode.h2c, null });
++    threads[2] = try std.Thread.spawn(.{}, serve, .{ init, Mode.tls, null });
++    threads[3] = try std.Thread.spawn(.{}, serve, .{ init, Mode.h3, null });
+     for (threads) |thread| thread.join();
+ }
+--- a/frameworks/uwebzockets/meta.json
++++ b/frameworks/uwebzockets/meta.json
+@@ -16,6 +16,7 @@
+   "tests": [
+     "baseline",
+     "pipelined",
++    "fortunes",
+     "limited-conn",
+     "json-comp",
+     "json-tls",
