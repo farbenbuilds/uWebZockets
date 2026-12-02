@@ -189,7 +189,7 @@ refer only to the separate C/C++ dependency checks described above.
 The Autobahn job builds `autobahn_server` in ReleaseSafe and runs the base
 protocol cases plus twelve compression batches sequentially through the pinned
 [`farbenbuilds/autobahn-action`](https://github.com/farbenbuilds/autobahn-action)
-commit `1c4d57b3ca48e1ddf742e5ae1ab4ce5b51625b36` (v1.0.0). Each step starts a
+commit `21063a3c9e3094f1595674c26cf01ce10c9dee64` (v1.0.1). Each step starts a
 fresh server, waits for a WebSocket handshake on port 9001, and runs the
 digest-pinned
 `crossbario/autobahn-testsuite:0.8.2@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074`
