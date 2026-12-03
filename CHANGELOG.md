@@ -3,6 +3,19 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.6.0] - 2026-12-03
+
+### Added
+
+- `Response.begin_sse(request, options)` opens a server-sent event session
+  over HTTP/1.1 or HTTP/2. An opt-in worker pool keeps sessions active after
+  the route returns so later callbacks can send events and comments.
+- Worker-local `SseFeed` supports bounded replay from `Last-Event-ID` and a
+  route resynchronization hook when the requested cursor is unavailable.
+- SSE routes disconnect slow subscribers by default. Dashboard routes can
+  drop the newest whole event and inspect the queued, dropped, and
+  disconnected subscriber counts returned by a publish call.
+
 ## [2.5.0] - 2026-12-02
 
 ### Added

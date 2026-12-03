@@ -10,6 +10,7 @@ const xev = @import("xev");
 const PubSubEngine = @import("../ws/pubsub.zig").PubSubEngine;
 const DeflateContext = @import("../ws/deflate.zig").Context;
 const HttpCompressionPool = @import("../http/compression_pool.zig").Pool;
+const sse = @import("../http/sse.zig");
 const ClientAuthConfig = @import("../crypto/tls.zig").ClientAuthConfig;
 const TlsContext = @import("../crypto/tls.zig").TlsContext;
 const quic = @import("../quic/engine.zig");
@@ -184,6 +185,7 @@ pub fn configured_app_with_route_params(
         pending_ready_count: usize = 0,
         loop: core_loop.Loop,
         pool: Pool,
+        sse_pool: sse.Pool,
         // One contiguous startup slab backs the pool, request, message, queue,
         // and router regions so deinit releases exactly one allocation.
         slab: []u8,
@@ -385,6 +387,10 @@ pub fn configured_app_with_route_params(
                 .worker_config = config,
                 .loop = loop,
                 .pool = pool,
+                .sse_pool = if (config.max_sse_sessions > 0)
+                    sse.Pool.from_storage(layout.sse_slots, layout.sse_bytes, config.sse_pending_bytes)
+                else
+                    .{},
                 .slab = slab,
                 .slab_allocator = allocator,
                 .slab_allocation_size = std.mem.absorbSentinel(memory).len,
@@ -813,7 +819,7 @@ pub fn configured_app_with_route_params(
         }
 
         fn verify_core_shutdown(self: *const Self) !void {
-            if (self.pool.count_active() != 0) return error.ShutdownIncomplete;
+            if (self.pool.count_active() != 0 or self.sse_pool.active_count() != 0) return error.ShutdownIncomplete;
             if (self.scheduler) |*scheduler| {
                 if (scheduler.active) return error.ShutdownIncomplete;
             }
@@ -1674,6 +1680,7 @@ pub fn configured_app_with_route_params(
             // Phase 3: publish state, then arm accepts for the whole set.
             self.listener_count = bound;
             self.routes_locked = true;
+            self.router.sse_pool = if (self.worker_config.max_sse_sessions > 0) &self.sse_pool else null;
             self.scheduler = scheduler;
             for (self.listeners[0..bound]) |*server| {
                 core_tcp.accept_start(server, &self.loop);

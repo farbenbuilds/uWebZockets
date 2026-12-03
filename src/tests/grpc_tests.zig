@@ -197,6 +197,135 @@ test "gRPC h2c unary completes without application allocations after startup" {
 
 const LoopbackApp = uz.App(1);
 
+test "SSE loopback a flow-controlled HTTP/2 event leaves its sibling gRPC call writable" {
+    var execution: Execution = .{};
+    const methods = [_]grpc.Method{
+        .{ .path = "/test.Service/Call", .mode = .unary, .handle = handle, .context = &execution },
+    };
+    const service = grpc.Service{ .methods = &methods, .max_message_bytes = 16, .context_bytes = @sizeOf(WorkerState) };
+    var app = try LoopbackApp.init_configured(std.testing.io, std.testing.allocator, .{
+        .max_connections = 1,
+        .max_h2_profile_state_size = 4096,
+        .max_sse_sessions = 1,
+        .sse_pending_bytes = 1024,
+    });
+    defer app.deinit();
+    var route_error: ?anyerror = null;
+    _ = try app.get_context("/sse", &route_error, start_sse);
+    try app.set_http2_profile(try service.profile());
+    try app.listen("127.0.0.1", 0);
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", try support.tcp.listener_port(&app.listeners[0]));
+    app.cluster_wakeup = try support.xev.Async.init();
+
+    var runner = LoopbackRunner{ .app = &app };
+    const thread = try std.Thread.spawn(.{}, LoopbackRunner.run, .{&runner});
+    var joined = false;
+    defer if (!joined) {
+        app.request_shutdown();
+        thread.join();
+    };
+    {
+        var pending: [2]ExchangeResult = undefined;
+        var race = std.Io.Select(ExchangeResult).init(std.testing.io, &pending);
+        defer race.cancelDiscard();
+        try race.concurrent(.reply, exchange_sse_and_grpc, .{address});
+        try race.concurrent(.deadline, std.Io.sleep, .{ std.testing.io, .fromSeconds(5), .awake });
+        switch (try race.await()) {
+            .reply => |result| try result,
+            .deadline => |result| {
+                try result;
+                return error.SseGrpcLoopbackDeadline;
+            },
+        }
+    }
+    app.request_shutdown();
+    thread.join();
+    joined = true;
+    if (runner.failure) |err| return err;
+    if (route_error) |err| return err;
+    try std.testing.expectEqual(1, execution.messages);
+    try std.testing.expectEqual(1, execution.completions);
+    try std.testing.expectEqual(0, execution.cancels);
+}
+
+fn start_sse(context: *anyopaque, req: *uz.Request, res: *uz.Response) void {
+    const failure: *?anyerror = @ptrCast(@alignCast(context));
+    const session = res.begin_sse(req, .{}) catch |err| {
+        failure.* = err;
+        return;
+    };
+    _ = session.send_event(null, "event larger than the stream window", null) catch |err| {
+        failure.* = err;
+        return;
+    };
+}
+
+fn exchange_sse_and_grpc(address: std.Io.net.IpAddress) anyerror!void {
+    const client = try address.connect(std.testing.io, .{ .mode = .stream });
+    defer client.close(std.testing.io);
+    var write_buffer: [128]u8 = undefined;
+    var writer = client.writer(std.testing.io, &write_buffer);
+    try writer.interface.writeAll(uz.http2.client_preface);
+    // The SSE record exceeds 8 bytes. The gRPC reply fits in its own window.
+    try write_h2_request_frame(&writer.interface, .settings, 0, 0, "\x00\x04\x00\x00\x00\x08");
+    try write_h2_request_frame(&writer.interface, .headers, 0x5, 1, "\x82\x86\x04\x04/sse");
+    const request = "\x83\x86\x04\x12/test.Service/Call\x0f\x10\x10application/grpc";
+    try write_h2_request_frame(&writer.interface, .headers, 0x4, 3, request);
+    try write_h2_request_frame(&writer.interface, .data, 0x1, 3, "\x00\x00\x00\x00\x00");
+    try writer.interface.flush();
+
+    var read_buffer: [128]u8 = undefined;
+    var reader = client.reader(std.testing.io, &read_buffer);
+    try expect_sse_and_grpc(&reader.interface);
+}
+
+fn expect_sse_and_grpc(reader: *std.Io.Reader) !void {
+    var prefix: [8]u8 = undefined;
+    var length: usize = 0;
+    var grpc_message = false;
+    var grpc_done = false;
+    for (0..16) |_| {
+        var encoded: [9]u8 = undefined;
+        try reader.readSliceAll(&encoded);
+        const header = try uz.http2.FrameHeader.parse(&encoded);
+        var bytes: [128]u8 = undefined;
+        if (header.payload_length > bytes.len) return error.SseGrpcFrameTooLarge;
+        const payload = bytes[0..header.payload_length];
+        try reader.readSliceAll(payload);
+        if (header.stream_id == 1 and header.frame_type == @backingInt(uz.http2.FrameType.data)) {
+            try std.testing.expectEqual(0, header.flags & 1);
+            try std.testing.expect(payload.len <= prefix.len - length);
+            @memcpy(prefix[length..][0..payload.len], payload);
+            length += payload.len;
+        }
+        if (header.stream_id == 3 and header.frame_type == @backingInt(uz.http2.FrameType.data)) {
+            try std.testing.expectEqualStrings("\x00\x00\x00\x00\x02\x08\x01", payload);
+            grpc_message = true;
+        }
+        if (header.stream_id == 3 and header.frame_type == @backingInt(uz.http2.FrameType.headers) and header.flags & 1 != 0) {
+            try expect_grpc_success_trailer(payload);
+            grpc_done = true;
+        }
+        if (grpc_done and length == prefix.len) {
+            try std.testing.expect(grpc_message);
+            return std.testing.expectEqualStrings("data: ev", &prefix);
+        }
+    }
+    return error.MissingGrpcReplyDuringSseStall;
+}
+
+fn expect_grpc_success_trailer(payload: []const u8) !void {
+    const hpack = uz.http2_hpack;
+    var table = try hpack.DynamicTable.init(&.{}, &.{}, 0);
+    var decoder = hpack.Decoder.init(&table, 128);
+    var fields: [1]hpack.Header = undefined;
+    var field_bytes: [128]u8 = undefined;
+    const decoded = try decoder.decode_fields(payload, &fields, &field_bytes);
+    try std.testing.expectEqual(1, decoded.len);
+    try std.testing.expectEqualStrings("grpc-status", decoded[0].name);
+    try std.testing.expectEqualStrings("0", decoded[0].value);
+}
+
 /// Preserves event-loop errors until the test thread joins.
 const LoopbackRunner = struct {
     app: *LoopbackApp,

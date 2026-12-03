@@ -94,6 +94,15 @@ pub fn configured_builder(comptime config: ServerConfig) type {
             return .{ .io = self.io };
         }
 
+        /// Enables worker-local SSE with a bounded session count and queue stride.
+        pub fn with_sse_sessions(
+            self: Self,
+            comptime sessions: usize,
+            comptime pending_bytes: usize,
+        ) configured_builder(config.with(.{ .max_sse_sessions = sessions, .sse_pending_bytes = pending_bytes })) {
+            return .{ .io = self.io };
+        }
+
         /// Overrides the largest accepted HTTP/1.1 request body.
         pub fn with_max_body_size(
             self: Self,

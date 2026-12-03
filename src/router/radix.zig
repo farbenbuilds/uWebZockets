@@ -591,6 +591,8 @@ pub const DefaultBundle = Bundle(default_capacities);
 
 /// Allocation-free radix router over caller-provided storage.
 pub const Router = struct {
+    /// Shared worker resource bound when the TCP listener is armed.
+    sse_pool: ?*@import("../http/sse.zig").Pool = null,
     route_storage: []u8 = &.{},
     /// Largest accepted route path length, copied from `Storage`.
     max_route_path_size: usize = radix_pattern.max_route_path_size,
