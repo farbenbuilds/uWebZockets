@@ -86,7 +86,7 @@ pub const AbortController = struct {
 };
 
 fn pack(epoch: u56, reason: AbortReason) u64 {
-    return (@as(u64, epoch) << 8) | @intFromEnum(reason);
+    return (@as(u64, epoch) << 8) | @backingInt(reason);
 }
 
 fn unpack_epoch(word: u64) u56 {
@@ -94,7 +94,7 @@ fn unpack_epoch(word: u64) u56 {
 }
 
 fn unpack_reason(word: u64) AbortReason {
-    return @enumFromInt(@as(u8, @truncate(word)));
+    return @fromBackingInt(@intCast(@as(u8, @truncate(word))));
 }
 
 /// Converts an explicit monotonic deadline into cooperative cancellation.

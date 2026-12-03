@@ -10,19 +10,21 @@ it is not a proof that all memory or security defects are absent.
 | Workflow | Trigger | Environment | Purpose |
 | --- | --- | --- | --- |
 | `lint.yml` | pushes and pull requests to `main`, manual | `Linting` | Zig formatting and repository conventions |
-| `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Parallel Debug, sanitizer, fuzz, ReleaseSafe, and ReleaseFast verification |
-| `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in ReleaseSafe and ASan/UBSan modes |
-| `windows.yml` | manual, reusable from tagged publishing | `Testing` | Native `x86_64-windows-gnu` ReleaseSafe compilation, static-library build, and runtime test suite |
+| `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
+| `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
+| `macos.yml` | manual, reusable from Test and matching release tags | — | Native arm64 and x86_64 macOS runtime test suites |
+| `windows.yml` | manual, reusable from matching release tags | — | Native `x86_64-windows-gnu` safe compilation, static-library build, and runtime test suite |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
 | `http3_compliance.yml` | pushes and pull requests to `main`, manual | `HTTP3 Compliance` | curl/ngtcp2 and aioquic HTTP/3 interoperability |
 | `benchmark.yml` | pull requests to `main`, nightly, manual | `Benchmarking` | HTTP throughput regression |
+| `h2_macos.yml` | manual | — | Plaintext and TLS H2 characterization on one native macOS host |
 | `dependency_mirrors.yml` | weekly, manual | `Linting` | Exact live equality of every maintained fork mirror |
-| `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and seven-target static-library release |
+| `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and source-only release |
 
-Every workflow uses a GitHub environment so repository deployments and any
-environment protection rules remain visible in GitHub.
+The listed environments keep deployments and their protection rules visible
+in GitHub.
 
 `test.yml`, `autobahn_compliance.yml`, and `h1spec_compliance.yml` share the
 `.github/actions/setup-build` composite action. It caches the Zig global package
@@ -33,7 +35,7 @@ uses the same approach for its candidate and baseline checkouts.
 
 ## Lint
 
-The lint job installs Zig 0.16.0 directly instead of entering the Nix
+The lint job installs Zig 0.17.0 directly instead of entering the Nix
 development shell, and uses the runner's ripgrep for the convention scan
 (installing it only if absent). It runs:
 
@@ -60,22 +62,23 @@ and the dependency-fork policy remain repository files.
 
 ## Unit and build verification
 
-The test workflow fans the checks out into parallel jobs: Debug tests, ASan and
-UBSan, MemorySanitizer, ReleaseSafe compilation, the downstream package
-consumer, the bounded fuzz run, and ReleaseFast artifacts. Each job checks out
+The Linux jobs in the test workflow run Debug tests, ASan and
+UBSan, MemorySanitizer, safe compilation, the downstream package
+consumer, the bounded fuzz run, and fast artifacts. Each Linux build checks out
 the h1spec submodule and restores the shared build cache before entering the Nix
-development shell. A final `Checks & Tests` job aggregates the parallel results,
-so one status reflects the whole workflow. The jobs run:
+development shell. The final `Checks & Tests` job requires these jobs and
+the native macOS test suites to succeed. The Linux jobs run:
 
 ```sh
 zig build test --summary all
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build oss-fuzz-objects -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
-(cd tests/package_consumer && zig build check -Doptimize=ReleaseSafe)
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build test-compile -Dtarget=aarch64-macos -Doptimize=safe --summary all
+zig build fuzz --fuzz=100K -Doptimize=safe
+zig build oss-fuzz-objects -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
+(cd tests/package_consumer && zig build check -Doptimize=safe)
 sh scripts/check_package_paths.sh
 ```
 
@@ -88,7 +91,7 @@ every file the build reads.
 The optional SQL workflow runs `scripts/test_sql.sh` with `-Dsql=true` and
 `-Dsqlite=true`. The harness creates its own digest-pinned PostgreSQL container,
 random credentials, trusted/untrusted test CAs, and Unicode password roles,
-then removes those resources. Its ReleaseSafe and ASan/UBSan jobs require live
+then removes those resources. Its safe and ASan/UBSan jobs require live
 database tests; missing-service skips in the ordinary suite are not integration
 evidence. The runnable SQL examples compile only in the non-sanitized leg because
 their command does not enable sanitizers; the job budget is 45 minutes. SQLite C
@@ -106,14 +109,33 @@ also verifies the filtered optional-backend package. Dedicated `sql-fuzz` and
 `sqlite-fuzz` targets select the new boundary fuzz tests explicitly:
 
 ```sh
-zig build sql-fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build sqlite-fuzz -Dsql=true -Dsqlite=true --fuzz=100K -Doptimize=ReleaseSafe
+zig build sql-fuzz --fuzz=100K -Doptimize=safe
+zig build sqlite-fuzz -Dsql=true -Dsqlite=true --fuzz=100K -Doptimize=safe
 ```
 
 The SQL workflow runs both selectors explicitly. The general fuzz workflow
-also runs `zig build udp-fuzz --fuzz=100K -Doptimize=ReleaseSafe`, so ancillary
+also runs `zig build udp-fuzz --fuzz=100K -Doptimize=safe`, so ancillary
 metadata receives its own coverage run rather than only seed execution in
 the combined test binary.
+
+### Protobuf and gRPC gates
+
+`zig build test-proto test-grpc` runs canonical wire vectors, bounded parser
+tests, and gRPC lifecycle checks. The fuzz job also runs both test targets with
+Smith. The OSS-Fuzz build exports separate Protobuf wire and gRPC frame targets.
+`scripts/check_protocol_feature_gates.sh` checks symbols in disabled and
+Protobuf-only consumers, and the lint job verifies the allowed import direction.
+The h2c allocation test allows one startup slab allocation and verifies that
+serving a unary request makes no further calls to the application allocator.
+
+The Linux workflow builds the optional gRPC benchmark server and runs
+`scripts/test_grpc.sh` with tools pinned by the repository's Nix lock. The
+loopback test checks unary, client-streaming, server-streaming, bidirectional
+calls, trailers-only errors, and terminal errors after streaming replies over
+h2c and TLS. It checks that synthetic
+authorization and cookie values stay out of responses and server logs. The
+service uses a compiled Zig schema. Only grpcurl reads the `.proto` fixture.
+[Application and reproduction guide](https://github.com/farbenbuilds/uWebZockets/wiki/grpc)
 
 Debug tests cover parser limits, malformed framing, partial reads and writes,
 pool ownership, router method behavior, handshake validation, close codes,
@@ -122,8 +144,8 @@ WebSocket messages. Code that allocates in tests uses leak-detecting test
 allocators where applicable. Most hot-path tests use caller-provided fixed
 storage and therefore allocate nothing to begin with.
 
-ReleaseSafe compiles the same test graph with safety checks and optimization.
-ReleaseFast proves the production static-library graph and all pinned C/C++
+safe compiles the same test graph with safety checks and optimization.
+fast proves the production static-library graph and all pinned C/C++
 dependencies compile at the speed-oriented mode. The downstream fixture proves
 that the published Zig package can be consumed through `b.dependency` without
 repository-relative vendor paths.
@@ -148,7 +170,7 @@ stay enabled.
 ### MemorySanitizer contract (permanent, 2026-10-19)
 
 The dependency-boundary smoke is the permanent MemorySanitizer contract, not an
-interim placeholder. Zig 0.16 emits no MSan instrumentation for Zig code, and
+interim placeholder. Zig 0.17 emits no MSan instrumentation for Zig code, and
 instrumenting BoringSSL would require building and maintaining a second TLS
 toolchain whose runtime and allocator behavior differ from the shipped one.
 The current gate therefore rebuilds the pinned C/C++ dependencies and the local
@@ -164,29 +186,30 @@ build, and a full-suite run. The decision is repeated in
 The fuzz job runs Zig's native fuzzer for 100,000 iterations over bounded
 HTTP, multipart streaming, HTTP/3 metadata, WebSocket extension, and zslay receive-state targets.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
-It separately compiles the six sanitizer-coverage libFuzzer objects used by
+It separately compiles the nine sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
-parsing, cookie parsing, and incremental multipart parsing.
+parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, and
+gRPC.
 
 ## OSS-Fuzz compatibility
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
-Docker build copies the exact revision under test, verifies the Zig 0.16.0
-archive checksum, builds all six `LLVMFuzzerTestOneInput` entrypoints, links
+Docker build copies the exact revision under test, verifies the Zig 0.17.0
+archive checksum, builds all nine `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
 
-The fuzz-target metadata enables address builds only. Zig 0.16 emits sanitizer
-coverage for these objects and `ReleaseSafe` keeps Zig safety checks, but
+The fuzz-target metadata enables address builds only. Zig 0.17 emits sanitizer
+coverage for these objects and `safe` keeps Zig safety checks, but
 Clang's flags do not instrument Zig-generated loads and stores. The workflow
 therefore does not claim standalone UBSan or MSan instrumentation; those names
 refer only to the separate C/C++ dependency checks described above.
 
 ## Autobahn WebSockets compliance
 
-The Autobahn job builds `autobahn_server` in ReleaseSafe and runs the base
+The Autobahn job builds `autobahn_server` in `safe` mode and runs the base
 protocol cases plus twelve compression batches sequentially through the pinned
 [`farbenbuilds/autobahn-action`](https://github.com/farbenbuilds/autobahn-action)
 commit `21063a3c9e3094f1595674c26cf01ce10c9dee64` (v1.0.1). Each step starts a
@@ -211,7 +234,7 @@ no-context-takeover per-message deflate; no case is excluded or suppressed.
 
 ## h1spec compliance
 
-The h1spec job builds the HTTP target in ReleaseSafe, waits for port 8000, and
+The h1spec job builds the HTTP target in safe, waits for port 8000, and
 runs the pinned repository submodule with Deno. On failure it uploads the
 server log. Deterministic HTTP adversarial cases also remain in the Zig unit
 suite so malformed-input coverage does not depend solely on an external tool.
@@ -231,13 +254,17 @@ targets are:
 - x86_64-macos
 - aarch64-macos
 
-Releases publish source tags only: no per-platform static-library archives are
-built or uploaded, and consumers use `zig fetch` so their own toolchain builds
-the pinned dependencies.
+The Test artifacts job and matching release verification cross-compile the
+ARM64 macOS safe test graph on Linux, including the Protobuf and gRPC suites.
+The reusable macOS workflow runs the full `zig build test --summary all` on
+Apple silicon (`macos-latest`) and Intel (`macos-15-intel`) with Zig 0.17.0.
+
+Releases distribute source tags. Consumers use `zig fetch` so their own
+toolchain builds the pinned dependencies.
 
 The reusable Windows workflow runs separately on `windows-2025`. It installs
-the exact Zig release, compiles the ReleaseSafe test and C ABI graph plus the
-ReleaseFast static libraries, and runs `zig build test --summary all` in a
+the exact Zig release, compiles the safe test and C ABI graph plus the
+fast static libraries, and runs `zig build test --summary all` in a
 second native job. Windows remains compile-checked in the support claim until
 that runtime job is green for the release commit; no Windows binaries are
 published.
@@ -268,16 +295,12 @@ on ignored developer certificates.
 
 ## Maintained dependency provenance
 
-`build.zig.zon` pins the maintained forks
-<https://github.com/farbenbuilds/libxev> at
-`c49f6dfb83038c146232472c063e4b2681d098d8` on `uwz/zig-0.16` and
-<https://github.com/farbenbuilds/lsquic> at
-`85bd081c9103c077a7cc98271d09334d0f1043d4` on `uwz/main`. The h1spec
-submodule points at <https://github.com/farbenbuilds/h1spec> commit
-`999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main`. The libxev ledger
-carries XEV-001 through XEV-005; lsquic carries LSQ-001 and LSQ-002; h1spec carries
-H1S-001 ([ADR 0005](docs/adr/0005-libxev-fork.md),
-[ADR 0006](docs/adr/0006-dependency-forks.md)). `patches/` and
+`build.zig.zon` pins the maintained libxev and lsquic forks to full commits.
+`.gitmodules` identifies the maintained h1spec fork, and the submodule gitlink
+pins its commit. The current commits, integration branches, and patch ledger
+are recorded in the [maintained-fork policy](docs/dependency_forks.md). The
+branch model is defined in [ADR 0005](docs/adr/0005-libxev-fork.md) and
+[ADR 0006](docs/adr/0006-dependency-forks.md). `patches/` and
 `vendor/lsquic_overlay` are deleted.
 
 CI verifies every pin with `scripts/check_dependency_forks.sh`, including the
@@ -301,7 +324,7 @@ branches are append-only. The normative procedure and patch ledger are in
 
 The benchmark workflow checks the pull request and its `main` base out into
 separate directories, then builds each checkout from its own working directory
-with ReleaseFast on the same Ubuntu runner. Both checkouts restore the shared
+with fast on the same Ubuntu runner. Both checkouts restore the shared
 benchmark build cache, and the pull-request trigger is limited to
 build-relevant paths so documentation-only changes do not spend a runner on the
 comparison. Candidate and baseline builds use
@@ -329,27 +352,37 @@ sweep on the repository host and stored raw artifacts, host metadata, and the
 filled hypothesis table under
 [`benchmarks/results/h2_tls_scaling_v1/2026_10_19/`](benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md).
 
-The contract remains intentionally out of `benchmark.yml`: shared runners
-cannot satisfy the quiet-host evidence contract, and mixing their numbers with
-the dedicated-host series would be invalid. When a dedicated quiet runner
-exists, add a `workflow_dispatch`-only, non-gating job that uploads raw
-artifacts and records provenance; never compare its numbers to shared runners.
-`http-throughput-v1` remains the only CI-enforced performance guarantee.
+Dispatch `h2_macos.yml` on the revision to measure after its fork pins reach
+their integration branches. Both cluster modes run on the same hosted Mac with
+a loopback CA and four workers. The workflow retains raw samples, RSS, backend,
+fork revisions and a completion status for each mode for 30 days. Compare
+measurements only within the same host and backend cohort.
+`http-throughput-v1` remains the CI-enforced performance guarantee.
 
 ## Publishing
 
-A `v*` tag gates four release phases.
+A `v*` tag that matches the manifest triggers four release phases. A
+mismatched plain version tag fails metadata validation. Other nonmatching
+tags run the five standard verification jobs.
 
-1. A native verification job checks formatting and conventions, runs the
-   centralized Debug and ASan/UBSan suite plus the MSan dependency-boundary
-   smoke, compiles ReleaseSafe tests and all OSS-Fuzz objects, and builds the
-   downstream package consumer from the exact tagged source. The reusable
-   Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run in
-   parallel against that same tag. Release creation cannot start until all five
-   verification paths pass.
-2. The tag must be valid Semantic Versioning and match the Zig package,
-   centralized Nix version, C ABI macros/string, C/C++ smoke tests, changelog,
-   and versioned documentation before the release job runs.
+1. Metadata validation requires a valid Semantic Versioning tag that matches
+   the Zig package, centralized Nix version, C ABI macros/string, C/C++ smoke
+   tests, changelog, and versioned documentation.
+2. A native verification job checks formatting, conventions, and documentation
+   links, runs the centralized Debug and ASan/UBSan suite plus the MSan
+   dependency-boundary smoke, compiles safe tests and all OSS-Fuzz objects, and
+   builds the downstream package consumer from the exact tagged source. The
+   reusable Autobahn, h1spec, HTTP/3, and OSS-Fuzz compatibility workflows run
+   in parallel against that same tag. A matching release tag also checks the
+   pinned Zig version, cross-compiles ARM64 macOS tests, runs the live gRPC
+   loopback matrix, and verifies the optional-protocol symbols and clean
+   standalone Protobuf consumer. It runs bounded Smith fuzzing for the protocol
+   parsers, UDP metadata and GRO boundaries, and Protobuf and gRPC framing. It
+   fetches the public tag through Zig and compares the resolved commit and
+   filtered package hash with the release checkout. Separate jobs run the
+   reusable macOS runtime and Windows compile and runtime checks and build the
+   default native Nix package with the committed lock file. Release creation
+   requires all verification jobs to pass.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are
@@ -365,16 +398,16 @@ the same tag.
 
 - Update all release surfaces and run `sh scripts/check_release_version.sh`.
 - Run formatting, convention, and documentation link checks.
-- Run Debug tests and ReleaseSafe/ReleaseFast build checks.
+- Run Debug tests and safe/fast build checks.
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
-- Run the ClusterFuzzLite bad-build check and bounded batch for all six
+- Run the ClusterFuzzLite bad-build check and bounded batch for all nine
   OSS-Fuzz targets.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the
   pinned commit from a second machine and against the retained archive.
 - Create and push `v<version>` only after the release commit is final.
-- Confirm the release notes render the changelog and the tag resolves through
-  `zig fetch`; there are no archives or checksums to review.
+- Confirm the release notes render the changelog and the public source-tag
+  verification passed.
 
 The benchmark workflow is advisory for release tags because it runs on pull
 requests and nightly rather than on `publish.yml`. Performance claims must cite

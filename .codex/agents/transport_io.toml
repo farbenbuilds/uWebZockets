@@ -19,7 +19,7 @@ default layout whenever a hot loop touches only a subset of fields.
 
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("Runtime data flow", "HTTP/1.1"), and
-`CI_CD_PIPELINE.md` ("Unit and build verification"). Load the `zig-0.16`,
+`CI_CD_PIPELINE.md` ("Unit and build verification"). Load the `zig-0-17`,
 `zig-best-practices`, `dod`, `ponytail`, and `caveman` skills for the code,
 plus `performance-optimization`, `debugging-and-error-recovery`,
 `observability-and-instrumentation`, `doubt-driven-development`, and
@@ -122,9 +122,9 @@ instrumentation, adversarial review, and proof.
 - Hot-path tests use caller-owned fixed storage; prove every success and error
   path of any allocation you touch with a leak-detecting allocator.
 - Verify with `zig build test --summary all`, then
-  `zig build test-compile -Doptimize=ReleaseSafe --summary all` and
-  `zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all`
-  before claiming a fix. Use `zig build lib -Doptimize=ReleaseFast` to prove
+  `zig build test-compile -Doptimize=safe --summary all` and
+  `zig build test -Dsanitize=true -Doptimize=safe --summary all`
+  before claiming a fix. Use `zig build lib -Doptimize=fast` to prove
   the production graph still compiles.
 - Escalate to `crypto_tls` for BIO/handshake behavior, to `http_protocol` for
   parser semantics, to `ws_protocol` for frame assembly, and to `quic_h3` for

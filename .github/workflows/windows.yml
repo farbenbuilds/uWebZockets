@@ -27,7 +27,11 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
-          version: 0.16.0
+          version: 0.17.0
+
+      - name: Verify the Zig toolchain
+        shell: pwsh
+        run: if ((zig version) -ne "0.17.0") { exit 1 }
 
       - name: Validate release metadata
         shell: bash
@@ -37,13 +41,13 @@ jobs:
         shell: pwsh
         run: |
           zig build test-compile -Dtarget=x86_64-windows-gnu `
-            -Doptimize=ReleaseSafe --summary all
+            -Doptimize=safe --summary all
 
       - name: Compile Windows static libraries
         shell: pwsh
         run: |
           zig build lib -Dtarget=x86_64-windows-gnu `
-            -Doptimize=ReleaseFast --summary all
+            -Doptimize=fast --summary all
 
   runtime_tests:
     name: x86_64-windows-gnu runtime
@@ -60,7 +64,11 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
-          version: 0.16.0
+          version: 0.17.0
+
+      - name: Verify the Zig toolchain
+        shell: pwsh
+        run: if ((zig version) -ne "0.17.0") { exit 1 }
 
       - name: Run Windows test suite
         shell: pwsh

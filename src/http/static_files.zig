@@ -456,7 +456,7 @@ fn format_http_date(buffer: []u8, mtime_ns: i96) ![]const u8 {
         .{
             weekdays[epoch_day.day % 7],
             month_day.day_index + 1,
-            months[@intFromEnum(month_day.month) - 1],
+            months[@backingInt(month_day.month) - 1],
             year_day.year,
             day_seconds.getHoursIntoDay(),
             day_seconds.getMinutesIntoHour(),

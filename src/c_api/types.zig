@@ -122,9 +122,9 @@ pub const CMiddlewareTable = [max_c_middleware]CMiddlewareEntry;
 pub const CApp = struct {
     threaded: std.Io.Threaded,
     app: App,
-    routes: CRouteTable = [_]CRoute{.{}} ** max_c_routes,
+    routes: CRouteTable = @as([max_c_routes]CRoute, @splat(.{})),
     route_count: usize = 0,
-    middleware: CMiddlewareTable = [_]CMiddlewareEntry{.{}} ** max_c_middleware,
+    middleware: CMiddlewareTable = @as([max_c_middleware]CMiddlewareEntry, @splat(.{})),
     middleware_count: usize = 0,
 };
 

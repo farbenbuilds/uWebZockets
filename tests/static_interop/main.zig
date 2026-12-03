@@ -22,8 +22,8 @@ pub fn main(init: std.process.Init) !void {
     const root = init.environ_map.get("STATIC_INTEROP_ROOT") orelse return error.MissingRoot;
     const port = try std.fmt.parseInt(u16, init.environ_map.get("STATIC_INTEROP_PORT") orelse return error.MissingPort, 10);
     const allocator = init.arena.allocator();
-    const cert = try allocator.dupeZ(u8, init.environ_map.get("STATIC_INTEROP_CERT") orelse "");
-    const key = try allocator.dupeZ(u8, init.environ_map.get("STATIC_INTEROP_KEY") orelse "");
+    const cert = try allocator.dupeSentinel(u8, init.environ_map.get("STATIC_INTEROP_CERT") orelse "", 0);
+    const key = try allocator.dupeSentinel(u8, init.environ_map.get("STATIC_INTEROP_KEY") orelse "", 0);
 
     {
         var server = switch (mode) {

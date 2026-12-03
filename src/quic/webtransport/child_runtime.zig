@@ -60,7 +60,7 @@ pub const Key = struct {
     session_id: u64,
     stream_id: u64,
     location: Location = .{},
-    route: RouteId = @enumFromInt(0),
+    route: RouteId = @fromBackingInt(@intCast(0)),
 };
 /// Immutable facts supplied to the private open consumer.
 pub const Info = struct {

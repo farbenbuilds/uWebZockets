@@ -428,7 +428,24 @@ pub fn encode_response(
         };
         try writer.encode_string(&status_bytes);
     }
+    try encode_fields(&writer, headers);
+    return output[0..writer.len];
+}
 
+/// Encodes a terminal HTTP/2 field section without pseudo-fields.
+pub fn encode_trailers(headers: []const Header, output: []u8) Error![]const u8 {
+    try validate_trailers(headers);
+    for (headers) |header| {
+        if (std.mem.eql(u8, header.name, "te") or std.mem.eql(u8, header.name, "host")) {
+            return error.InvalidTrailer;
+        }
+    }
+    var writer = ByteWriter{ .storage = output };
+    try encode_fields(&writer, headers);
+    return output[0..writer.len];
+}
+
+fn encode_fields(writer: *ByteWriter, headers: []const Header) Error!void {
     for (headers) |header| {
         if (find_static_exact(header)) |index| {
             try writer.encode_integer(index, 7, 0x80);
@@ -441,8 +458,6 @@ pub fn encode_response(
         if (name_index == 0) try writer.encode_string(header.name);
         try writer.encode_string(header.value);
     }
-
-    return output[0..writer.len];
 }
 
 const HeaderWriter = struct {
@@ -951,7 +966,7 @@ const HuffmanTree = struct {
 
 fn build_huffman_tree() HuffmanTree {
     @setEvalBranchQuota(100_000);
-    var tree = HuffmanTree{ .nodes = .{HuffmanNode{}} ** 513 };
+    var tree = HuffmanTree{ .nodes = @splat(HuffmanNode{}) };
     var node_len: usize = 1;
 
     for (huffman_codes, huffman_lengths, 0..) |code, length, symbol| {

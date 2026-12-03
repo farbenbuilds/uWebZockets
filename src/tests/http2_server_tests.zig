@@ -281,15 +281,15 @@ const FlowState = struct {
         const self: *FlowState = @ptrCast(@alignCast(context));
         if (parts.len == 0 or parts[0].len != 9) return error.InvalidFrame;
         const header = try http2.FrameHeader.parse(parts[0][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream) and
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream) and
             self.reset_write_failure) return error.TestWriteFailure;
-        if ((header.frame_type == @intFromEnum(http2.FrameType.headers) or
-            header.frame_type == @intFromEnum(http2.FrameType.data)) and
+        if ((header.frame_type == @backingInt(http2.FrameType.headers) or
+            header.frame_type == @backingInt(http2.FrameType.data)) and
             header.payload_length > self.max_frame_payload)
         {
             return error.WouldBlock;
         }
-        if (header.frame_type == @intFromEnum(http2.FrameType.data)) {
+        if (header.frame_type == @backingInt(http2.FrameType.data)) {
             self.data_write_attempts += 1;
             switch (self.behavior) {
                 .accept => {},
@@ -355,7 +355,7 @@ fn append_frame(
     var frame_header: [9]u8 = undefined;
     try (http2.FrameHeader{
         .payload_length = @intCast(payload.len),
-        .frame_type = @intFromEnum(frame_type),
+        .frame_type = @backingInt(frame_type),
         .flags = flags,
         .stream_id = stream_id,
     }).encode(&frame_header);
@@ -377,12 +377,12 @@ fn reset_count(
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream) and
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream) and
             header.stream_id == stream_id)
         {
             if (header.payload_length != 4) return error.InvalidFrameSize;
             const payload = output[offset + 9 ..][0..4];
-            if (std.mem.readInt(u32, payload, .big) == @intFromEnum(code)) count += 1;
+            if (std.mem.readInt(u32, payload, .big) == @backingInt(code)) count += 1;
         }
         offset += frame_length;
     }
@@ -401,7 +401,7 @@ fn frame_count(
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(frame_type) and
+        if (header.frame_type == @backingInt(frame_type) and
             header.stream_id == stream_id)
         {
             count += 1;
@@ -419,7 +419,7 @@ fn goaway_code(output: []const u8) !?u32 {
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.goaway)) {
+        if (header.frame_type == @backingInt(http2.FrameType.goaway)) {
             if (header.payload_length < 8) return error.InvalidFrameSize;
             return std.mem.readInt(u32, output[offset + 9 + 4 ..][0..4], .big);
         }
@@ -448,7 +448,7 @@ fn collect_data_frames(
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.data) and
+        if (header.frame_type == @backingInt(http2.FrameType.data) and
             header.stream_id == stream_id)
         {
             if (header.payload_length > bytes.len - result.bytes_length) {
@@ -559,12 +559,12 @@ test "http2 server: interleaved streams dispatch router and encode responses" {
     while (offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[offset..][0..9]);
         const payload = state.output[offset + 9 .. offset + 9 + header.payload_length];
-        if (header.frame_type == @intFromEnum(http2.FrameType.headers) and
+        if (header.frame_type == @backingInt(http2.FrameType.headers) and
             header.stream_id != 0)
         {
             response_headers += 1;
         }
-        if (header.frame_type == @intFromEnum(http2.FrameType.data)) {
+        if (header.frame_type == @backingInt(http2.FrameType.data)) {
             response_data += 1;
             if (header.stream_id == 3) saw_three = std.mem.eql(u8, payload, "three");
             if (header.stream_id == 1) saw_one = std.mem.eql(u8, payload, "one");
@@ -799,7 +799,7 @@ test "http2 server: skipped lower stream id is a connection error" {
     try std.testing.expect(session.is_closed());
     try std.testing.expectEqual(@as(usize, 1), state.dispatch_count);
     try std.testing.expectEqual(
-        @as(?u32, @intFromEnum(http2_server.ErrorCode.protocol_error)),
+        @as(?u32, @backingInt(http2_server.ErrorCode.protocol_error)),
         try goaway_code(state.output[0..state.output_length]),
     );
     try std.testing.expectEqual(
@@ -1681,7 +1681,7 @@ test "http2 server: first peer frame must be non-ack settings" {
     try std.testing.expect(session.is_closed());
 
     const settings = try http2.FrameHeader.parse(state.output[0..9]);
-    try std.testing.expectEqual(@intFromEnum(http2.FrameType.settings), settings.frame_type);
+    try std.testing.expectEqual(@backingInt(http2.FrameType.settings), settings.frame_type);
     var setting_offset: usize = 9;
     var found_connect_protocol = false;
     while (setting_offset < 9 + settings.payload_length) : (setting_offset += 6) {
@@ -1697,10 +1697,10 @@ test "http2 server: first peer frame must be non-ack settings" {
     try std.testing.expect(found_connect_protocol);
     const goaway_offset = 9 + settings.payload_length;
     const goaway = try http2.FrameHeader.parse(state.output[goaway_offset..][0..9]);
-    try std.testing.expectEqual(@intFromEnum(http2.FrameType.goaway), goaway.frame_type);
+    try std.testing.expectEqual(@backingInt(http2.FrameType.goaway), goaway.frame_type);
     const code_offset = goaway_offset + 9 + 4;
     try std.testing.expectEqual(
-        @intFromEnum(http2_server.ErrorCode.protocol_error),
+        @backingInt(http2_server.ErrorCode.protocol_error),
         std.mem.readInt(u32, state.output[code_offset..][0..4], .big),
     );
 }
@@ -1832,7 +1832,7 @@ test "http2 server: content length is unique numeric and exact" {
     var reset_frame_count: usize = 0;
     while (output_offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[output_offset..][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream)) {
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream)) {
             reset_frame_count += 1;
         }
         output_offset += 9 + header.payload_length;
@@ -1997,7 +1997,7 @@ test "http2 server: extended CONNECT data requires an accepted tunnel" {
     var reset_seen = false;
     while (output_offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[output_offset..][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.rst_stream)) {
+        if (header.frame_type == @backingInt(http2.FrameType.rst_stream)) {
             reset_seen = true;
         }
         output_offset += 9 + header.payload_length;
@@ -2671,7 +2671,7 @@ test "http2: stream reset before completion emits no request record" {
     try std.testing.expect(conn.h2_stream_producers[0] != null);
 
     var cancel: [4]u8 = undefined;
-    std.mem.writeInt(u32, &cancel, @intFromEnum(http2_server.ErrorCode.cancel), .big);
+    std.mem.writeInt(u32, &cancel, @backingInt(http2_server.ErrorCode.cancel), .big);
     input_length = 0;
     try append_frame(&input, &input_length, .rst_stream, 0, 1, &cancel);
     try conn.h2.receive(input[0..input_length], conn.http2_callbacks());
@@ -2997,7 +2997,7 @@ test "http2: configured response header capacity accepts wide headers" {
             for (0..60) |index| {
                 const line = try std.fmt.bufPrint(
                     headers[length..],
-                    "X-Wide-{d:0>2}: " ++ ("v" ** 100) ++ "\r\n",
+                    "X-Wide-{d:0>2}: " ++ (@import("test_support").repeat_fixture("v", 100)) ++ "\r\n",
                     .{index},
                 );
                 length += line.len;
@@ -3029,7 +3029,7 @@ test "http2: configured response header capacity accepts wide headers" {
     var saw_wide_headers = false;
     while (offset < state.output_length) {
         const header = try http2.FrameHeader.parse(state.output[offset..][0..9]);
-        if (header.frame_type == @intFromEnum(http2.FrameType.headers) and
+        if (header.frame_type == @backingInt(http2.FrameType.headers) and
             header.stream_id == 1)
         {
             try std.testing.expect(header.payload_length > 4 * 1024);
@@ -3174,7 +3174,7 @@ fn find_headers_block(output: []const u8, stream_id: u32) ![]const u8 {
         const header = try http2.FrameHeader.parse(output[offset..][0..9]);
         const frame_length = 9 + header.payload_length;
         if (frame_length > output.len - offset) return error.IncompleteFrame;
-        if (header.frame_type == @intFromEnum(http2.FrameType.headers) and
+        if (header.frame_type == @backingInt(http2.FrameType.headers) and
             header.stream_id == stream_id)
         {
             return output[offset + 9 .. offset + frame_length];
@@ -3476,7 +3476,7 @@ test "http2 server: advertises the configured dynamic table capacity" {
 
     const settings = try http2.FrameHeader.parse(state.output[0..9]);
     try std.testing.expectEqual(
-        @intFromEnum(http2.FrameType.settings),
+        @backingInt(http2.FrameType.settings),
         settings.frame_type,
     );
     var offset: usize = 9;
@@ -3888,7 +3888,7 @@ test "http2 server: streaming expect sends an interim 100 response" {
     var interim = false;
     while (offset + 9 <= state.output_length) {
         const header = try support.http2.FrameHeader.parse(state.output[offset..][0..9]);
-        if (header.frame_type == @intFromEnum(support.http2.FrameType.headers) and header.stream_id == 1) {
+        if (header.frame_type == @backingInt(support.http2.FrameType.headers) and header.stream_id == 1) {
             interim = true;
             break;
         }
@@ -4030,6 +4030,343 @@ test "http2 server: request-head callback streams DATA without body collection" 
     try std.testing.expectEqual(@as(usize, 0), state.ends);
     try std.testing.expectEqual(@as(usize, 5), state.bytes);
     try std.testing.expect(state.control != null);
+    const index = fixture.session.connection.streams.find(1).?;
+    try std.testing.expectEqual(http2.default_window_size - 5, fixture.session.connection.streams.receive_windows[index]);
     try state.control.?.@"resume"();
     try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try std.testing.expectEqual(http2.default_window_size, fixture.session.connection.streams.receive_windows[index]);
+}
+
+const profile = support.public_api.http2_profile;
+const ProfileBundle = TestSession.Bundle(.{
+    .header_block_size = 4096,
+    .request_header_size = 4096,
+    .body_size = 8,
+    .profile_state_size = 3,
+});
+
+const ProfileProbe = struct {
+    flow: FlowState = .{},
+    binding: profile.Profile = undefined,
+    token: ?profile.Stream = null,
+    initial_error: ?anyerror = null,
+    terminal_error: ?anyerror = null,
+    terminal_on_writable: bool = false,
+    terminal_at_open: bool = false,
+    close_during_open: bool = false,
+    request_valid_after_open_write: bool = false,
+    pause_once: bool = false,
+    observed: [16]u8 = undefined,
+    observed_len: usize = 0,
+    ends: usize = 0,
+    closes: usize = 0,
+    reason: ?profile.CloseReason = null,
+
+    fn callbacks(self: *ProfileProbe) http2_server.Callbacks {
+        self.binding = .{
+            .context = self,
+            .state_size = 3,
+            .matches = matches,
+            .open = open,
+            .data = data,
+            .writable = writable,
+            .close = close,
+        };
+        var callbacks_ = self.flow.callbacks();
+        callbacks_.profile = &self.binding;
+        return callbacks_;
+    }
+
+    fn matches(_: *anyopaque, request: *const Request) bool {
+        return std.mem.eql(u8, request.path, "/profile");
+    }
+
+    fn open(call: profile.Call, request: *const Request) void {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        self.token = call.stream;
+        @memcpy(call.state, "new");
+        const initial = if (self.terminal_at_open)
+            call.stream.finish_only(200, &.{.{ .name = "result", .value = "rejected" }})
+        else
+            call.stream.begin(200, &.{.{ .name = "content-type", .value = "application/octet-stream" }});
+        initial catch |err| {
+            self.initial_error = err;
+        };
+        self.close_during_open = self.closes != 0;
+        self.request_valid_after_open_write = std.mem.eql(u8, request.method, "POST") and
+            std.mem.eql(u8, request.path, "/profile");
+    }
+
+    fn data(call: profile.Call, bytes: []const u8, end_stream: bool) profile.DataResult {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        if (end_stream) {
+            self.ends += 1;
+            return .{ .consumed = 0 };
+        }
+        const count = if (self.pause_once) @min(bytes.len, 1) else bytes.len;
+        const end = self.observed_len + count;
+        @memcpy(self.observed[self.observed_len..end], bytes[0..count]);
+        self.observed_len = end;
+        self.pause_once = false;
+        return .{ .consumed = count, .paused = count < bytes.len };
+    }
+
+    fn writable(call: profile.Call) void {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        if (!self.terminal_on_writable) return;
+        call.stream.finish(&.{.{ .name = "result", .value = "done" }}) catch |err| {
+            self.terminal_error = err;
+        };
+    }
+
+    fn close(call: profile.Call, reason: profile.CloseReason) void {
+        const self: *ProfileProbe = @ptrCast(@alignCast(call.context));
+        if (!std.mem.eql(u8, call.state, "new")) @panic("profile lost its state before close");
+        self.closes += 1;
+        self.reason = reason;
+    }
+};
+
+fn profile_request_block(buffer: []u8) ![]const u8 {
+    var offset = try append_hpack_literal(buffer, 0, ":method", "POST");
+    offset = try append_hpack_literal(buffer, offset, ":scheme", "http");
+    offset = try append_hpack_literal(buffer, offset, ":path", "/profile");
+    offset = try append_hpack_literal(buffer, offset, ":authority", "localhost");
+    return buffer[0..offset];
+}
+
+fn profile_receive_frame(
+    session: *TestSession,
+    callbacks: http2_server.Callbacks,
+    frame_type: http2.FrameType,
+    flags: u8,
+    stream_id: u32,
+    payload: []const u8,
+) !void {
+    var input: [160]u8 = undefined;
+    var length: usize = 0;
+    try append_frame(&input, &length, frame_type, flags, stream_id, payload);
+    try session.receive(input[0..length], callbacks);
+}
+
+test "http2 profile: DATA is duplex and terminal trailers retry without duplicating the status" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, &.{ 0, 4, 0, 0, 0, 2 });
+    var block: [128]u8 = undefined;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, try profile_request_block(&block));
+
+    try std.testing.expectEqual(@as(?anyerror, null), state.initial_error);
+    const stream = state.token.?;
+    try std.testing.expectEqual(@as(usize, 2), try stream.write("abc"));
+    try std.testing.expectError(error.WouldBlock, stream.write("c"));
+    const index = session.connection.streams.find(1).?;
+    try std.testing.expectEqual(@as(i64, 0), session.connection.streams.send_windows[index]);
+    try profile_receive_frame(&session, callbacks, .window_update, 0, 1, &.{ 0, 0, 0, 1 });
+    try std.testing.expectEqual(@as(usize, 1), try stream.write("c"));
+
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "request");
+    try std.testing.expectEqualStrings("request", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try std.testing.expectEqual(@as(usize, 0), state.closes);
+    try std.testing.expectError(error.InvalidHeaders, stream.finish(&.{.{ .name = ":status", .value = "200" }}));
+
+    state.flow.output_length = 0;
+    state.flow.write_capacity = 0;
+    try std.testing.expectError(error.WouldBlock, stream.finish(&.{.{ .name = "result", .value = "done" }}));
+    try std.testing.expectEqual(@as(usize, 0), state.flow.output_length);
+    state.flow.write_capacity = 128;
+    state.flow.drain();
+    state.terminal_on_writable = true;
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqual(@as(?anyerror, null), state.terminal_error);
+
+    const output = state.flow.output[0..state.flow.output_length];
+    const headers = try http2.FrameHeader.parse(output[0..9]);
+    try std.testing.expectEqual(@as(u8, 0x5), headers.flags);
+    try std.testing.expectEqual(@as(usize, 1), try frame_count(output, .headers, 1));
+    var fields: [4]hpack.Header = undefined;
+    var field_storage: [128]u8 = undefined;
+    const trailers = try decode_response(output, 1, &fields, &field_storage);
+    try std.testing.expectEqual(@as(?[]const u8, null), response_field(trailers, ":status"));
+    try std.testing.expectEqualStrings("done", response_field(trailers, "result").?);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .completed), state.reason);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectError(error.StreamClosed, stream.write("late"));
+}
+
+test "http2 profile: pause only restores accepted stream credit and retains remote end" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{ .pause_once = true };
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block: [128]u8 = undefined;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, try profile_request_block(&block));
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "ab");
+    const initial = http2.default_window_size;
+    const index = session.connection.streams.find(1).?;
+    try std.testing.expectEqual(initial, session.connection.connection_receive_window);
+    try std.testing.expectEqual(initial - 1, session.connection.streams.receive_windows[index]);
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "cd");
+    try std.testing.expectEqualStrings("a", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 0), state.ends);
+
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqualStrings("abcd", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    session.close_profiles();
+    session.close_profiles();
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .connection_closed), state.reason);
+}
+
+test "http2 profile: RST_STREAM and connection reuse invalidate output tokens exactly once" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    const first = state.token.?;
+    const canceled = [4]u8{ 0, 0, 0, @backingInt(http2_server.ErrorCode.cancel) };
+    try profile_receive_frame(&session, callbacks, .rst_stream, 0, 1, &canceled);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .reset), state.reason);
+    try std.testing.expectError(error.StreamClosed, first.finish(&.{}));
+
+    try session.reset();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    try profile_receive_frame(&session, callbacks, .headers, 0x5, 1, block);
+    try std.testing.expectEqual(first.index, state.token.?.index);
+    try std.testing.expectEqual(first.id, state.token.?.id);
+    try std.testing.expectError(error.StreamClosed, first.finish(&.{}));
+    try state.token.?.finish(&.{});
+    try std.testing.expectEqual(@as(usize, 2), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .completed), state.reason);
+}
+
+test "http2 profile: blocked WINDOW_UPDATE restores each window once after drain" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block: [128]u8 = undefined;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, try profile_request_block(&block));
+
+    state.flow.output_length = 0;
+    state.flow.write_capacity = 0;
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "abc");
+    const index = session.connection.streams.find(1).?;
+    const initial = http2.default_window_size;
+    try std.testing.expectEqual(initial - 3, session.connection.streams.receive_windows[index]);
+    try std.testing.expectEqual(initial - 3, session.connection.connection_receive_window);
+    try std.testing.expectEqual(@as(usize, 0), state.flow.output_length);
+    state.flow.drain();
+    state.flow.write_capacity = 128;
+    try session.pump_profiles(callbacks);
+    try session.pump_profiles(callbacks);
+    try std.testing.expectEqual(initial, session.connection.streams.receive_windows[index]);
+    try std.testing.expectEqual(initial, session.connection.connection_receive_window);
+    const output = state.flow.output[0..state.flow.output_length];
+    try std.testing.expectEqual(@as(usize, 1), try frame_count(output, .window_update, 0));
+    try std.testing.expectEqual(@as(usize, 1), try frame_count(output, .window_update, 1));
+}
+
+test "http2 profile: terminal initial HEADERS discard inbound DATA without reopening" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{ .terminal_at_open = true };
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    state.flow.output_length = 0;
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    try std.testing.expectEqual(@as(?anyerror, null), state.initial_error);
+    const header = try http2.FrameHeader.parse(state.flow.output[0..9]);
+    try std.testing.expectEqual(@as(u8, 0x5), header.flags);
+    try std.testing.expectEqual(@as(usize, 0), state.closes);
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "discard");
+    try std.testing.expectEqual(@as(usize, 0), state.observed_len);
+    try std.testing.expectEqual(@as(usize, 0), state.ends);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .completed), state.reason);
+
+    state.closes = 0;
+    try profile_receive_frame(&session, callbacks, .headers, 0x5, 3, block);
+    try std.testing.expect(!state.close_during_open);
+    try std.testing.expect(state.request_valid_after_open_write);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+}
+
+test "http2 profile: SETTINGS ACK applies the smaller receive window without rejecting empty END_STREAM" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    const index = session.connection.streams.find(1).?;
+    const initial = http2.default_window_size;
+    try std.testing.expectEqual(initial, session.connection.streams.receive_windows[index]);
+
+    state.flow.write_capacity = 0;
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "abcdefghijk");
+    try std.testing.expectEqual(initial - 11, session.connection.streams.receive_windows[index]);
+    try profile_receive_frame(&session, callbacks, .settings, 0x1, 0, "");
+    try std.testing.expectEqual(@as(u32, 8), session.connection.local_settings.initial_window_size);
+    try std.testing.expectEqual(@as(i64, -3), session.connection.streams.receive_windows[index]);
+    try std.testing.expectEqual(initial - 11, session.connection.connection_receive_window);
+
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 1, "");
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    state.flow.drain();
+    state.flow.write_capacity = 128;
+    try session.pump_profiles(callbacks);
+    try state.token.?.finish(&.{});
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 3, block);
+    const new_index = session.connection.streams.find(3).?;
+    try std.testing.expectEqual(@as(i64, 8), session.connection.streams.receive_windows[new_index]);
+}
+
+test "http2 profile: pre-ACK buffer admission preserves sibling connection credit" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{ .pause_once = true };
+    const callbacks = state.callbacks();
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 3, block);
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "ab");
+    try profile_receive_frame(&session, callbacks, .data, 0, 1, "cdefghijk");
+    const output = state.flow.output[0..state.flow.output_length];
+    try std.testing.expectEqual(@as(usize, 1), try reset_count(output, 1, .flow_control_error));
+    try std.testing.expectEqual(http2.default_window_size, session.connection.connection_receive_window);
+    try std.testing.expectEqual(@as(usize, 1), state.closes);
+    try std.testing.expectEqual(@as(?profile.CloseReason, .reset), state.reason);
+
+    try profile_receive_frame(&session, callbacks, .data, 0x1, 3, "sibling");
+    try std.testing.expectEqualStrings("asibling", state.observed[0..state.observed_len]);
+    try std.testing.expectEqual(@as(usize, 1), state.ends);
+    try state.token.?.finish(&.{});
 }

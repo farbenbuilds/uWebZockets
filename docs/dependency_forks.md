@@ -10,12 +10,12 @@ This page is the canonical rule for maintaining downstream forks of libxev,
 lsquic, and h1spec. It replaces local patch overlays and the assumption that a
 downstream fix must wait for an upstream release.
 
-## Current state (2026-12-02, 2.4.1 release line)
+## Dependency pins for 2.5.0
 
 | Dependency | Upstream | Maintained fork | Mirror branch | Integration branch | Pinned commit |
 | --- | --- | --- | --- | --- | --- |
-| libxev | `mitchellh/libxev` | `farbenbuilds/libxev` | `main` | `uwz/zig-0.16` | `c49f6dfb83038c146232472c063e4b2681d098d8` |
-| lsquic | `litespeedtech/lsquic` | `farbenbuilds/lsquic` | `master` | `uwz/main` | `85bd081c9103c077a7cc98271d09334d0f1043d4` |
+| libxev | `mitchellh/libxev` | `farbenbuilds/libxev` | `main` | `uwz/zig-0.17` | `b2b9304825fc8fe3c42a32d5308a554633bc8abf` |
+| lsquic | `litespeedtech/lsquic` | `farbenbuilds/lsquic` | `master` | `uwz/main` | `e09014948172e96666c9f7a450bfcdfde834d7bb` |
 | h1spec | `uNetworking/h1spec` | `farbenbuilds/h1spec` | `main` | `uwz/main` | `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` |
 
 - `build.zig.zon` pins the libxev and lsquic fork commits. All four dependency
@@ -33,8 +33,8 @@ downstream fix must wait for an upstream release.
 - The pinned h1spec tree still has no license notice. The previous MIT
   attribution is unverified; the release owner must resolve it before
   publication ([THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)).
-- XEV-003, XEV-004, and XEV-005 are merged into `uwz/zig-0.16` and pinned at
-  `c49f6dfb83038c146232472c063e4b2681d098d8`. They repair the kqueue rearm
+- Earlier releases pinned XEV-003, XEV-004, and XEV-005 on `uwz/zig-0.16`
+  at `c49f6dfb83038c146232472c063e4b2681d098d8`. They repair the kqueue rearm
   state, duplicate completion queueing, nested-submit dispatch, pending-delete
   flush, and active-count accounting. The 2.1.6 scheduler keeps its
   second-boundary guard until a separate fork patch normalizes libxev timer
@@ -49,8 +49,8 @@ hide a fork-only commit or a rewritten mirror. The lsquic mirror was
 fast-forwarded to `413ca7c1acb443b0f9f7aa28611ca723c6738844` for 2.1.6, to
 `cd23e526e53387ad7a2fada9a4479d2353ee2b42` after the 2.2.0 release, to
 `9efd3898b0342860d2e97d87cdf955de5f61acea` after the 2.3.0 tag, and to
-`09c914f499f7e926ae06276e3b0785cc4bb5a37c` for the 2.4.0 release. The integration
-pin remains `85bd081c9103c077a7cc98271d09334d0f1043d4`. The
+`09c914f499f7e926ae06276e3b0785cc4bb5a37c` for the 2.4.0 release. The 2.4.x releases
+used integration pin `85bd081c9103c077a7cc98271d09334d0f1043d4`. The
 `413ca7c..cd23e52` review covers upstream v4.11.0/v4.11.1, BBRv3 and
 BBR-Copilot, ACK range-merge and ACK-frame capacity fixes, and send-controller
 accounting. The `cd23e52..9efd389` review covers upstream v4.12.0: rejection
@@ -109,7 +109,7 @@ or unrecorded fork is prohibited.
 | Fork mirror branch | Exact read-only mirror of the upstream default branch. | Fast-forward only. No downstream commits, merges, or tags. Repairs use the documented mirror repair. | Never build or pin. |
 | `uwz/zig-0.16` (libxev) | Downstream integration branch based on the newest upstream commit compatible with Zig 0.16.0. | Append-only from first push. Merge compatible upstream commits with `git merge --no-ff`; never force-push or rewrite history. | Pin a full 40-hex commit only. |
 | `uwz/main` (lsquic, h1spec) | Downstream integration branch based on the newest upstream commit compatible with the project. | Append-only from first push. Merge compatible upstream commits with `git merge --no-ff`; never force-push or rewrite history. | Pin a full 40-hex commit only. |
-| `uwz/zig-0.17` (future) | libxev integration branch for the next toolchain line. | Created during the Zig 0.17 upgrade. Do not merge 0.17-only upstream `main` into `uwz/zig-0.16`. | Pin a full 40-hex commit only. |
+| `uwz/zig-0.17` (libxev) | Downstream integration branch based on upstream Zig 0.17-compatible source. | Append-only from first push. Do not merge Zig 0.17-only commits into `uwz/zig-0.16`. | Pin a full 40-hex commit only. |
 
 All mirror and integration branches require protection. Only maintainers may
 push to a mirror branch; fork write access is limited to build/vendor
@@ -205,8 +205,8 @@ git merge --no-ff <compatible-upstream-commit>
 
 Resolve conflicts in favor of the patch ledger invariants, rebuild and test,
 then push the scratch branch, open a PR to `uwz/main`, merge after gates, and
-fetch the resulting integration commit. For libxev, use `uwz/zig-0.16` instead
-of `uwz/main` and choose only commits compatible with Zig 0.16.0.
+fetch the resulting integration commit. For libxev on this release line, use
+`uwz/zig-0.17` and choose only commits compatible with Zig 0.17.0.
 
 Integration sync runs before every dependency-changing release and within
 7 days of a compatible upstream fix that touches the event loop, QUIC/HTTP3,
@@ -225,9 +225,32 @@ the durable answer to why a fork diverges.
 | XEV-003 | libxev | kqueue rearm state | [mitchellh/libxev#245](https://github.com/mitchellh/libxev/pull/245) | A completion reported by `submit()` and returning `.rearm` stays registered and active instead of becoming dead. | macOS `kqueue: cancel after a rearm of a completion reported at submit`; downstream 12/28 invalid-state starts before and 0/29 after. | Upstream or fork base contains the equivalent rearm state fix. |
 | XEV-004 | libxev | kqueue duplicate queueing | None (downstream; related issues #169 and #122) | A level-triggered readiness event for a completion already in the completion queue is skipped before `perform()`. | macOS `kqueue: a still-readable completion is queued once across submits`; downstream signal-watcher shutdown regression. | Upstream or fork base de-duplicates level-triggered events inside `submit()`. |
 | XEV-005 | libxev | kqueue dispatch accounting | None (downstream; related to #169, #122, and #224) | A completion is performed and called back at most once per dispatch, pending deletes flush before `no_wait` returns, and `EV_ERROR`/non-kqueue rearm keep the active count balanced. | Exact head `86d628a`: macOS arm64 65/65 tests in Debug and ReleaseSafe; downstream 647/647 Linux tests. | Upstream or fork base contains equivalent dispatch and accounting guards. |
+| XEV-009 | libxev | Zig 0.17 manifest | [mitchellh/libxev#249](https://github.com/mitchellh/libxev/pull/249) | Advertise a Zig 0.17.0 minimum for the integration tree so consumers select a compatible compiler. | Exact Zig 0.17.0 consumer and package-hash checks. | The upstream manifest records the same compiler floor. |
 | LSQ-001 | lsquic | QPACK header errors | None (downstream QPACK policy) | Positive header-callback results and ambiguous content lengths reset only the request stream with `H3_MESSAGE_ERROR`; resource shortages use `H3_REQUEST_REJECTED`. | `scripts/http3_compliance/run.sh` `oversized_qpack` and sibling request case. | Upstream lsquic provides equivalent stream-scoped handling. |
 | LSQ-002 | lsquic | Generated version table | None (generated by `gen-verstrs.pl`) | The pinned tree contains `lsquic_versions_to_string.c`, so the build runs no Perl and carries no overlay. | `zig build lib` compiles the pinned tree. | Upstream ships the generated file or the build can generate it without Perl. |
 | H1S-001 | h1spec | Deno connection cleanup | None (downstream test runner) | Each test connection is unreferenced when opened and closed when its test completes, so the runner exits without leaking sockets. | h1spec compliance job exits cleanly. | Upstream h1spec closes and unrefs completed connections itself. |
+
+
+### lsquic security backports for 2.5.0
+
+The pin retains the 4.10.2 base and LSQ-001 and LSQ-002. The reviewed
+read-only mirror head is upstream 4.12.1, commit
+`09c914f499f7e926ae06276e3b0785cc4bb5a37c`. The protected mirror must resolve to
+that head and the protected integration branch must contain the pin for the
+online release gate. [Upstream release](https://github.com/litespeedtech/lsquic/releases/tag/v4.12.1)
+
+| ID | Integration commit | Invariant |
+| --- | --- | --- |
+| LSQ-023 | `e2373c49d62007ec59bf6fbe453279da1b1fc308` | Align the HPACK gitlink with the hardened package already used by the build. |
+| LSQ-024 | `b4727e2cac4d68e4c45a72717ef66058044fc1c7` | Pause reads for pending QPACK header blocks and keep terminal decoder errors terminal. |
+| LSQ-025 | `8bf2a264e86f9709e74dff58ec069b0b062ad718` | Keep compact receive history within its fixed capacity. |
+| LSQ-026 | `930d43596b4d85d04307ad7fc8032cee6463cd84` | Keep callback scheduling quiescent during connection destruction. |
+| LSQ-027 | `f34bc4b382dd595c96d2cea74fd7516f08194103` | Preserve validated paths when provisional slots are full. |
+| LSQ-028 | `e09014948172e96666c9f7a450bfcdfde834d7bb` | Bound queued path probes, release expired path ownership, and invalidate ciphertext when a packet changes. |
+
+Each commit records its upstream source, direct verification and retirement
+criterion. The regular native and pinned HTTP/3 gates exercise the integrated
+package. The broader congestion-control sync is tracked for 2.5.5.
 
 Patch commits use this format:
 
@@ -382,6 +405,21 @@ Each mirror sync and integration merge is a supply-chain review:
   647/647 on Linux.
 - `build.zig.zon` and all four dependency views pin
   `c49f6dfb83038c146232472c063e4b2681d098d8`.
+
+### libxev Zig 0.17 migration (2.5.0)
+
+- The integration candidate `b2b9304825fc8fe3c42a32d5308a554633bc8abf` starts
+  at the reviewed mirror commit `451a2bc03644c2b70fb28a808313d12989bfa8e3`. It
+  carries XEV-001 through XEV-005 and adds the compiler floor XEV-009.
+- Its Zig package hash is
+  `libxev-0.0.0-86vtc6VOFABwZi_Ea4unIF6d1y6aFMKSFhRWq1WoaHwW` and its Nix
+  source hash is `sha256-m0X69FfQKd69qo9WH488TG1icCR9G0K8JRCdCpCWC/4=`.
+  The license is MIT.
+- The candidate passed 142 Linux fork tests in each of `debug` and `safe`, with
+  four skips in each run. The Windows, macOS, and FreeBSD test binaries
+  cross-compiled. Their native runtime gates remain independent.
+- The release pin requires the live maintained branch to resolve the commit
+  and pass the standard fork provenance checks.
 
 ### lsquic and h1spec (implemented for 2.2.0)
 

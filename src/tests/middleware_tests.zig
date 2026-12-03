@@ -191,7 +191,7 @@ test "auth: rejects wrong, oversized, and wrong-scheme credentials" {
         try run_auth(&handler, &wrong_bearer, &wrong_bearer_capture),
     );
 
-    var oversized = header_request("Authorization", "Basic " ++ ([_]u8{'A'} ** 700));
+    var oversized = header_request("Authorization", "Basic " ++ (@as([700]u8, @splat('A'))));
     var oversized_capture = ResponseCapture{};
     try std.testing.expectEqual(
         support.radix.MiddlewareResult.stop,
@@ -414,7 +414,7 @@ test "rate limit: keys follow function, header hash, then constant precedence" {
 }
 
 test "rate limit: probe-ready table inserts and finds distinct keys" {
-    var buckets = [_]middleware.RateLimitBucket{.{}} ** 64;
+    var buckets = @as([64]middleware.RateLimitBucket, @splat(.{}));
     var limiter = middleware.rate_limit(std.testing.io, .{
         .rate_per_second = 1000,
         .burst = 4,
@@ -527,8 +527,8 @@ test "rate limit: indexed table evicts exact oldest with lowest-index tie break"
         .{ .key = 30, .tokens = 1, .last_refill_ns = 100 },
         .{ .key = 40, .tokens = 1, .last_refill_ns = 300 },
     };
-    var slots: [8]middleware.RateLimitIndexSlot = [_]middleware.RateLimitIndexSlot{middleware.RateLimitIndexSlot{}} ** 8;
-    var links: [4]middleware.RateLimitLink = [_]middleware.RateLimitLink{middleware.RateLimitLink{}} ** 4;
+    var slots: [8]middleware.RateLimitIndexSlot = @as([8]middleware.RateLimitIndexSlot, @splat(middleware.RateLimitIndexSlot{}));
+    var links: [4]middleware.RateLimitLink = @as([4]middleware.RateLimitLink, @splat(middleware.RateLimitLink{}));
     var table = try middleware.RateLimitTable.init(&buckets, &slots, &links);
 
     const victim = table.locate(99).?;
@@ -544,9 +544,9 @@ test "rate limit: indexed table evicts exact oldest with lowest-index tie break"
 }
 
 test "rate limit: indexed table keeps 4096 keys bounded and O(1) expected" {
-    var buckets = [_]middleware.RateLimitBucket{.{}} ** 4096;
-    var slots: [8192]middleware.RateLimitIndexSlot = [_]middleware.RateLimitIndexSlot{middleware.RateLimitIndexSlot{}} ** 8192;
-    var links: [4096]middleware.RateLimitLink = [_]middleware.RateLimitLink{middleware.RateLimitLink{}} ** 4096;
+    var buckets = @as([4096]middleware.RateLimitBucket, @splat(.{}));
+    var slots: [8192]middleware.RateLimitIndexSlot = @as([8192]middleware.RateLimitIndexSlot, @splat(middleware.RateLimitIndexSlot{}));
+    var links: [4096]middleware.RateLimitLink = @as([4096]middleware.RateLimitLink, @splat(middleware.RateLimitLink{}));
     var table = try middleware.RateLimitTable.init(&buckets, &slots, &links);
 
     for (1..4097) |key| {
@@ -583,8 +583,8 @@ test "rate limit: indexed eviction starts the new key empty" {
         .{ .key = 1, .tokens = 3, .last_refill_ns = 100 },
         .{ .key = 2, .tokens = 3, .last_refill_ns = 200 },
     };
-    var slots: [4]middleware.RateLimitIndexSlot = [_]middleware.RateLimitIndexSlot{middleware.RateLimitIndexSlot{}} ** 4;
-    var links: [2]middleware.RateLimitLink = [_]middleware.RateLimitLink{middleware.RateLimitLink{}} ** 2;
+    var slots: [4]middleware.RateLimitIndexSlot = @as([4]middleware.RateLimitIndexSlot, @splat(middleware.RateLimitIndexSlot{}));
+    var links: [2]middleware.RateLimitLink = @as([2]middleware.RateLimitLink, @splat(middleware.RateLimitLink{}));
     var table = try middleware.RateLimitTable.init(&buckets, &slots, &links);
 
     const victim = table.locate(3).?;
@@ -609,8 +609,8 @@ test "rate limit: indexed constructor rejects duplicate or undersized storage" {
         .{ .key = 1, .tokens = 1, .last_refill_ns = 100 },
         .{ .key = 1, .tokens = 1, .last_refill_ns = 200 },
     };
-    var slots: [4]middleware.RateLimitIndexSlot = [_]middleware.RateLimitIndexSlot{middleware.RateLimitIndexSlot{}} ** 4;
-    var links: [2]middleware.RateLimitLink = [_]middleware.RateLimitLink{middleware.RateLimitLink{}} ** 2;
+    var slots: [4]middleware.RateLimitIndexSlot = @as([4]middleware.RateLimitIndexSlot, @splat(middleware.RateLimitIndexSlot{}));
+    var links: [2]middleware.RateLimitLink = @as([2]middleware.RateLimitLink, @splat(middleware.RateLimitLink{}));
     try std.testing.expectError(
         error.DuplicateRateLimitKey,
         middleware.RateLimitTable.init(&duplicate, &slots, &links),
@@ -622,9 +622,9 @@ test "rate limit: indexed constructor rejects duplicate or undersized storage" {
 }
 
 test "rate limit: indexed handler bounds a full table through the middleware" {
-    var buckets = [_]middleware.RateLimitBucket{.{}} ** 8;
-    var slots: [16]middleware.RateLimitIndexSlot = [_]middleware.RateLimitIndexSlot{middleware.RateLimitIndexSlot{}} ** 16;
-    var links: [8]middleware.RateLimitLink = [_]middleware.RateLimitLink{middleware.RateLimitLink{}} ** 8;
+    var buckets = @as([8]middleware.RateLimitBucket, @splat(.{}));
+    var slots: [16]middleware.RateLimitIndexSlot = @as([16]middleware.RateLimitIndexSlot, @splat(middleware.RateLimitIndexSlot{}));
+    var links: [8]middleware.RateLimitLink = @as([8]middleware.RateLimitLink, @splat(middleware.RateLimitLink{}));
     var limiter = try middleware.rate_limit_indexed(std.testing.io, .{
         .rate_per_second = 1000,
         .burst = 4,

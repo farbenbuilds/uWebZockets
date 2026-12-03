@@ -139,7 +139,7 @@ test "ws: zslay server rejects unmasked client frames" {
     const header_len = try zslay.encode_header(&header, .{
         .payload_len = 0,
         .mask = false,
-        .opcode = @intFromEnum(zslay.Opcode.text),
+        .opcode = @backingInt(zslay.Opcode.text),
         .rsv3 = false,
         .rsv2 = false,
         .rsv1 = false,
@@ -163,7 +163,7 @@ test "ws: zslay enforces frame limits from extended headers" {
     const header_len = try zslay.encode_header(&header, .{
         .payload_len = 126,
         .mask = true,
-        .opcode = @intFromEnum(zslay.Opcode.binary),
+        .opcode = @backingInt(zslay.Opcode.binary),
         .rsv3 = false,
         .rsv2 = false,
         .rsv1 = false,
@@ -490,7 +490,7 @@ test "ws: fragmented message completes with an empty continuation" {
             .{
                 .payload_len = 126,
                 .mask = true,
-                .opcode = @intFromEnum(opcode),
+                .opcode = @backingInt(opcode),
                 .rsv3 = false,
                 .rsv2 = false,
                 .rsv1 = false,
@@ -509,7 +509,7 @@ test "ws: fragmented message completes with an empty continuation" {
         .{
             .payload_len = 0,
             .mask = true,
-            .opcode = @intFromEnum(zslay.Opcode.continuation),
+            .opcode = @backingInt(zslay.Opcode.continuation),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -567,7 +567,7 @@ test "ws: invalid UTF-8 is terminal and suppresses later dispatch" {
         .{
             .payload_len = 1,
             .mask = true,
-            .opcode = @intFromEnum(zslay.Opcode.text),
+            .opcode = @backingInt(zslay.Opcode.text),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -590,7 +590,7 @@ test "ws: invalid UTF-8 is terminal and suppresses later dispatch" {
         .{
             .payload_len = 1,
             .mask = true,
-            .opcode = @intFromEnum(zslay.Opcode.text),
+            .opcode = @backingInt(zslay.Opcode.text),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -661,7 +661,7 @@ test "deflate: accepts client window 8 and bounds decoded output" {
     ) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(?u4, 8), negotiated.client_max_window_bits);
 
-    const expected = "client-window-eight-" ** 8;
+    const expected = @import("test_support").repeat_fixture("client-window-eight-", 8);
     const compressed = [_]u8{
         0x4a, 0xce, 0xc9, 0x4c, 0xcd, 0x2b, 0xd1, 0x2d, 0xcf,
         0xcc, 0x4b, 0xc9, 0x2f, 0xd7, 0x4d, 0xcd, 0x4c, 0xcf,
@@ -696,7 +696,7 @@ test "deflate: per-message round trip uses caller-owned storage" {
     var context = try deflate.Context.init(6);
     defer context.deinit();
 
-    const input = "bounded per-message deflate payload" ** 8;
+    const input = @import("test_support").repeat_fixture("bounded per-message deflate payload", 8);
     const bound = try context.scratch_bound(input.len);
     const scratch = try std.testing.allocator.alloc(u8, bound);
     defer std.testing.allocator.free(scratch);
@@ -712,7 +712,7 @@ test "deflate: negotiated small windows use preallocated zlib streams" {
     var context = try deflate.Context.init(6);
     defer context.deinit();
 
-    const input = "small-window payload" ** 32;
+    const input = @import("test_support").repeat_fixture("small-window payload", 32);
     const bound = try context.scratch_bound(input.len);
     const scratch = try std.testing.allocator.alloc(u8, bound);
     defer std.testing.allocator.free(scratch);
@@ -787,11 +787,11 @@ test "websocket validates outgoing application frames" {
     // Use valid code 1012 and ASCII reason so only the bound can reject it.
     try std.testing.expectError(
         error.InvalidCloseFrame,
-        ws_socket.validate_outgoing_payload(&([_]u8{ 0x03, 0xf4 } ++ ([_]u8{'a'} ** 124)), .close),
+        ws_socket.validate_outgoing_payload(&([_]u8{ 0x03, 0xf4 } ++ (@as([124]u8, @splat('a')))), .close),
     );
     try std.testing.expectError(
         error.ControlFrameTooLarge,
-        ws_socket.validate_outgoing_payload(&([_]u8{0} ** 126), .ping),
+        ws_socket.validate_outgoing_payload(&(@as([126]u8, @splat(0))), .ping),
     );
 }
 
@@ -846,7 +846,7 @@ test "ws: peer close completes the HTTP/1 close handshake after flush" {
         .{
             .payload_len = 2,
             .mask = true,
-            .opcode = @intFromEnum(zslay.Opcode.close),
+            .opcode = @backingInt(zslay.Opcode.close),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -1007,7 +1007,7 @@ test "ws: compressed send still marks RSV1 when the compressed form fits" {
         .max_message_len = 256,
     });
 
-    const payload = "compressible payload " ** 4;
+    const payload = @import("test_support").repeat_fixture("compressible payload ", 4);
     try ws.send(payload, .binary);
 
     try std.testing.expect(write_queue[0] & 0x40 != 0);

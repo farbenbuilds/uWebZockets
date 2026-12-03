@@ -498,7 +498,7 @@ fn configure_linux_receive(fd: std.posix.socket_t, local: std.Io.net.IpAddress) 
         log.info("UDP receive GRO enabled", .{});
         return .enabled;
     }
-    const err: std.c.E = @enumFromInt(std.c._errno().*);
+    const err: std.c.E = @fromBackingInt(@intCast(std.c._errno().*));
     switch (err) {
         .NOPROTOOPT, .OPNOTSUPP, .INVAL => {
             log.warn("UDP receive GRO unavailable: {}; retaining ordinary datagrams", .{err});
@@ -558,7 +558,7 @@ fn receive_linux(
     // io_uring UDP descriptors are blocking even though readiness is asynchronous.
     const result = c.recvmsg(fd, &message, c.MSG_DONTWAIT);
     if (result < 0) {
-        const err: std.c.E = @enumFromInt(std.c._errno().*);
+        const err: std.c.E = @fromBackingInt(@intCast(std.c._errno().*));
         return switch (err) {
             .AGAIN => .would_block,
             .INTR => .interrupted,

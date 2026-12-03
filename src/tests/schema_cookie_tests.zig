@@ -500,7 +500,7 @@ test "cookie: jar agrees with the scalar iterator" {
 }
 
 test "cookie: jar handles fields longer than one vector lane" {
-    const long_value = "0123456789" ** 8;
+    const long_value = @import("test_support").repeat_fixture("0123456789", 8);
     const header = "first=1; long=" ++ long_value[0..] ++ "; last=2";
     const jar = cookie.CookieJar.parse(header);
 
@@ -572,11 +572,11 @@ test "cookie: SIMD scan finds the first of two delimiters" {
 test "cookie: SIMD scan crosses vector lane boundaries" {
     // The scan must find delimiters in the final vector lane, across lane
     // boundaries, in the scalar tail, and report exhaustion on clean input.
-    try std.testing.expectEqual(@as(?usize, 31), support.simd.index_of_either_byte("x" ** 31 ++ "=y", '=', ';'));
-    try std.testing.expectEqual(@as(?usize, 32), support.simd.index_of_either_byte("x" ** 32 ++ "=y", '=', ';'));
-    try std.testing.expectEqual(@as(?usize, 33), support.simd.index_of_either_byte("x" ** 33 ++ ";y", ';', '='));
-    try std.testing.expectEqual(@as(?usize, 44), support.simd.index_of_either_byte("a" ** 44 ++ "=b", '=', ';'));
-    try std.testing.expect(support.simd.index_of_either_byte("x" ** 64, '=', ';') == null);
+    try std.testing.expectEqual(@as(?usize, 31), support.simd.index_of_either_byte(@import("test_support").repeat_fixture("x", 31) ++ "=y", '=', ';'));
+    try std.testing.expectEqual(@as(?usize, 32), support.simd.index_of_either_byte(@import("test_support").repeat_fixture("x", 32) ++ "=y", '=', ';'));
+    try std.testing.expectEqual(@as(?usize, 33), support.simd.index_of_either_byte(@import("test_support").repeat_fixture("x", 33) ++ ";y", ';', '='));
+    try std.testing.expectEqual(@as(?usize, 44), support.simd.index_of_either_byte(@import("test_support").repeat_fixture("a", 44) ++ "=b", '=', ';'));
+    try std.testing.expect(support.simd.index_of_either_byte(@import("test_support").repeat_fixture("x", 64), '=', ';') == null);
 }
 
 test "cookie: versioned signing round trips and verifies with rotation keys" {
@@ -650,7 +650,7 @@ test "cookie: versioned signing rejects invalid keys and payloads" {
     );
     try std.testing.expectError(
         error.InvalidKeyId,
-        cookie.sign_versioned(&buffer, "payload", .{ .id = "a" ** 33, .secret = secret }),
+        cookie.sign_versioned(&buffer, "payload", .{ .id = @import("test_support").repeat_fixture("a", 33), .secret = secret }),
     );
     try std.testing.expectError(
         error.CookieSecretTooShort,

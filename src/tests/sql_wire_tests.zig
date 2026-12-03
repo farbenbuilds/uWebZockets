@@ -247,9 +247,9 @@ test "sql authentication: password and normalization exhaustion return bounded e
     var state = try auth.Scram.init("user", "nonce");
     defer state.deinit();
     var output: [2048]u8 = undefined;
-    const long_password = [_]u8{'x'} ** 1025;
+    const long_password = @as([1025]u8, @splat('x'));
     try std.testing.expectError(error.AuthenticationFailed, state.respond(&long_password, "r=noncex,s=YQ==,i=4096", &output));
-    const expanding = "\u{fdfa}" ** 300;
+    const expanding = @import("test_support").repeat_fixture("\u{fdfa}", 300);
     try std.testing.expectError(error.BufferTooSmall, state.respond(expanding, "r=noncex,s=YQ==,i=4096", &output));
     var normalized: [256]u8 = undefined;
     var scratch: [256]u21 = undefined;
@@ -262,7 +262,7 @@ test "sql authentication: long-key SCRAM matches independent Python PBKDF2 HMAC 
     var state = try auth.Scram.init("user", "nonce");
     defer state.deinit();
     var output: [1024]u8 = undefined;
-    const password = [_]u8{'A'} ** 128;
+    const password = @as([128]u8, @splat('A'));
     const response = try state.respond(&password, "r=noncex,s=YQ==,i=4096", &output);
     try std.testing.expectEqualStrings("c=biws,r=noncex,p=T1Kx7esXZVegouuEM6qV3WxUXH+YwnfMb59D9a++XV4=", response);
     try state.verify("v=6oCgqrfqM8OprKuEVeqqVXnmQvv3U0GV66MsmEwL9VQ=");

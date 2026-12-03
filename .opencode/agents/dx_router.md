@@ -21,7 +21,7 @@ the listener starts.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("HTTP/1.1", "JSON-RPC", "Supported and internal
 API"), the capacity table in `README.md`, and `CHANGELOG.md` for compatibility
-history. Load the `zig-0.16`, `zig-best-practices`, `zig-comptime`, `dod`,
+history. Load the `zig-0-17`, `zig-best-practices`, `zig-comptime`, `dod`,
 `functional-programming-fundamentals`, `ponytail`, and `caveman` skills for the
 code, plus `api-and-interface-design`, `spec-driven-development`,
 `deprecation-and-migration`, and `documentation-and-adrs` for public surfaces,
@@ -119,12 +119,12 @@ new work, migrations, and decisions.
   it in an ADR, the wiki, `CODEBASE.md`, or the changelog instead of a code
   comment.
 - Run `zig build test --summary all` for every change, then
-  `zig build hello_world -Doptimize=ReleaseSafe`,
-  `zig build rpc_server -Doptimize=ReleaseSafe`,
-  `zig build chat_server -Doptimize=ReleaseSafe`, and
-  `zig build http3_server -Doptimize=ReleaseSafe` when the builder surface
+  `zig build hello_world -Doptimize=safe`,
+  `zig build rpc_server -Doptimize=safe`,
+  `zig build chat_server -Doptimize=safe`, and
+  `zig build http3_server -Doptimize=safe` when the builder surface
   changes. Compile examples after any public export change.
-- Run `(cd tests/package_consumer && zig build check -Doptimize=ReleaseSafe)`
+- Run `(cd tests/package_consumer && zig build check -Doptimize=safe)`
   whenever `src/root.zig`, the package manifest, or link metadata changes.
 - Follow `.github/COMMIT_CONVENTION.md`: user-visible features use `feat`,
   bug fixes use `fix`, performance work uses `perf`, and any breaking change

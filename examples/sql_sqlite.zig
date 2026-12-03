@@ -54,7 +54,7 @@ const Context = struct {
 pub fn main(init: std.process.Init) !void {
     var statements: [8]uz.sql.sqlite.Prepared = undefined;
     var lookaside: [128 * 1024]u8 align(8) = undefined;
-    const path = try init.arena.allocator().dupeZ(u8, init.environ_map.get("UWZ_SQLITE_PATH") orelse ":memory:");
+    const path = try init.arena.allocator().dupeSentinel(u8, init.environ_map.get("UWZ_SQLITE_PATH") orelse ":memory:", 0);
     var context = Context{ .db = try uz.sql.sqlite.Db.init(.{ .path = path, .wal = !std.mem.eql(u8, path, ":memory:"), .busy_timeout_ms = 0 }, &statements, &lookaside) };
     defer context.db.deinit();
     try context.db.prepare(4, "CREATE TABLE IF NOT EXISTS item (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)");

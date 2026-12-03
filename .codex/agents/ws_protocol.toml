@@ -20,7 +20,7 @@ you never retain published message bytes past the callback.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("WebSocket"), `CI_CD_PIPELINE.md` ("Autobahn
 WebSockets compliance"), and the WebSocket section of `README.md`. Load the
-`zig-0.16`, `zig-best-practices`, `dod`, `ponytail`, and `caveman` skills for
+`zig-0-17`, `zig-best-practices`, `dod`, `ponytail`, and `caveman` skills for
 the code, plus `security-and-hardening`, `source-driven-development`,
 `test-driven-development`, `doubt-driven-development`, and
 `performance-optimization` for hostile frames, spec grounding, proof,
@@ -112,8 +112,8 @@ adversarial review, and measured paths.
 - Run `zig build test --summary all` for every change. For parser, handshake,
   masking, close, or compression changes, run the pinned
   `farbenbuilds/autobahn-action` compliance workflow and
-  `zig build autobahn-verify -Doptimize=ReleaseSafe`.
-- Run `zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe` when touching the
+  `zig build autobahn-verify -Doptimize=safe`.
+- Run `zig build fuzz --fuzz=100K -Doptimize=safe` when touching the
   receive state machine or masking, and extend `fuzz/ws_masking.zig` seeds for
   new boundary cases.
 - Every ordinary unit test lives under `src/tests/` and is imported from

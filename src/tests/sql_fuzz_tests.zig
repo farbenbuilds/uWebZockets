@@ -5,7 +5,7 @@ test "fuzz: PostgreSQL frames and migration checksums preserve bounds" {
     try std.testing.fuzz({}, fuzz_sql, .{ .corpus = &.{
         "",                                           "R\x00\x00\x00\x08\x00\x00\x00\x00",
         "D\x00\x00\x00\x0b\x00\x01\x00\x00\x00\x01x", "T\x00\x00\x00\x06\x00\x00",
-        "\x0c\x00\x00\x00\x00\xc0\x00\x00\x00",       "0123456789abcdef" ** 4,
+        "\x0c\x00\x00\x00\x00\xc0\x00\x00\x00",       @import("test_support").repeat_fixture("0123456789abcdef", 4),
     } });
 }
 

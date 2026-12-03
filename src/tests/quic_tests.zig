@@ -1034,7 +1034,7 @@ test "quic: HTTP/3 non-producer streaming keeps the phase machine" {
 
     try response.write_chunk("hello");
     try std.testing.expectEqual(@as(usize, 5), quic.response_body_length);
-    var overflow = [_]u8{'x'} ** 60;
+    var overflow = @as([60]u8, @splat('x'));
     try std.testing.expectError(error.WouldBlock, response.write_chunk(&overflow));
 
     try response.end_chunks();

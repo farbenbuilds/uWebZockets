@@ -292,7 +292,7 @@ pub const WebSocket = struct {
                         self.fail(1002, "Protocol error");
                         return;
                     };
-                    const opcode: zslay.Opcode = @enumFromInt(decoded.header.opcode);
+                    const opcode: zslay.Opcode = @fromBackingInt(@intCast(decoded.header.opcode));
                     if (!self.validate_frame_compression(opcode)) return;
                     const remaining = decoded.payload_len - self.z_conn.payload_bytes_processed;
                     const available: u64 = @intCast(data.len - offset);
@@ -360,7 +360,7 @@ pub const WebSocket = struct {
                         self.fail(1002, "Protocol error");
                         return;
                     };
-                    const opcode: zslay.Opcode = @enumFromInt(decoded.header.opcode);
+                    const opcode: zslay.Opcode = @fromBackingInt(@intCast(decoded.header.opcode));
                     if (!self.validate_frame_compression(opcode)) return;
                     if (!self.complete_empty_frame(decoded, opcode)) return;
                 },

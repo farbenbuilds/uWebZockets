@@ -2,7 +2,7 @@ const std = @import("std");
 const receive = @import("test_support").udp.receive;
 
 test "fuzz: UDP ancillary decoding preserves datagram bounds" {
-    try std.testing.fuzz({}, fuzz_receive, .{ .corpus = &.{ "", "ordinary", "\x00" ** 32, "\xff" ** 64 } });
+    try std.testing.fuzz({}, fuzz_receive, .{ .corpus = &.{ "", "ordinary", @import("test_support").repeat_fixture("\x00", 32), @import("test_support").repeat_fixture("\xff", 64) } });
 }
 
 fn fuzz_receive(_: void, smith: *std.testing.Smith) !void {

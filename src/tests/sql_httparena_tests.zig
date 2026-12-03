@@ -189,7 +189,7 @@ test "sql arena fortunes: full profile fits the output bound and extra rows fail
     try std.testing.expectEqual(@as(usize, 202), std.mem.count(u8, writer.buffered(), "<tr>"));
 
     fixture = .{};
-    const dense = [_]u8{'&'} ** 96;
+    const dense = @as([96]u8, @splat('&'));
     for (1..201) |id| fixture.append(@intCast(id), &dense);
     writer = .fixed(&output);
     try std.testing.expectError(error.WriteFailed, arena.render_fortunes(&writer, fixture.rows()));

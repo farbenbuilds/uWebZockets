@@ -182,7 +182,7 @@ const Fixture = struct {
 };
 
 test "quic lifecycle: buffered EOF closes reads before dispatch and releases once" {
-    const bodies = [_][]const u8{ "", "body", "x" ** 64 };
+    const bodies = [_][]const u8{ "", "body", @import("test_support").repeat_fixture("x", 64) };
     for (bodies) |data| {
         var fixture = Fixture{};
         try fixture.init(false, data);

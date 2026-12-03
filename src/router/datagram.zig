@@ -67,14 +67,14 @@ pub const Router = struct {
     /// Resolves a registered path without retaining request-owned path storage.
     pub fn find_id(self: *const Router, path: []const u8) ?RouteId {
         for (self.routes[0..self.route_count], 0..) |route, index| {
-            if (std.mem.eql(u8, route.path, path)) return @enumFromInt(index);
+            if (std.mem.eql(u8, route.path, path)) return @fromBackingInt(@intCast(index));
         }
         return null;
     }
 
     /// Rejects identities outside this application's registered route count.
     pub fn get(self: *const Router, id: RouteId) ?Route {
-        const index = @intFromEnum(id);
+        const index = @backingInt(id);
         if (index >= self.route_count) return null;
         return self.routes[index];
     }

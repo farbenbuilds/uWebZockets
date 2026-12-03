@@ -88,7 +88,7 @@ test "negotiate: duplicate coding refusals cannot be undone" {
 }
 
 test "negotiate: coding refusals beyond media entry capacity are honored" {
-    const header = ("unknown, " ** 20) ++ "gzip;q=0, br;q=0, identity;q=0, *;q=1";
+    const header = (@import("test_support").repeat_fixture("unknown, ", 20)) ++ "gzip;q=0, br;q=0, identity;q=0, *;q=1";
     try std.testing.expectEqual(@as(?negotiate.Encoding, null), negotiate.select_encoding(
         header,
         .{ .gzip = true, .br = true },
@@ -156,10 +156,10 @@ test "negotiate: all coding field lines preserve later refusals" {
 }
 
 test "negotiate: coding fields beyond inline header storage preserve refusals" {
-    var names = [_][]const u8{"x-other"} ** 64;
-    var values = [_][]const u8{"ignored"} ** 64;
+    var names = @as([64][]const u8, @splat("x-other"));
+    var values = @as([64][]const u8, @splat("ignored"));
     names[0] = "Accept-Encoding";
-    values[0] = ("unknown, " ** 20) ++ "gzip, br";
+    values[0] = (@import("test_support").repeat_fixture("unknown, ", 20)) ++ "gzip, br";
     const headers = fetch.HeadersView.init_with_extra(
         &names,
         &values,

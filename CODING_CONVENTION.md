@@ -1,6 +1,6 @@
 # µWebZockets Coding Conventions
 
-These conventions adapt the spirit of the Linux Kernel Coding Style to Zig 0.16.0, focusing on pragmatism, performance, and readability.
+These conventions adapt the spirit of the Linux Kernel Coding Style to Zig 0.17.0, focusing on pragmatism, performance, and readability.
 
 ## 1. General Rules
 - **No Emojis**: Emojis are strictly forbidden anywhere in the codebase, including documentation, comments, and commit messages.

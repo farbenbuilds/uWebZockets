@@ -191,7 +191,7 @@ fn config(init: std.process.Init) !uz.sql.Config {
         .password = env.get("PGPASSWORD") orelse "",
         .allow_plaintext = plaintext,
         .tls = if (ca) |path| .{
-            .ca_path = try init.arena.allocator().dupeZ(u8, path),
+            .ca_path = try init.arena.allocator().dupeSentinel(u8, path, 0),
             .server_name = env.get("PGSSLSERVERNAME") orelse "127.0.0.1",
         } else null,
         .statement_cache_entries = 32,

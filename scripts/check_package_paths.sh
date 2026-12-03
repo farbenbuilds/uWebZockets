@@ -27,13 +27,14 @@ package_hash=$(zig fetch "$archive" | tail -n 1)
 
 consumer_dir=$tmp_dir/consumer
 mkdir -p "$consumer_dir"
-cp tests/package_consumer/build.zig tests/package_consumer/main.zig "$consumer_dir/"
+cp tests/package_consumer/build.zig tests/package_consumer/main.zig \
+    tests/package_consumer/proto_only.zig "$consumer_dir/"
 cat > "$consumer_dir/build.zig.zon" <<EOF
 .{
     .name = .package_paths_probe,
     .version = "0.0.0",
     .fingerprint = 0xf93e5743ca333ffa,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .uwebzockets = .{
             .url = "file://$archive",
@@ -44,13 +45,14 @@ cat > "$consumer_dir/build.zig.zon" <<EOF
         "build.zig",
         "build.zig.zon",
         "main.zig",
+        "proto_only.zig",
     },
 }
 EOF
 
 (
     cd "$consumer_dir"
-    zig build check -Doptimize=ReleaseSafe "$@"
+    zig build check -Doptimize=safe "$@"
 )
 
 printf '%s\n' "package .paths covers a clean downstream build"

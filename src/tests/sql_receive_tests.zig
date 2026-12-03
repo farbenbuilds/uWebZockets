@@ -431,9 +431,9 @@ test "sql receive: ReadyForQuery cannot complete before the socket write drains"
     defer fixture.deinit();
     const size: c_int = 2048;
     try std.posix.setsockopt(xev.tcp_fd(fixture.connection.socket), std.posix.SOL.SOCKET, std.posix.SO.SNDBUF, std.mem.asBytes(&size));
-    const sql_text = "x" ** 4095;
+    const sql_text = @import("test_support").repeat_fixture("x", 4095);
     const operation: sql.BoundStatement = .{ .statement = .{ .name = "", .sql = sql_text } };
-    const operations = [_]sql.BoundStatement{operation} ** sql.runtime_types.max_batch_statements;
+    const operations = @as([sql.runtime_types.max_batch_statements]sql.BoundStatement, @splat(operation));
     fixture.query = .{
         .statement = .{ .name = "", .sql = "" },
         .batch = &operations,

@@ -36,7 +36,7 @@ jobs:
           cache-suffix: release
 
       - name: Build compliance server
-        run: nix develop "path:." -c zig build -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build -Doptimize=safe
 
       # Each batch starts a fresh server and writes its own report directory.
       - name: Base protocol cases
@@ -196,7 +196,7 @@ jobs:
           timeout: '1500'
 
       - name: Build Autobahn report verifier
-        run: nix develop "path:." -c zig build autobahn-verify -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build autobahn-verify -Doptimize=safe
 
       - name: Verify exact compliance baseline
         run: >-

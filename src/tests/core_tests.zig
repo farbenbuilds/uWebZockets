@@ -146,6 +146,48 @@ test "core: timer scheduler fires one wheel deadline and drains" {
     try event_loop.xev_loop.run(.until_done);
 }
 
+test "core: scheduler failure prevents later timer arms" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+
+    try std.testing.expectError(error.Unexpected, timer.testing.deliver_scheduler_error(&scheduler, error.Unexpected));
+    try std.testing.expect(!scheduler.active);
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 60_000, &fired, mark_fired);
+    const armed_on_schedule = scheduler.active;
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+    scheduler.start(&event_loop);
+    const armed_on_restart = scheduler.active;
+    try std.testing.expect(scheduler.cancel(&node));
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+
+    try std.testing.expect(!armed_on_schedule);
+    try std.testing.expect(!armed_on_restart);
+    try std.testing.expect(!fired);
+}
+
+test "core: canceled scheduler tick can be started again" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+    try timer.testing.deliver_scheduler_error(&scheduler, error.Canceled);
+    try std.testing.expect(!scheduler.active);
+
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 1, &fired, mark_fired);
+    try loop.run(&event_loop);
+    try std.testing.expect(fired);
+}
+
 test "core: scheduler tick delay stays inside the current second" {
     const ns_per_ms = std.time.ns_per_ms;
     try std.testing.expectEqual(timer.tick_ms, timer.tick_delay_ms(0));
@@ -333,7 +375,7 @@ test "core: accept failures arm and drain a bounded retry timer" {
 }
 
 test "tcp: multipart ring writes preserve order across wrap" {
-    var buffer = [_]u8{0} ** 8;
+    var buffer = @as([8]u8, @splat(0));
     const tail = tcp.copy_parts_to_ring(&buffer, 6, &.{ "ab", "cde" });
 
     try std.testing.expectEqual(@as(usize, 3), tail);
@@ -367,7 +409,7 @@ test "tcp: drained write ring normalizes its head" {
 }
 
 test "tcp: suffix ring copy skips bytes a direct send accepted" {
-    var buffer = [_]u8{0} ** 8;
+    var buffer = @as([8]u8, @splat(0));
     const tail = tcp.copy_parts_suffix_to_ring(&buffer, 6, &.{ "ab", "cde" }, 3);
 
     try std.testing.expectEqual(@as(usize, 0), tail);
@@ -560,7 +602,7 @@ test "tcp: direct batch flush settles websocket backpressure" {
         .behavior = .{ .drain = Drain.on_drain },
     };
 
-    const payload = [_]u8{'x'} ** 300;
+    const payload = @as([300]u8, @splat('x'));
     conn.begin_write_batch();
     try conn.write_data(&payload);
     try std.testing.expect(conn.was_backpressured);
@@ -591,8 +633,8 @@ test "tcp: write batch drains before a pipelined overflow" {
         .write_queue = &ring,
     };
 
-    const first = [_]u8{'a'} ** 40;
-    const second = [_]u8{'b'} ** 40;
+    const first = @as([40]u8, @splat('a'));
+    const second = @as([40]u8, @splat('b'));
     conn.begin_write_batch();
     try conn.write_data(&first);
     try conn.write_data(&second);
@@ -653,7 +695,7 @@ test "tcp: set_nodelay tolerates a reset peer" {
         .family = std.posix.AF.INET,
         .port = 0,
         .addr = std.mem.nativeToBig(u32, 0x7f000001),
-        .zero = [_]u8{0} ** 8,
+        .zero = @as([8]u8, @splat(0)),
     };
     if (std.c.bind(listener_fd, @ptrCast(&address), @sizeOf(@TypeOf(address))) != 0) {
         return error.SkipZigTest;

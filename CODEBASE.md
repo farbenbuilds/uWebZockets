@@ -2,7 +2,7 @@
 
 ## Scope
 
-µWebZockets 2.4.1 is a Zig 0.16.0 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
+µWebZockets 2.6.0 is a Zig 0.17.0 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
 server library with bounded HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
@@ -53,6 +53,12 @@ and [ADR 0013](docs/adr/0013-worker-local-sql.md) for ownership and acceptance l
 allocation-free HTML escaping at render time; it writes escaped text to a
 caller-owned `std.Io.Writer`.
 
+`uz.proto` is a standalone package module, enabled with `-Dproto=true`.
+`uz.grpc` imports it and uses the generic HTTP/2 profile in `src/http2/`.
+`-Dgrpc=true` enables both modules. Per-call buffers are carved from an opt-in
+startup slab, and flow control and terminal output use the connection's write
+queue. [ADR 0025](docs/adr/0025-standalone-protobuf-and-grpc.md)
+
 1. Data is grouped by access pattern. The pool's activity bitmap and the
    router's parallel node arrays are scanned independently from cold fields.
 2. Parsing and transforms are expressed as small functions with explicit input
@@ -83,7 +89,7 @@ factories remain for capacity and platform specialization only.
 ```text
 uWebZockets/
 ├── build.zig                 # thin versioned graph injector
-├── build.zig.zon             # Zig 0.16 package manifest
+├── build.zig.zon             # Zig 0.17 package manifest
 ├── builds/
 │   ├── orchestrator.zig        # target selection and aggregate steps
 │   ├── vendor/
@@ -183,6 +189,10 @@ descriptors through libxev, and runs the loop until every callback is disarmed.
 `src/core/udp.zig` owns its fixed receive buffer, QUIC engine, read, timer,
 cancellation, and close completions as one unit. Only after both transports
 drain are TLS state, QUIC state, the loop, and contiguous slabs released.
+A driving timer fault permanently disarms the scheduler. The application
+drains active services and transports before returning `error.ShutdownIncomplete`
+from `shutdown` or the enclosing `run`. Deinitialization releases the drained
+resources. Ordinary timer cancellation leaves the scheduler healthy.
 
 The registration-to-handler map for native callbacks is in
 [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle).
@@ -458,14 +468,9 @@ deterministically, and defines native and musl compile checks. `build.zig.zon`
 pins zslay, libxev, BoringSSL, lsquic, ls-qpack, ls-hpack, libdeflate, and zlib
 by immutable URL or commit plus Zig package hash.
 
-Dependency provenance follows the [fork policy](docs/dependency_forks.md).
-`build.zig.zon` pins `farbenbuilds/libxev` at
-`c49f6dfb83038c146232472c063e4b2681d098d8` on `uwz/zig-0.16` with XEV-001
-through XEV-005, and `farbenbuilds/lsquic` at
-`85bd081c9103c077a7cc98271d09334d0f1043d4` on `uwz/main` with LSQ-001 and
-LSQ-002. The h1spec submodule points at
-`999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main` with H1S-001.
-`patches/` and `vendor/lsquic_overlay` are deleted;
+The [fork policy](docs/dependency_forks.md) records the current libxev, lsquic,
+and h1spec pins, integration branches, and patch ledger.
+`patches/` and `vendor/lsquic_overlay` are deleted.
 `scripts/check_dependency_forks.sh` checks all pins, dependency views, remote
 commits, and the reviewed mirror records in `scripts/dependency_mirrors.env`.
 `--exact-mirrors` additionally requires live upstream equality and runs on
@@ -484,17 +489,19 @@ edge that orders vendor builds without nesting dependency archives. The fixture
 catches package-root and exported-name drift.
 The build rejects any non-object member in the µWebZockets static archive.
 
-Unit tests live only under `src/tests/`; `src/tests/main.zig` imports every
-test file for `zig build test`. Its `fuzz_main.zig` Smith corpus also serves as
-the dedicated root for extended `zig build fuzz` runs. Six
+Unit tests live under `src/tests/`. `zig build test` runs the core suite from
+`main.zig` and the independent Protobuf and gRPC test roots. The core suite's
+`fuzz_main.zig` Smith corpus also serves as the root for extended
+`zig build fuzz` runs. Nine
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
-QUIC/WebTransport packet boundaries, query parsing, cookie parsing, and
-incremental multipart parsing. `oss-fuzz/build.sh` links them with the
+QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
+incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,
+and gRPC framing. `oss-fuzz/build.sh` links them with the
 Google-provided fuzzing engine, while `zig build oss-fuzz-smoke` exercises
 fixed local seeds. The reusable ClusterFuzzLite gate runs the OSS-Fuzz builder,
-bad-build validation, and bounded execution for all six targets without
+bad-build validation, and bounded execution for all nine targets without
 assuming hosted-service enrollment. It advertises address builds only: Zig
-objects carry sanitizer coverage and `ReleaseSafe` checks, while the separate
+objects carry sanitizer coverage and `safe` checks, while the separate
 library sanitizer matrix instruments the C/C++ graph with ASan/UBSan/MSan.
 
 ## Supported and internal API

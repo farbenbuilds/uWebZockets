@@ -54,7 +54,7 @@ test "udp: segmented send preserves two equal datagrams" {
         .family = std.posix.AF.INET,
         .port = 0,
         .addr = std.mem.nativeToBig(u32, 0x7f000001),
-        .zero = [_]u8{0} ** 8,
+        .zero = @as([8]u8, @splat(0)),
     };
     if (std.c.bind(
         receiver,

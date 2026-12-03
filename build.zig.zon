@@ -1,8 +1,8 @@
 .{
     .name = .uWebZockets,
-    .version = "2.4.1",
+    .version = "2.6.0",
     .fingerprint = 0xbbf152173cd23d48,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // farbenbuilds/zslay
         .zslay = .{
@@ -10,12 +10,12 @@
             .hash = "zslay-0.2.1-OB-IfBl0AQCHCIVUH0AbAjErcCG_LNkaLp8Gz1BUXnoy",
         },
 
-        // farbenbuilds/libxev — downstream integration branch uwz/zig-0.16.
-        // Base 9ce8e8e6ff89e583258a7f8e7adeeeaeae8611bf plus XEV-001 through
-        // XEV-005.
+        // farbenbuilds/libxev — downstream integration branch uwz/zig-0.17.
+        // Base 451a2bc03644c2b70fb28a808313d12989bfa8e3 plus XEV-001 through
+        // XEV-005 and XEV-009.
         .libxev = .{
-            .url = "git+https://github.com/farbenbuilds/libxev#c49f6dfb83038c146232472c063e4b2681d098d8",
-            .hash = "libxev-0.0.0-86vtcxpPFAA24HJL5_3vLiEzmdArsxVM5YtX91O6hGPt",
+            .url = "git+https://github.com/farbenbuilds/libxev#b2b9304825fc8fe3c42a32d5308a554633bc8abf",
+            .hash = "libxev-0.0.0-86vtc6VOFABwZi_Ea4unIF6d1y6aFMKSFhRWq1WoaHwW",
         },
 
         // google/boringssl — Google LLC
@@ -29,8 +29,8 @@
         // Base v4.10.2 (a9616720af78b9aab895145c1792d5305c480ae8)
         // plus LSQ-001 and LSQ-002.
         .lsquic = .{
-            .url = "git+https://github.com/farbenbuilds/lsquic#85bd081c9103c077a7cc98271d09334d0f1043d4",
-            .hash = "N-V-__8AAHTbZwBjupXTEP40_CyE44mVS7bxW8RVOJfVt5eC",
+            .url = "git+https://github.com/farbenbuilds/lsquic#e09014948172e96666c9f7a450bfcdfde834d7bb",
+            .hash = "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ",
         },
 
         // litespeedtech/ls-qpack — LiteSpeed Technologies Inc.

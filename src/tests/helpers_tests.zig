@@ -117,7 +117,7 @@ test "helpers: status line covers every declared code with canonical numbers" {
     for (codes) |code| {
         const line = status.line(code);
         var prefix_buffer: [8]u8 = undefined;
-        const prefix = try std.fmt.bufPrint(&prefix_buffer, "{d} ", .{@intFromEnum(code)});
+        const prefix = try std.fmt.bufPrint(&prefix_buffer, "{d} ", .{@backingInt(code)});
         try std.testing.expect(std.mem.startsWith(u8, line, prefix));
         try std.testing.expect(line.len > prefix.len);
         for (line) |byte| {
@@ -137,8 +137,8 @@ test "helpers: status lines match canonical reason phrases at category boundarie
     try std.testing.expectEqualStrings("500 Internal Server Error", status.line(.internal_server_error));
     try std.testing.expectEqualStrings("504 Gateway Timeout", status.line(.gateway_timeout));
 
-    try std.testing.expectEqual(@as(u16, 404), @intFromEnum(status.StatusCode.not_found));
-    try std.testing.expectEqual(@as(u16, 503), @intFromEnum(status.StatusCode.service_unavailable));
+    try std.testing.expectEqual(@as(u16, 404), @backingInt(status.StatusCode.not_found));
+    try std.testing.expectEqual(@as(u16, 503), @backingInt(status.StatusCode.service_unavailable));
 }
 
 test "helpers: error render writes the canonical JSON shape" {

@@ -137,7 +137,7 @@ test "oversized records are dropped instead of corrupting the log" {
     sink.enable(testing.io, file);
     defer file.close(testing.io);
 
-    const oversized = "x" ** (dev_log.capacity + 1);
+    const oversized = @import("test_support").repeat_fixture("x", (dev_log.capacity + 1));
     sink.record(.{
         .timestamp_ms = 0,
         .level = .info,
@@ -156,7 +156,7 @@ test "a burst of records is written without dropping any record" {
     var sink = dev_log.Sink{};
     sink.enable(testing.io, file);
 
-    const path = "a" ** 120;
+    const path = @import("test_support").repeat_fixture("a", 120);
     var index: usize = 0;
     while (index < 100) : (index += 1) {
         sink.record(.{
@@ -203,10 +203,9 @@ test "record_metrics renders every registry slot exactly once" {
     );
     defer testing.allocator.free(contents);
 
-    const slot_fields = @typeInfo(metrics.Slot).@"enum".fields;
+    const slot_fields = comptime std.meta.tags(metrics.Slot);
     try testing.expectEqual(@as(usize, slot_fields.len), std.mem.count(u8, contents, "\n"));
-    inline for (slot_fields) |field| {
-        const slot: metrics.Slot = @enumFromInt(field.value);
+    inline for (slot_fields) |slot| {
         try testing.expect(std.mem.find(u8, contents, metrics.metric_name(slot)) != null);
     }
     try testing.expect(std.mem.find(u8, contents, "uwz_http_requests_total\x1b[0m 3") != null);
@@ -348,7 +347,7 @@ test "render_ready writes the Vite-style startup summary" {
         .port = 3000,
     });
     try testing.expectEqualStrings(
-        "  \x1b[1m\x1b[93mµWebZockets\x1b[0m \x1b[2mv2.4.1\x1b[0m  " ++
+        "  \x1b[1m\x1b[93mµWebZockets\x1b[0m \x1b[2mv2.6.0\x1b[0m  " ++
             "\x1b[2mready in\x1b[0m \x1b[32m4.2 ms\x1b[0m\n\n" ++
             "  \x1b[32m→\x1b[0m \x1b[1m\x1b[36mLocal:  \x1b[0m " ++
             "\x1b[36mhttp://127.0.0.1:3000/\x1b[0m\n\n",

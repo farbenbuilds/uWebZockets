@@ -186,10 +186,10 @@ fn lower_method(method: HttpMethod) []const u8 {
     };
 }
 
-const method_count = @typeInfo(HttpMethod).@"enum".fields.len;
+const method_count = std.meta.tags(HttpMethod).len;
 const concrete_methods = [_]HttpMethod{ .get, .head, .post, .put, .delete, .patch, .options, .trace, .query };
 const all_method_mask: u16 = ((@as(u16, 1) << method_count) - 1) &
-    ~(@as(u16, 1) << @intFromEnum(HttpMethod.any));
+    ~(@as(u16, 1) << @backingInt(HttpMethod.any));
 
 /// Result of exact or parameterized route selection.
 pub const RouteMatch = struct {
@@ -222,7 +222,7 @@ pub const max_middleware = default_max_middleware;
 pub const max_pattern_routes = default_max_pattern_routes;
 
 const null_node: u16 = std.math.maxInt(u16);
-const empty_handlers = [_]?RouteHandler{null} ** method_count;
+const empty_handlers = @as([method_count]?RouteHandler, @splat(null));
 /// Smallest static-route index size; keeps tiny capacity sets probeable.
 const min_static_index_size: usize = 16;
 
@@ -591,6 +591,8 @@ pub const DefaultBundle = Bundle(default_capacities);
 
 /// Allocation-free radix router over caller-provided storage.
 pub const Router = struct {
+    /// Shared worker resource bound when the TCP listener is armed.
+    sse_pool: ?*@import("../http/sse.zig").Pool = null,
     route_storage: []u8 = &.{},
     /// Largest accepted route path length, copied from `Storage`.
     max_route_path_size: usize = radix_pattern.max_route_path_size,
@@ -788,7 +790,7 @@ pub const Router = struct {
         );
         if (pattern.dynamic) {
             const route = try self.get_or_add_pattern(path, pattern);
-            const method_index = @intFromEnum(method);
+            const method_index = @backingInt(method);
             if (route.handlers[method_index] != null) return error.RouteAlreadyRegistered;
             route.handlers[method_index] = handler;
             self.record_route(path, method, false);
@@ -796,7 +798,7 @@ pub const Router = struct {
         }
 
         const node = try self.insert_path(path);
-        const method_index = @intFromEnum(method);
+        const method_index = @backingInt(method);
         if (self.http_handlers[node][method_index] != null) return error.RouteAlreadyRegistered;
 
         self.http_handlers[node][method_index] = handler;
@@ -1315,13 +1317,13 @@ pub const Router = struct {
     }
 
     fn allowed_method_mask(self: *const Router, node: u16) u16 {
-        if (self.http_handlers[node][@intFromEnum(HttpMethod.any)] != null) {
+        if (self.http_handlers[node][@backingInt(HttpMethod.any)] != null) {
             return all_method_mask;
         }
 
         var mask: u16 = 0;
         for (concrete_methods) |method| {
-            if (self.http_handlers[node][@intFromEnum(method)] == null) continue;
+            if (self.http_handlers[node][@backingInt(method)] == null) continue;
             mask |= method_bit(method);
             if (method == .get) mask |= method_bit(.head);
         }
@@ -1356,16 +1358,16 @@ fn select_handler(
 ) ?RouteHandler {
     if (selection == .explicit) {
         const selected = method orelse return null;
-        return handlers[@intFromEnum(selected)];
+        return handlers[@backingInt(selected)];
     }
     var handler: ?RouteHandler = null;
     if (method) |known_method| {
-        handler = handlers[@intFromEnum(known_method)];
+        handler = handlers[@backingInt(known_method)];
         if (handler == null and known_method == .head) {
-            handler = handlers[@intFromEnum(HttpMethod.get)];
+            handler = handlers[@backingInt(HttpMethod.get)];
         }
     }
-    if (handler == null) handler = handlers[@intFromEnum(HttpMethod.any)];
+    if (handler == null) handler = handlers[@backingInt(HttpMethod.any)];
     return handler;
 }
 
@@ -1388,11 +1390,11 @@ fn allowed_handler_mask(
     handlers: *const [method_count]?RouteHandler,
     has_websocket: bool,
 ) u16 {
-    if (handlers[@intFromEnum(HttpMethod.any)] != null) return all_method_mask;
+    if (handlers[@backingInt(HttpMethod.any)] != null) return all_method_mask;
 
     var mask: u16 = 0;
     for (concrete_methods) |method| {
-        if (handlers[@intFromEnum(method)] == null) continue;
+        if (handlers[@backingInt(method)] == null) continue;
         mask |= method_bit(method);
         if (method == .get) mask |= method_bit(.head);
     }
@@ -1499,5 +1501,5 @@ fn capture_pattern(pattern: []const u8, path: []const u8, request: *Request) !vo
 
 fn method_bit(method: HttpMethod) u16 {
     std.debug.assert(method != .any);
-    return @as(u16, 1) << @as(u4, @intCast(@intFromEnum(method)));
+    return @as(u16, 1) << @as(u4, @intCast(@backingInt(method)));
 }

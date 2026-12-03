@@ -20,6 +20,7 @@ const examples = [_]Example{
     .{ .name = "shared_nothing_cluster", .source = "examples/shared_nothing_cluster.zig", .description = "Run the shared-nothing worker group example" },
     .{ .name = "tls_cluster", .source = "examples/tls_cluster.zig", .description = "Run the TLS-enabled worker group example" },
     .{ .name = "delay_server", .source = "examples/delay_server.zig", .description = "Run the async /delay timing-wheel example" },
+    .{ .name = "sse_tokens", .source = "examples/sse_tokens.zig", .description = "Run the Server-Sent Events token stream example" },
 };
 
 const sql_examples = [_]Example{
@@ -31,13 +32,24 @@ const sql_examples = [_]Example{
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     module: *std.Build.Module,
     sanitizer: sanitizers.Config,
     sql_config: sql.Config,
+    xev: *std.Build.Module,
 ) void {
     for (examples) |example| {
         _ = add_example(b, target, optimize, module, sanitizer, example);
+    }
+    if (target.result.os.tag == .linux) {
+        const benchmark = add_example(b, target, optimize, module, sanitizer, .{
+            .name = "sse_benchmark",
+            .source = "examples/sse_benchmark.zig",
+            .description = "Run the TLS SSE delivery benchmark server",
+        });
+        benchmark.root_module.addImport("xev", xev);
+        const compile = b.step("sse-benchmark-server", "Install the TLS SSE delivery benchmark server");
+        compile.dependOn(&b.addInstallArtifact(benchmark, .{}).step);
     }
     const sql_compile = b.step("sql-examples", "Compile enabled SQL examples without starting their servers");
     if (!sql_config.enabled) return;
@@ -57,7 +69,7 @@ pub fn inject(
 fn add_example(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     module: *std.Build.Module,
     sanitizer: sanitizers.Config,
     example: Example,

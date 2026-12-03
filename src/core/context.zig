@@ -18,7 +18,7 @@ pub fn bitset_pool(comptime T: type, comptime capacity: usize) type {
         storage: [capacity]T = undefined,
 
         // bitset tracking which slots are available (1) or active (0).
-        available_mask: std.StaticBitSet(capacity) = std.StaticBitSet(capacity).initFull(),
+        available_mask: std.StaticBitSet(capacity) = .full,
 
         /// Initializes every slot as available.
         pub fn init() Self {

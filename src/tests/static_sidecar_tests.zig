@@ -785,7 +785,7 @@ test "static sidecars: large selected encoding retains the legacy target scratch
     defer fixture.deinit();
     try create_file(fixture.tmp.dir, "asset.txt", identity, timestamp);
     // A valid gzip extra field keeps the same decoded bytes above the 64-byte scratch.
-    const large_gzip = gzip[0..3] ++ "\x04" ++ gzip[4..10] ++ "\x40\x00UW\x3c\x00" ++ ("0" ** 60) ++ gzip[10..];
+    const large_gzip = gzip[0..3] ++ "\x04" ++ gzip[4..10] ++ "\x40\x00UW\x3c\x00" ++ (@import("test_support").repeat_fixture("0", 60)) ++ gzip[10..];
     try create_file(fixture.tmp.dir, "asset.txt.gz", large_gzip, timestamp);
     var request = request_for("GET", "asset.txt", "gzip,identity;q=0");
     var capture = FileCapture{};

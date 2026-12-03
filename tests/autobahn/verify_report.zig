@@ -82,7 +82,7 @@ const ReportError = error{
 };
 
 const MergeState = struct {
-    seen: std.StaticBitSet(expected_total) = std.StaticBitSet(expected_total).initEmpty(),
+    seen: std.bit_set.Static(expected_total) = .empty,
     case_count: usize = 0,
 };
 

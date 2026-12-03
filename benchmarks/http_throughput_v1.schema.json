@@ -69,6 +69,12 @@
         "build_optimize": {
           "const": "ReleaseFast"
         },
+        "candidate_build_optimize": {
+          "enum": ["ReleaseFast", "fast"]
+        },
+        "baseline_build_optimize": {
+          "enum": ["ReleaseFast", "fast"]
+        },
         "server_binary": {
           "const": "hello_world"
         },
@@ -151,6 +157,7 @@
       "required": ["zig_version", "nix_version", "wrk_version"],
       "properties": {
         "zig_version": { "type": "string", "minLength": 1 },
+        "baseline_zig_version": { "type": "string", "minLength": 1 },
         "nix_version": { "type": "string", "minLength": 1 },
         "wrk_version": { "type": "string", "minLength": 1 }
       }

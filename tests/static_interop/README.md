@@ -32,7 +32,7 @@ directory, or artifacts beneath the source. It builds only this consumer:
 ```sh
 nix develop --no-write-lock-file /tmp/uwz-static-saved --command bash -c '
   cd /tmp/uwz-static-saved/tests/static_interop
-  zig build -j2 -Doptimize=ReleaseSafe --summary all
+  zig build -j2 -Doptimize=safe --summary all
 '
 ```
 
@@ -43,7 +43,7 @@ and Brotli decoder features are mandatory. The checked-in client flake pins
 Nixpkgs `d57af924f160a5084293c71c2043f058bd1cdb60`. Ordinary system curl is not
 a substitute. `run.sh` retains each exact command and exit, source revision,
 Git tree, submodule identities, manifest/flake/harness hashes, actual client
-version output, and the built server hash. The build mode is ReleaseSafe.
+version output, and the built server hash. The build mode is `safe`.
 
 Translate-C/native compilation and loopback execution require the demonstrated
 sandbox escalation in this workspace. Do not interpret an empty log or a

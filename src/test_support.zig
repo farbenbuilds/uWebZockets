@@ -2,12 +2,14 @@ pub const fuzz_http_body = @import("fuzz_support.zig").fuzz_http_body;
 pub const streaming_request = @import("http/streaming_request.zig");
 pub const request_body = @import("http/request_body.zig");
 pub const public_api = @import("root.zig");
+pub const CApp = @import("c_api/types.zig").CApp;
 /// Public aliases keep example tests within the existing production type graph.
 pub const Request = public_api.Request;
 pub const AsyncResponse = public_api.AsyncResponse;
 pub const Server = public_api.Server;
 pub const ServerConfig = public_api.ServerConfig;
 pub const ConfiguredAppWithTimeout = public_api.ConfiguredAppWithTimeout;
+pub const http2_profile = public_api.http2_profile;
 pub const modules = public_api.modules;
 /// The SQL example compiles against this test module and needs the public template alias.
 pub const template = public_api.template;
@@ -18,6 +20,7 @@ pub const sql = if (@import("module_options").sql) @import("sql/root.zig") else 
 pub const sql_sqlite = if (@import("module_options").sqlite) @import("sql/sqlite.zig") else struct {};
 pub const sql_migrate_sqlite = if (@import("module_options").sqlite) @import("sql/migrate_sqlite.zig") else struct {};
 pub const context = @import("core/context.zig");
+pub const xev = @import("xev");
 pub const loop = @import("core/loop.zig");
 pub const pool = @import("core/pool.zig");
 pub const tcp = @import("core/tcp.zig");
@@ -42,6 +45,7 @@ pub const http_parser = @import("http/parser.zig");
 pub const http_body_decoder = @import("http/body_decoder.zig");
 pub const http_request = @import("http/request.zig");
 pub const http_response = @import("http/response.zig");
+pub const sse = @import("http/sse.zig");
 pub const fetch = @import("http/fetch.zig");
 pub const client = @import("client/client.zig");
 pub const streams = @import("http/streams.zig");
@@ -114,3 +118,5 @@ pub const crypto_subtle = @import("crypto/subtle.zig");
 pub const shared_memory = @import("ffi/shared_memory.zig");
 pub const multipart_streaming_fuzz = @import("fuzz_support.zig").multipart_streaming;
 pub const multipart_sink = @import("http/multipart_sink.zig");
+
+pub const repeat_fixture = @import("fuzz/repeat_fixture.zig").repeat_fixture;

@@ -1,7 +1,7 @@
 //! Microservice preset: small JSON payloads with a bounded connection pool.
 //!
 //! Build and run:
-//!   zig build basic_microservice -Doptimize=ReleaseSafe
+//!   zig build basic_microservice -Doptimize=safe
 //!   curl -s http://127.0.0.1:3000/health
 //!   curl -s -X POST http://127.0.0.1:3000/echo -d '{"ping":true}'
 //!   curl -s 'http://127.0.0.1:3000/search?q=zig&page=2'

@@ -28,7 +28,7 @@ host/backend cohort and must not be compared with Linux results.
 
 ## Cohorts
 
-Every run builds a server at `-Doptimize=ReleaseFast` and runs one of three
+Every run builds a server at `-Doptimize=fast` and runs one of three
 configurations. A changed configuration is a new cohort; never combine rows
 from different cohorts into one ratio.
 
@@ -68,7 +68,7 @@ development certificates.
 | Protocol | HTTP/2 over TLS 1.3 (`h2` ALPN), keep-alive |
 | Request | `GET /` with no body, no query, no extra headers beyond h2load defaults |
 | Response | `200` with exact body `hello from a TLS worker group` |
-| Server build | `-Doptimize=ReleaseFast` |
+| Server build | `-Doptimize=fast` |
 | Result schema | 2 (`SCHEMA_VERSION` in the environment file) |
 
 `h2load` is the generator because it is the tool the arena profile uses and it
@@ -136,7 +136,7 @@ different systems into one ratio.
 
 ```sh
 # In the checkout under test, inside the pinned Nix shell:
-zig build -Doptimize=ReleaseFast
+zig build -Doptimize=fast
 
 export SSL_CERT_FILE=/path/to/local-ca.pem
 export UWZ_MODE=tls-cluster
@@ -148,7 +148,7 @@ scripts/benchmark_h2_tls.sh tls_cluster ./zig-out/bin/tls_cluster \
     /tmp/h2-results https://127.0.0.1:8443/
 ```
 
-On macOS, use Zig 0.16.0, `h2load` from nghttp2 1.69.0 or newer, `curl`,
+On macOS, use Zig 0.17.0, `h2load` from nghttp2 1.69.0 or newer, `curl`,
 `lsof`, and a local CA-signed PEM certificate with `SSL_CERT_FILE` set to that
 CA. On Linux, provide `ss` (iproute2) or `lsof` so the runner can verify the
 listener owner. The runner records the native backend and available CPU
@@ -180,6 +180,19 @@ runner refuses an unknown backend, writes the per-cohort medians to
 the final shutdown scan, and keeps platform-specific CPU observations in the
 schema-version-2 sampler TSV.
 
+To run the two cluster modes back to back on one host, set `SSL_CERT_FILE`,
+`UWZ_TLS_CERT`, and `UWZ_TLS_KEY`, then use a fresh output directory.
+
+```sh
+sh scripts/benchmark_h2_clusters.sh ./zig-out/bin/tls_cluster /tmp/h2-cluster-results
+```
+
+The wrapper uses four workers by default and records the server binary hash
+and both fork pins. For a development build using local fork commits, pass
+their full hashes in `UWZ_LIBXEV_REVISION` and `UWZ_LSQUIC_REVISION`.
+Each mode has its own transcript, raw measurements, and status. A failed
+mode makes the command exit nonzero after the other mode has run.
+
 ## Committed artifact policy
 
 The runner writes one file per sample for local analysis. Do not commit those
@@ -192,6 +205,13 @@ convention gate, rejects archives and unarchived `.txt`, `.log`, `.tsv`, or
 manifest, and verifies the manifest.
 
 ## Current status
+
+The 2.5.5 Linux preview completed all 60 plaintext and TLS cluster samples on
+io_uring with zero request failures. The record includes throughput, p99
+spread, RSS, and shutdown status. The native macOS matrix awaits the published
+fork pins. [2.5.5 Linux measurements](results/h2_tls_scaling_v1/2026_12_03/README.md)
+
+### Historical 1.9.0 measurements
 
 The contract, runner, and controls ship with the 1.8.9 declared-limits work.
 The 1.9.0 characterization ran the full 64-2,048 connection sweep on a shared

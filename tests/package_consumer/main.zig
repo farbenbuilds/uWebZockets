@@ -1,4 +1,4 @@
-//! Compiles the README Quick Start snippet against the package module surface.
+//! Compiles the README Quick Start and streaming APIs against the package.
 //!
 //! `zig build check` proves a downstream consumer can fetch the package,
 //! import `uWebZockets`, and build a real `App` with a route, listener, and
@@ -9,6 +9,36 @@ const uz = @import("uWebZockets");
 
 fn hello(_: *uz.Request, res: *uz.Response) void {
     res.end_with_headers_best_effort("200 OK", "Content-Type: text/plain; charset=utf-8\r\n", "hello from a dependency");
+}
+
+fn legacy_events(_: *uz.Request, response: *uz.Response) void {
+    var events = response.sse() catch |err| {
+        std.log.err("begin legacy SSE: {s}", .{@errorName(err)});
+        return;
+    };
+    defer events.close() catch |err| std.log.err("close legacy SSE: {s}", .{@errorName(err)});
+    events.send_event("token", "hello") catch |err| {
+        std.log.err("send legacy SSE event: {s}", .{@errorName(err)});
+        return;
+    };
+    events.heartbeat() catch |err| std.log.err("send legacy SSE heartbeat: {s}", .{@errorName(err)});
+}
+
+fn session_events(request: *uz.Request, response: *uz.Response) void {
+    const events: uz.SseSession = response.begin_sse(request, .{}) catch |err| {
+        std.log.err("begin SSE session: {s}", .{@errorName(err)});
+        response.end_best_effort("503 Service Unavailable", "SSE session unavailable");
+        return;
+    };
+    defer events.close();
+    _ = events.send_event("token", "hello", "1") catch |err| {
+        std.log.err("send SSE event: {s}", .{@errorName(err)});
+        return;
+    };
+    _ = events.send_comment("keep-alive") catch |err| {
+        std.log.err("send SSE comment: {s}", .{@errorName(err)});
+        return;
+    };
 }
 
 /// Compiles the documented cluster lifecycle without starting a server.
@@ -322,10 +352,15 @@ pub fn main(init: std.process.Init) !void {
         try cluster_surface(init, std.heap.page_allocator);
     }
 
-    var app = try uz.App(128).init(init.io);
+    var app = try uz.App(128).init_configured(init.io, std.heap.page_allocator, .{
+        .max_connections = 128,
+        .max_sse_sessions = 4,
+    });
     defer app.deinit();
 
     _ = try app.get("/", hello);
+    _ = try app.get("/events/legacy", legacy_events);
+    _ = try app.get("/events", session_events);
     try app.listen("0.0.0.0", 3000);
     try app.run();
 }

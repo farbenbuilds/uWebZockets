@@ -38,7 +38,7 @@ jobs:
           deno-version: v2.9.4
 
       - name: Build compliance server
-        run: nix develop "path:." -c zig build -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build -Doptimize=safe
 
       - name: Start compliance server
         shell: bash

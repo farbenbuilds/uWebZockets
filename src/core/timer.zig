@@ -124,6 +124,7 @@ pub const Scheduler = struct {
     loop: ?*xev.Loop = null,
     active: bool = false,
     stopping: bool = false,
+    failed: bool = false,
 
     /// Creates a scheduler anchored to the current monotonic millisecond.
     pub fn init(io: std.Io) !Scheduler {
@@ -196,47 +197,53 @@ pub const Scheduler = struct {
     /// Arms the one driving timer when deadlines exist.
     fn arm(self: *Scheduler) void {
         const loop = self.loop orelse return;
-        self.arm_on(loop, &self.completion);
-    }
-
-    fn arm_on(self: *Scheduler, loop: *xev.Loop, completion: *xev.Completion) void {
-        std.debug.assert(completion == &self.completion);
-        if (self.stopping or self.active) return;
+        if (self.failed or self.stopping or self.active) return;
         if (self.wheel.next_deadline() == null) return;
         self.active = true;
         const now_ns: u64 = @intCast(@max(
             std.Io.Clock.now(.awake, self.io).nanoseconds,
             0,
         ));
-        self.timer.run(loop, completion, tick_delay_ms(now_ns), Scheduler, self, on_tick);
+        self.timer.run(loop, &self.completion, tick_delay_ms(now_ns), Scheduler, self, on_tick);
     }
 
     fn on_tick(
         user_data: ?*Scheduler,
         loop: *xev.Loop,
         completion: *xev.Completion,
-        result: anyerror!void,
+        result: xev.Timer.RunError!void,
     ) xev.CallbackAction {
         const self = user_data.?;
+        std.debug.assert(loop == self.loop and completion == &self.completion);
+        self.finish_tick(result) catch |err| log.err("timer wheel error: {}", .{err});
+        return .disarm;
+    }
+
+    fn finish_tick(self: *Scheduler, result: xev.Timer.RunError!void) xev.Timer.RunError!void {
+        std.debug.assert(self.active);
         result catch |err| {
             self.active = false;
-            if (err != error.Canceled) log.err("timer wheel error: {}", .{err});
-            return .disarm;
+            if (err == error.Canceled) return;
+            self.failed = true;
+            return err;
         };
-        if (self.stopping) {
-            self.active = false;
-            return .disarm;
-        }
-        self.wheel.advance(self.current_time_ms());
+        if (!self.stopping) self.wheel.advance(self.current_time_ms());
         // The timer completion is dead when its callback runs. Clear the active
         // guard before reuse so a deadline scheduled during advance cannot arm
         // a second completion, then arm the next relative tick once.
         self.active = false;
-        if (self.stopping or self.wheel.next_deadline() == null) return .disarm;
-        self.arm_on(loop, completion);
-        return .disarm;
+        self.arm();
     }
 };
+
+/// Exercises errors the timer watcher cannot request through its public API.
+pub const testing = if (@import("builtin").is_test) struct {
+    pub fn deliver_scheduler_error(scheduler: *Scheduler, err: xev.Timer.RunError) xev.Timer.RunError!void {
+        std.debug.assert(!scheduler.active);
+        scheduler.active = true;
+        return scheduler.finish_tick(err);
+    }
+} else void;
 
 /// Arms `node` on `scheduler` to invoke `resume` after `delay_ms`.
 pub fn sleep(

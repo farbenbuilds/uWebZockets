@@ -135,17 +135,17 @@ pub fn stream_slab(comptime capacity: usize) type {
         const null_index = std.math.maxInt(u16);
 
         /// Stream IDs indexed by slot; callers must not mutate them.
-        stream_ids: [capacity]u32 = .{0} ** capacity,
+        stream_ids: [capacity]u32 = @splat(0),
         /// Lifecycle state parallel to `stream_ids`.
-        states: [capacity]StreamState = .{.idle} ** capacity,
+        states: [capacity]StreamState = @splat(.idle),
         /// Inbound windows parallel to `stream_ids`.
-        receive_windows: [capacity]i64 = .{default_window_size} ** capacity,
+        receive_windows: [capacity]i64 = @splat(default_window_size),
         /// Outbound windows parallel to `stream_ids`.
-        send_windows: [capacity]i64 = .{default_window_size} ** capacity,
+        send_windows: [capacity]i64 = @splat(default_window_size),
         /// Embedded freelist links initialized by `init`.
         next_free: [capacity]u16 = undefined,
         /// Slot occupancy flags parallel to `stream_ids`.
-        active: [capacity]bool = .{false} ** capacity,
+        active: [capacity]bool = @splat(false),
         /// Head of the freelist, or an internal sentinel when full.
         free_head: u16 = 0,
         /// Number of occupied slots.
@@ -385,7 +385,7 @@ pub fn connection(comptime max_streams: usize) type {
         /// Ordinarily closed stream whose block still needs CONTINUATION.
         closed_continuation_stream_id: ?u32 = null,
         /// Recently locally reset stream IDs retained for bounded race handling.
-        local_reset_stream_ids: [max_streams]u32 = .{0} ** max_streams,
+        local_reset_stream_ids: [max_streams]u32 = @splat(0),
         /// Next local-reset tombstone slot to replace.
         local_reset_cursor: u16 = 0,
         /// Number of validated client-preface bytes.
@@ -432,26 +432,26 @@ pub fn connection(comptime max_streams: usize) type {
             const payload = frame[9..];
 
             if (self.continuation_stream_id) |stream_id| {
-                if (header.frame_type != @intFromEnum(FrameType.continuation) or
+                if (header.frame_type != @backingInt(FrameType.continuation) or
                     header.stream_id != stream_id)
                 {
                     return error.ExpectedContinuation;
                 }
-            } else if (header.frame_type == @intFromEnum(FrameType.continuation)) {
+            } else if (header.frame_type == @backingInt(FrameType.continuation)) {
                 return error.UnexpectedContinuation;
             }
 
             return switch (header.frame_type) {
-                @intFromEnum(FrameType.data) => self.receive_data(header, payload),
-                @intFromEnum(FrameType.headers) => self.receive_headers(header, payload),
-                @intFromEnum(FrameType.priority) => receive_priority(header, payload),
-                @intFromEnum(FrameType.rst_stream) => self.receive_reset(header, payload),
-                @intFromEnum(FrameType.settings) => self.receive_settings(header, payload),
-                @intFromEnum(FrameType.push_promise) => error.ClientPushPromise,
-                @intFromEnum(FrameType.ping) => receive_ping(header, payload),
-                @intFromEnum(FrameType.goaway) => self.receive_goaway(header, payload),
-                @intFromEnum(FrameType.window_update) => self.receive_window_update(header, payload),
-                @intFromEnum(FrameType.continuation) => self.receive_continuation(header, payload),
+                @backingInt(FrameType.data) => self.receive_data(header, payload),
+                @backingInt(FrameType.headers) => self.receive_headers(header, payload),
+                @backingInt(FrameType.priority) => receive_priority(header, payload),
+                @backingInt(FrameType.rst_stream) => self.receive_reset(header, payload),
+                @backingInt(FrameType.settings) => self.receive_settings(header, payload),
+                @backingInt(FrameType.push_promise) => error.ClientPushPromise,
+                @backingInt(FrameType.ping) => receive_ping(header, payload),
+                @backingInt(FrameType.goaway) => self.receive_goaway(header, payload),
+                @backingInt(FrameType.window_update) => self.receive_window_update(header, payload),
+                @backingInt(FrameType.continuation) => self.receive_continuation(header, payload),
                 else => .ignored,
             };
         }
@@ -523,6 +523,13 @@ pub fn connection(comptime max_streams: usize) type {
                 increment,
             );
             return increment;
+        }
+
+        /// Replenishes a stream after its consumer accepts DATA. Connection
+        /// credit is independent so a paused stream cannot pin its siblings.
+        pub fn restore_stream_receive_credit(self: *Self, index: u16, amount: u32) !void {
+            if (index >= max_streams or !self.streams.active[index]) return error.StreamClosed;
+            self.streams.receive_windows[index] = try add_window(self.streams.receive_windows[index], amount);
         }
 
         /// Closes the local side and releases a fully closed stream slot.
@@ -745,10 +752,12 @@ pub fn connection(comptime max_streams: usize) type {
             if (flow_length > self.connection_receive_window) {
                 return error.ConnectionFlowControlError;
             }
-            if (flow_length > self.streams.receive_windows[index]) {
+            // Even DATA rejected at stream scope uses connection credit.
+            // An empty DATA frame can also end a stream with a negative window.
+            self.connection_receive_window -= flow_length;
+            if (flow_length != 0 and flow_length > self.streams.receive_windows[index]) {
                 return error.StreamFlowControlError;
             }
-            self.connection_receive_window -= flow_length;
             self.streams.receive_windows[index] -= flow_length;
             return .{ .data = .{
                 .stream_index = index,
@@ -795,7 +804,9 @@ pub fn connection(comptime max_streams: usize) type {
                     else => {},
                 }
             }
-            try self.update_initial_send_window(
+            try update_initial_window(
+                &self.streams.active,
+                &self.streams.send_windows,
                 self.peer_settings.initial_window_size,
                 next.initial_window_size,
             );
@@ -804,16 +815,34 @@ pub fn connection(comptime max_streams: usize) type {
             return .settings;
         }
 
-        fn update_initial_send_window(self: *Self, old: u32, new: u32) !void {
+        /// Applies our advertised SETTINGS_INITIAL_WINDOW_SIZE on peer ACK.
+        pub fn apply_initial_receive_window(self: *Self, value: u32) !void {
+            if (value > 0x7fff_ffff) return error.FlowControlError;
+            try update_initial_window(
+                &self.streams.active,
+                &self.streams.receive_windows,
+                self.local_settings.initial_window_size,
+                value,
+            );
+            self.local_settings.initial_window_size = value;
+        }
+
+        fn update_initial_window(
+            active: *const [max_streams]bool,
+            windows: *[max_streams]i64,
+            old: u32,
+            new: u32,
+        ) !void {
             const delta = @as(i64, new) - @as(i64, old);
-            for (self.streams.active, self.streams.send_windows) |is_active, window| {
+            if (delta == 0) return;
+            for (active, windows) |is_active, window| {
                 if (!is_active) continue;
                 const updated = window + delta;
                 if (updated > 0x7fff_ffff or updated < -0x7fff_ffff) {
                     return error.FlowControlError;
                 }
             }
-            for (self.streams.active, &self.streams.send_windows) |is_active, *window| {
+            for (active, windows) |is_active, *window| {
                 if (is_active) window.* += delta;
             }
         }

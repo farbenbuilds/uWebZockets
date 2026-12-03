@@ -200,7 +200,7 @@ test "http ownership: direct render writes into the ring and commits complete fr
         .write_queue = &queue,
         .write_batch_depth = 1,
     };
-    var body: []const u8 = "x" ** 128;
+    var body: []const u8 = @import("test_support").repeat_fixture("x", 128);
     const headers = "Content-Type: text/html\r\n";
     try std.testing.expectError(error.WriteFailed, response.write_http1_rendered(&conn, "200 OK", headers, @ptrCast(&body), RenderCapture.render));
     try std.testing.expectEqual(@as(usize, 0), conn.write_len);
@@ -227,7 +227,7 @@ test "http ownership: HEAD direct render counts a body larger than the ring" {
         .write_batch_depth = 1,
     };
     conn.suppress_response_body = true;
-    var body: []const u8 = "x" ** 512;
+    var body: []const u8 = @import("test_support").repeat_fixture("x", 512);
     const headers = "Content-Type: text/html\r\n";
     try response.write_http1_rendered(&conn, "200 OK", headers, @ptrCast(&body), RenderCapture.render);
 

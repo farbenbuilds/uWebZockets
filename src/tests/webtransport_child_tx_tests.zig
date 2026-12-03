@@ -30,7 +30,7 @@ fn fail_flush(raw: ?*c.lsquic_stream) callconv(.c) c_int {
 test "WebTransport native writer distinguishes zero-consumption failure from stale errno" {
     for ([_]std.c.E{ .AGAIN, .BADF, .CONNRESET }) |stale| {
         var fault = NativeFault{};
-        std.c._errno().* = @intFromEnum(stale);
+        std.c._errno().* = @backingInt(stale);
         const result = io.write(.{ .write = fail_without_errno, .flush = fail_flush }, @ptrCast(&fault), "payload");
         try std.testing.expectError(error.WriteFailed, result.result);
         try std.testing.expect(result.failed);

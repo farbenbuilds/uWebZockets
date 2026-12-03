@@ -41,7 +41,7 @@ pub const Artifacts = struct {
 pub fn configure(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     sanitizer: sanitizers.Config,
 ) Artifacts {
     const bssl = boringssl.build(b, target, optimize, sanitizer);

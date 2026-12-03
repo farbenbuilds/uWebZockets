@@ -100,7 +100,7 @@ test "WebTransport endpoint capacity allows streams on existing datagram paths" 
     for (&paths, 0..) |*storage, index| {
         const path = try std.fmt.bufPrint(storage, "/wt/{d}", .{index});
         const id = try registry.register_datagram(path, on_datagram, &context);
-        try testing.expectEqual(index, @as(usize, @intFromEnum(id)));
+        try testing.expectEqual(index, @as(usize, @backingInt(id)));
     }
     const before = registry;
     try testing.expectEqual(@as(u8, 16), registry.route_count);
@@ -109,7 +109,7 @@ test "WebTransport endpoint capacity allows streams on existing datagram paths" 
     try testing.expectError(error.RouteAlreadyRegistered, registry.register_datagram("/wt/15", on_datagram, &context));
     try testing.expectEqualDeep(before, registry);
     const id = try registry.register_streams("/wt/15", callbacks, &context);
-    try testing.expectEqual(@as(u8, 15), @intFromEnum(id));
+    try testing.expectEqual(@as(u8, 15), @backingInt(id));
     try testing.expectEqual(@as(u8, 16), registry.route_count);
     try testing.expect(registry.get(id).?.datagram != null);
     try testing.expect(registry.get(id).?.streams != null);
@@ -127,7 +127,7 @@ test "WebTransport endpoint capacity allows datagrams on existing stream paths" 
     try testing.expectError(error.RouteCapacityReached, registry.register_datagram("/new", on_datagram, &context));
     try testing.expectEqualDeep(before, registry);
     const id = try registry.register_datagram("/stream/0", on_datagram, &context);
-    try testing.expectEqual(@as(u8, 0), @intFromEnum(id));
+    try testing.expectEqual(@as(u8, 0), @backingInt(id));
     try testing.expectEqual(@as(u8, 16), registry.route_count);
     try testing.expect(registry.get(id).?.datagram != null);
     try testing.expect(registry.get(id).?.streams != null);
@@ -151,14 +151,14 @@ test "WebTransport endpoint path validation matches datagram registration" {
 test "WebTransport endpoint lookup rejects missing paths and out of range IDs" {
     var registry: endpoints.Registry = .{};
     var context: Observation = .{};
-    try testing.expect(registry.get(@enumFromInt(0)) == null);
+    try testing.expect(registry.get(@fromBackingInt(@intCast(0))) == null);
     const id = try registry.register_streams("/wt", callbacks, &context);
     try testing.expectEqual(id, registry.find_id("/wt").?);
     try testing.expectEqualStrings("/wt", registry.find("/wt").?.path);
     try testing.expect(registry.find("/missing") == null);
     try testing.expect(registry.find_id("/missing") == null);
-    try testing.expect(registry.get(@enumFromInt(1)) == null);
-    try testing.expect(registry.get(@enumFromInt(255)) == null);
+    try testing.expect(registry.get(@fromBackingInt(@intCast(1))) == null);
+    try testing.expect(registry.get(@fromBackingInt(@intCast(255))) == null);
 }
 
 test "WebTransport public stream callbacks leave notifications independently optional" {

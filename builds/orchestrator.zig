@@ -3,6 +3,7 @@ const std = @import("std");
 const clangd = @import("clangd.zig");
 const ebpf = @import("targets/ebpf.zig");
 const native = @import("targets/native.zig");
+const protocol_modules = @import("protocol_modules.zig");
 const wasm = @import("targets/wasm.zig");
 
 pub fn inject(b: *std.Build, version: std.SemanticVersion) void {
@@ -14,8 +15,11 @@ pub fn inject(b: *std.Build, version: std.SemanticVersion) void {
         std.Target.Query{};
     const target = b.standardTargetOptions(.{ .default_target = default_target });
     const optimize = b.standardOptimizeOption(.{});
+    const features = protocol_modules.Features.configure(b);
 
     if (target.result.cpu.arch == .wasm32) {
+        if (features.grpc) @panic("-Dgrpc=true requires a native HTTP/2 target");
+        if (features.proto) _ = protocol_modules.add_proto(b, target, optimize, true);
         if (target.result.os.tag != .freestanding and target.result.os.tag != .wasi) {
             @panic("wasm32 builds must target freestanding or WASI");
         }
@@ -29,7 +33,7 @@ pub fn inject(b: *std.Build, version: std.SemanticVersion) void {
 
     const target_is_native = target.query.isNative() or
         (target.result.cpu.arch == builtin.cpu.arch and target.result.os.tag == builtin.os.tag);
-    _ = native.inject(b, version, target, optimize, target_is_native);
+    _ = native.inject(b, version, target, optimize, target_is_native, features);
     const clangd_step = b.step(
         "clangd",
         "Write the local clangd compile_flags.txt from the fetched dependencies",

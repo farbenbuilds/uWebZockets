@@ -12,6 +12,8 @@ const HttpParser = http_parser.HttpParser;
 const http_status = @import("../http/status.zig");
 const Request = @import("../http/request.zig").Request;
 const http_response = @import("../http/response.zig");
+const sse = @import("../http/sse.zig");
+const chunked = @import("../http/chunked.zig");
 const Response = http_response.Response;
 const WebSocket = @import("../ws/socket.zig").WebSocket;
 const ws_handshake = @import("../ws/handshake.zig");
@@ -32,6 +34,7 @@ const request_body = @import("../http/request_body.zig");
 const streaming_request_module = @import("../http/streaming_request.zig");
 const dev_log = @import("../observability/dev_log.zig");
 const metrics = @import("../observability/metrics.zig");
+const module_options = @import("module_options");
 const zslay = @import("zslay");
 
 const log = std.log.scoped(.tcp);
@@ -46,7 +49,7 @@ pub const request_buffer_capacity = http_parser.max_request_line_size +
 /// Default bounded pending-output capacity per TCP connection.
 pub const default_write_queue_capacity = 64 * 1024;
 /// Maximum simultaneous HTTP/2 request streams per TCP connection.
-pub const max_http2_streams = 8;
+pub const max_http2_streams = module_options.h2_max_streams;
 /// Kernel-streamed bytes one connection may push in a single loop tick.
 pub const file_tick_budget: usize = 4 * zero_copy.max_chunk;
 /// First delayed accept retry after a repeated listener failure.
@@ -131,21 +134,21 @@ pub const TcpConnection = struct {
     ws: WebSocket = .{},
     h2: Http2Session = .{},
     h2_async_states: [max_http2_streams]http_response.AsyncResponseState =
-        .{http_response.AsyncResponseState{}} ** max_http2_streams,
+        @splat(http_response.AsyncResponseState{}),
     h2_async_contexts: [max_http2_streams]Http2AsyncContext = undefined,
     // Drain-driven HTTP/2 bodies, parallel to the async slots. The producer
     // owns its stream until it reports done or the stream is reset.
     h2_stream_producers: [max_http2_streams]?http_response.StreamProducer =
-        .{null} ** max_http2_streams,
+        @splat(null),
     h2_stream_producer_contexts: [max_http2_streams]*anyopaque = undefined,
-    h2_stream_producer_close: [max_http2_streams]bool = .{false} ** max_http2_streams,
+    h2_stream_producer_close: [max_http2_streams]bool = @splat(false),
     // Status of the streaming response head committed per stream slot; zero
     // until `begin_response` succeeds. Completion logs read it before the
     // terminal frame releases the slot.
-    h2_response_status: [max_http2_streams]u16 = .{0} ** max_http2_streams,
-    h2_files: [max_http2_streams]file_transfer.FileTransfer = .{file_transfer.FileTransfer{}} ** max_http2_streams,
-    h2_file_stream_ids: [max_http2_streams]u32 = .{0} ** max_http2_streams,
-    h2_body_states: [max_http2_streams]H2BodyState = .{H2BodyState{}} ** max_http2_streams,
+    h2_response_status: [max_http2_streams]u16 = @splat(0),
+    h2_files: [max_http2_streams]file_transfer.FileTransfer = @splat(file_transfer.FileTransfer{}),
+    h2_file_stream_ids: [max_http2_streams]u32 = @splat(0),
+    h2_body_states: [max_http2_streams]H2BodyState = @splat(H2BodyState{}),
 
     // One wheel node per connection for keep-alive/header deadlines and the
     // parking slots used by deferred responses. All storage is in the pooled
@@ -154,7 +157,7 @@ pub const TcpConnection = struct {
     idle_timer: timer_wheel.TimerNode = .{},
     idle_timeout_ms: u64 = 0,
     header_timeout_ms: u64 = 0,
-    sleep_slots: [sleep_slot_capacity]parking.Slot = [_]parking.Slot{.{}} ** sleep_slot_capacity,
+    sleep_slots: [sleep_slot_capacity]parking.Slot = @as([sleep_slot_capacity]parking.Slot, @splat(.{})),
     /// Parked delayed responses. While non-zero, the connection idle deadline
     /// is suppressed so a long delay cannot be reaped mid-flight.
     parked_sleeps: u16 = 0,
@@ -404,7 +407,7 @@ pub const TcpConnection = struct {
         var attempts: usize = 0;
         while (attempts < 8) : (attempts += 1) {
             const status = handshake.step(ssl);
-            try self.flush_tls_out();
+            try self.flush_tls_out(.standard);
 
             switch (status) {
                 .success => {
@@ -437,7 +440,7 @@ pub const TcpConnection = struct {
         defer end_write_batch(self);
         // A rejection or keep-alive drain already decided to close; do not keep
         // decrypting and dispatching buffered pipelined bytes after that point.
-        while (!self.closing and !self.close_when_drained and !self.dispatch_suspended) {
+        while (!self.closing and !self.close_when_drained and !self.read_paused()) {
             const capacity = self.streaming_read_capacity();
             if (capacity == 0) break;
             const read_bytes = c.SSL_read(ssl, &plain_buffer, @min(plain_buffer.len, capacity));
@@ -457,7 +460,7 @@ pub const TcpConnection = struct {
             break;
         }
 
-        self.flush_tls_out() catch close_connection(self);
+        self.flush_tls_out(.standard) catch close_connection(self);
     }
 
     /// Routes mutable plaintext to HTTP/1, HTTP/2, or WebSocket state.
@@ -517,6 +520,9 @@ pub const TcpConnection = struct {
     }
 
     pub fn http2_callbacks(self: *TcpConnection) http2_server.Callbacks {
+        const registration = if (self.h2.profile_runtime) |runtime| runtime.registration else null;
+        // Profiles cannot opt a request into TLS early-data replay.
+        const profile = if (registration != null and self.early_data_forbids(.post)) null else registration;
         return .{
             .context = self,
             .write_fn = write_http2_parts,
@@ -525,6 +531,7 @@ pub const TcpConnection = struct {
             .stream_closed_fn = close_http2_stream,
             .request_head_fn = begin_http2_body,
             .body_chunk_fn = h2_body_chunk,
+            .profile = profile,
             .max_frame_payload = http2_frame_payload_capacity(
                 self.write_queue.len,
                 self.ssl != null,
@@ -559,6 +566,11 @@ pub const TcpConnection = struct {
     fn write_http2_parts(context: *anyopaque, parts: []const []const u8) !void {
         const self: *TcpConnection = @ptrCast(@alignCast(context));
         try tcp_file.write_data_parts(self, parts);
+    }
+
+    fn write_http2_sse_parts(context: *anyopaque, parts: []const []const u8) !void {
+        const self: *TcpConnection = @ptrCast(@alignCast(context));
+        try tcp_file.write_data_parts_mode(self, parts, .sse);
     }
 
     fn ws_http2_data(
@@ -852,19 +864,23 @@ pub const TcpConnection = struct {
     }
 
     fn http2_response(self: *TcpConnection, stream_id: u32) Response {
-        return .{ .target = .{ .http2 = .{
-            .context = self,
-            .router = self.router,
-            .stream_id = stream_id,
-            .end_fn = end_http2_response,
-            .begin_fn = begin_http2_response,
-            .write_fn = write_http2_response,
-            .finish_fn = finish_http2_response,
-            .abort_fn = abort_http2_response,
-            .begin_stream_fn = begin_http2_stream,
-            .stream_file_fn = begin_http2_file,
-            .compression_pool = self.http_compression,
-        } } };
+        return .{
+            .target = .{ .http2 = .{
+                .context = self,
+                .router = self.router,
+                .stream_id = stream_id,
+                .end_fn = end_http2_response,
+                .begin_fn = begin_http2_response,
+                .write_fn = write_http2_response,
+                .finish_fn = finish_http2_response,
+                .abort_fn = abort_http2_response,
+                .begin_stream_fn = begin_http2_stream,
+                .stream_file_fn = begin_http2_file,
+                .compression_pool = self.http_compression,
+                .sse_connection = self,
+            } },
+            .sse_pool = self.router.sse_pool,
+        };
     }
 
     fn dispatch_http2_request(
@@ -874,19 +890,7 @@ pub const TcpConnection = struct {
     ) !void {
         const self: *TcpConnection = @ptrCast(@alignCast(context));
         if (self.metrics) |registry| registry.add(.http_requests, 1);
-        var response = Response{ .target = .{ .http2 = .{
-            .context = self,
-            .router = self.router,
-            .stream_id = stream_id,
-            .end_fn = end_http2_response,
-            .begin_fn = begin_http2_response,
-            .write_fn = write_http2_response,
-            .finish_fn = finish_http2_response,
-            .abort_fn = abort_http2_response,
-            .begin_stream_fn = begin_http2_stream,
-            .stream_file_fn = begin_http2_file,
-            .compression_pool = self.http_compression,
-        } } };
+        var response = self.http2_response(stream_id);
         const method = radix.HttpMethod.parse(request.method);
         if (self.early_data_forbids(method)) {
             // RFC 8470: the stream retries once the handshake is confirmed.
@@ -1015,7 +1019,7 @@ pub const TcpConnection = struct {
     }
 
     fn finish_http2_dispatch(self: *TcpConnection, response: *Response) !void {
-        if (response.is_complete()) return;
+        if (response.is_complete() or response.sse_started) return;
         if (response.is_started()) {
             // An armed producer owns completion; ending here would emit a
             // second terminal frame when the producer later calls end_chunks.
@@ -1069,7 +1073,17 @@ pub const TcpConnection = struct {
         bytes: []const u8,
     ) !void {
         const self: *TcpConnection = @ptrCast(@alignCast(context));
-        const callbacks = self.http2_callbacks();
+        return self.write_http2_body(stream_id, bytes, self.http2_callbacks());
+    }
+
+    fn write_http2_sse_response(context: *anyopaque, stream_id: u32, bytes: []const u8) !void {
+        const self: *TcpConnection = @ptrCast(@alignCast(context));
+        var callbacks = self.http2_callbacks();
+        callbacks.write_fn = write_http2_sse_parts;
+        return self.write_http2_body(stream_id, bytes, callbacks);
+    }
+
+    fn write_http2_body(self: *TcpConnection, stream_id: u32, bytes: []const u8, callbacks: http2_server.Callbacks) !void {
         self.h2.write_response_data(stream_id, bytes, callbacks) catch |err| switch (err) {
             // Flow-control exhaustion is retryable: the reservation is atomic,
             // so no bytes or credit were consumed.
@@ -1163,7 +1177,7 @@ pub const TcpConnection = struct {
         _ = self.step_http2_stream(index);
     }
 
-    fn http2_file_chunk_limit(self: *TcpConnection, index: u16) usize {
+    fn http2_data_chunk_limit(self: *TcpConnection, index: u16) usize {
         const credit = @min(self.h2.connection.connection_send_window, self.h2.connection.streams.send_windows[index]);
         if (credit <= 0) return 0;
         var free = self.write_queue.len - self.write_len;
@@ -1198,7 +1212,7 @@ pub const TcpConnection = struct {
         }
 
         if (owned_file) {
-            self.h2_files[index].chunk_limit = self.http2_file_chunk_limit(index);
+            self.h2_files[index].chunk_limit = self.http2_data_chunk_limit(index);
             self.begin_write_batch();
         }
         defer if (owned_file) {
@@ -1215,7 +1229,7 @@ pub const TcpConnection = struct {
                 .stream_id = stream_id,
                 .end_fn = end_http2_response,
                 .begin_fn = begin_http2_response,
-                .write_fn = write_http2_response,
+                .write_fn = if (producer == &produce_sse) write_http2_sse_response else write_http2_response,
                 .finish_fn = finish_http2_response,
                 .abort_fn = abort_http2_response,
                 .compression_pool = self.http_compression,
@@ -1240,6 +1254,14 @@ pub const TcpConnection = struct {
 
     /// Resumes every armed HTTP/2 producer after queued output drains.
     pub fn pump_http2_streams(self: *TcpConnection) void {
+        if (self.h2.profile_runtime != null and self.protocol_state == .http2 and
+            !self.closing and !self.close_when_drained)
+        {
+            self.h2.pump_profiles(self.http2_callbacks()) catch {
+                close_connection(self);
+                return;
+            };
+        }
         for (0..self.h2_stream_producers.len) |slot| {
             if (self.closing or self.close_when_drained) return;
             if (self.h2_stream_producers[slot] == null) continue;
@@ -1248,6 +1270,10 @@ pub const TcpConnection = struct {
     }
 
     fn clear_http2_producer(self: *TcpConnection, index: u16) void {
+        if (self.h2_stream_producers[index] == &produce_sse) {
+            const slot: *sse.Slot = @ptrCast(@alignCast(self.h2_stream_producer_contexts[index]));
+            slot.release();
+        }
         self.h2_stream_producers[index] = null;
         self.h2_stream_producer_contexts[index] = undefined;
         self.h2_stream_producer_close[index] = false;
@@ -1372,7 +1398,15 @@ pub const TcpConnection = struct {
             return;
         }
         if (self.dispatch_suspended) {
-            close_connection(self);
+            // SSE keeps reads armed to detect disconnects. An outstanding
+            // read can also finish after the next pipelined handler parks.
+            // Buffer it within the ingress window and let read_paused disarm.
+            if (data.len > self.request_buffer.len - self.request_len) {
+                close_connection(self);
+                return;
+            }
+            @memcpy(self.request_buffer[self.request_len..][0..data.len], data);
+            self.request_len += data.len;
             return;
         }
         const available = self.request_buffer.len - self.request_len;
@@ -1469,7 +1503,14 @@ pub const TcpConnection = struct {
             self.dispatch_request();
             if (self.closing or self.close_when_drained) return;
             if (self.dispatch_suspended) {
-                self.pending_request_consumed = consumed;
+                // An SSE handle never borrows the completed request, so the
+                // whole ingress window can hold the next pipelined request.
+                if (self.stream_producer == &produce_sse) {
+                    self.retire_http1_request(consumed);
+                    self.pending_request_consumed = 0;
+                } else {
+                    self.pending_request_consumed = consumed;
+                }
                 self.pending_close_requested = close_requested;
                 return;
             }
@@ -1487,18 +1528,24 @@ pub const TcpConnection = struct {
                 return;
             }
 
-            const remaining = self.request_len - consumed;
+            self.retire_http1_request(consumed);
+        }
+    }
+
+    fn retire_http1_request(self: *TcpConnection, consumed: usize) void {
+        const remaining = self.request_len - consumed;
+        if (remaining != 0 and consumed != 0) {
             std.mem.copyForwards(
                 u8,
                 self.request_buffer[0..remaining],
                 self.request_buffer[consumed..self.request_len],
             );
-            self.request_len = remaining;
-            self.req = .{};
-            http_parser.reset(&self.parser);
-            self.expect_continue_sent = false;
-            self.suppress_response_body = false;
         }
+        self.request_len = remaining;
+        self.req = .{};
+        http_parser.reset(&self.parser);
+        self.expect_continue_sent = false;
+        self.suppress_response_body = false;
     }
 
     /// Starts a route-level body sink after the head is structurally ready.
@@ -1889,7 +1936,7 @@ pub const TcpConnection = struct {
     }
 
     fn dispatch_request(self: *TcpConnection) void {
-        var response = Response{ .target = .{ .tcp = self } };
+        var response = Response{ .target = .{ .tcp = self }, .sse_pool = self.router.sse_pool };
         const method = radix.HttpMethod.parse(self.req.method);
         self.suppress_response_body = method == .head;
 
@@ -2001,6 +2048,9 @@ pub const TcpConnection = struct {
             return;
         }
         if (self.stream_producer != null) {
+            // A session can receive tokens and close inside its own handler.
+            // Pump them here, before the request parser records its suspension.
+            if (self.stream_producer == &produce_sse and self.step_stream() == .done) return;
             // The producer owns completion and resumes dispatch on finish.
             self.dispatch_suspended = true;
             return;
@@ -2067,10 +2117,90 @@ pub const TcpConnection = struct {
     }
 
     fn clear_stream(self: *TcpConnection) void {
+        if (self.stream_producer == &produce_sse) {
+            const slot: *sse.Slot = @ptrCast(@alignCast(self.stream_context.?));
+            slot.release();
+        }
         self.stream_producer = null;
         self.stream_context = null;
         self.stream_close_after = false;
         file_transfer.close(&self.buffered_file);
+    }
+
+    /// Maximum encoded SSE record that fits in a single HTTP/1.1 chunk.
+    pub fn sse_http1_record_capacity(self: *const TcpConnection) usize {
+        const chunk_overhead = 18;
+        if (self.ssl == null) return self.write_queue.len -| chunk_overhead;
+        // Chunk head, body, and CRLF are each passed to the TLS writer.
+        return @min(tls_plaintext_record_capacity, self.write_queue.len -| (chunk_overhead + 3 * tls_record_overhead));
+    }
+
+    /// Binds a slot to the same stream writer used for drain and window wakes.
+    pub fn sse_binding(self: *TcpConnection, stream_id: u32) sse.Binding {
+        return .{
+            .context = self,
+            .stream_id = stream_id,
+            .wake = wake_sse,
+            .abort = abort_sse,
+            .occupancy = sse_occupancy,
+        };
+    }
+
+    fn wake_sse(context: *anyopaque, stream_id: u32) void {
+        const self: *TcpConnection = @ptrCast(@alignCast(context));
+        if (stream_id == 0) {
+            if (self.dispatch_suspended) self.pump_stream_body();
+            return;
+        }
+        const index = self.h2.connection.streams.find(stream_id) orelse return;
+        _ = self.step_http2_stream(index);
+    }
+
+    fn abort_sse(context: *anyopaque, stream_id: u32) void {
+        const self: *TcpConnection = @ptrCast(@alignCast(context));
+        if (stream_id == 0) return close_connection(self);
+        abort_http2_response(self, stream_id);
+    }
+
+    fn sse_occupancy(context: *anyopaque, _: u32) usize {
+        const self: *TcpConnection = @ptrCast(@alignCast(context));
+        const bio = self.network_bio orelse return self.write_len;
+        return self.write_len +| @as(usize, @intCast(c.BIO_ctrl_pending(bio)));
+    }
+
+    /// Pulls complete HTTP/1 chunks or HTTP/2 fragments from an active SSE queue.
+    pub fn produce_sse(context: *anyopaque, response: *Response) !http_response.StreamStatus {
+        const slot: *sse.Slot = @ptrCast(@alignCast(context));
+        while (slot.peek()) |record| {
+            var count = record.len;
+            if (response.target == .http2) {
+                // The SSE producer is armed only on TCP-owned HTTP/2 streams.
+                const target = response.target.http2;
+                const conn: *TcpConnection = @ptrCast(@alignCast(target.context));
+                const index = conn.h2.connection.streams.find(target.stream_id) orelse return error.StreamClosed;
+                const limit = conn.http2_data_chunk_limit(index);
+                count = if (slot.retry_size == 0) @min(count, limit) else slot.retry_size;
+                if (count == 0 or count > limit) return .pending;
+            }
+            const written = switch (response.target) {
+                .tcp => |conn| chunked.send_chunk_mode(conn, record[0..count], .sse),
+                .http2 => response.write_chunk(record[0..count]),
+                .http3 => return error.SseUnsupported,
+            };
+            written catch |err| {
+                if (err != error.WouldBlock) return err;
+                if (response.target == .http2) slot.retry_size = count;
+                return .pending;
+            };
+            slot.retry_size = 0;
+            slot.consume(count);
+        }
+        if (!slot.closing) return .pending;
+        response.end_chunks() catch |err| {
+            if (err == error.WouldBlock) return .pending;
+            return err;
+        };
+        return .done;
     }
 
     fn file_chunk_limit(self: *const TcpConnection) usize {
@@ -2178,25 +2308,15 @@ pub const TcpConnection = struct {
             return;
         }
 
-        const remaining = self.request_len - consumed;
-        std.mem.copyForwards(
-            u8,
-            self.request_buffer[0..remaining],
-            self.request_buffer[consumed..self.request_len],
-        );
-        self.request_len = remaining;
-        self.req = .{};
-        http_parser.reset(&self.parser);
-        self.expect_continue_sent = false;
-        self.suppress_response_body = false;
+        self.retire_http1_request(consumed);
         self.route_http_data(&.{});
 
-        if (!self.dispatch_suspended and !self.closing and !self.close_when_drained) {
+        if (!self.read_paused() and !self.closing and !self.close_when_drained) {
             if (self.ssl) |ssl| self.drain_tls_plaintext(ssl);
         }
 
         self.touch_activity();
-        if (!self.dispatch_suspended and !self.closing and !self.close_when_drained and
+        if (!self.read_paused() and !self.closing and !self.close_when_drained and
             !self.read_active)
         {
             self.arm_read();
@@ -2212,7 +2332,7 @@ pub const TcpConnection = struct {
     }
 
     fn arm_read(self: *TcpConnection) void {
-        if (self.read_active or self.dispatch_suspended or self.closing) return;
+        if (self.read_active or self.read_paused() or self.closing) return;
         const capacity = self.streaming_read_capacity();
         if (capacity == 0) return;
         self.read_active = true;
@@ -2224,6 +2344,10 @@ pub const TcpConnection = struct {
             self,
             on_read_complete,
         );
+    }
+
+    fn read_paused(self: *const TcpConnection) bool {
+        return self.dispatch_suspended and self.stream_producer != &produce_sse;
     }
 
     fn send_method_response(
@@ -2314,7 +2438,7 @@ pub const TcpConnection = struct {
         close_after_flush(self);
     }
 
-    fn flush_tls_out(self: *TcpConnection) !void {
+    fn flush_tls_out(self: *TcpConnection, mode: tcp_file.WriteMode) !void {
         if (self.ssl == null) return;
         const network_bio = self.network_bio orelse return error.TlsUnavailable;
 
@@ -2328,11 +2452,11 @@ pub const TcpConnection = struct {
             if (read_bytes <= 0) return error.TlsWriteFailed;
 
             const encrypted = self.tls_write_buffer[0..@intCast(read_bytes)];
-            try tcp_file.enqueue_plain_parts(self, &.{encrypted});
+            try tcp_file.enqueue_plain_parts(self, &.{encrypted}, mode);
         }
     }
 
-    pub fn write_tls_parts(self: *TcpConnection, parts: []const []const u8) !void {
+    pub fn write_tls_parts(self: *TcpConnection, parts: []const []const u8, mode: tcp_file.WriteMode) !void {
         const ssl = self.ssl orelse return error.TlsUnavailable;
         const network_bio = self.network_bio orelse return error.TlsUnavailable;
 
@@ -2351,6 +2475,22 @@ pub const TcpConnection = struct {
             record_count += part_records;
         }
 
+        // Small frame headers, payloads, and suffixes fit in one TLS record.
+        // Use the same ciphertext capacity checks as the scatter/gather path.
+        var coalesced: [512]u8 = undefined;
+        var record: [1][]const u8 = undefined;
+        var record_parts = parts;
+        if (mode == .sse and record_count > 1 and plain_len <= coalesced.len) {
+            var offset: usize = 0;
+            for (parts) |part| {
+                @memcpy(coalesced[offset..][0..part.len], part);
+                offset += part.len;
+            }
+            record = .{coalesced[0..plain_len]};
+            record_parts = &record;
+            record_count = 1;
+        }
+
         const pending: usize = @intCast(c.BIO_ctrl_pending(network_bio));
         if (record_count > self.write_queue.len / tls_record_overhead) return error.WouldBlock;
         const overhead = tls_record_overhead * record_count;
@@ -2365,7 +2505,7 @@ pub const TcpConnection = struct {
         }
         if (required + pending > self.write_queue.len - self.write_len) return error.WouldBlock;
 
-        for (parts) |part| {
+        for (record_parts) |part| {
             var offset: usize = 0;
             while (offset < part.len) {
                 const remaining = part.len - offset;
@@ -2374,11 +2514,11 @@ pub const TcpConnection = struct {
                 if (written <= 0) {
                     const ssl_error = c.SSL_get_error(ssl, written);
                     if (ssl_error != c.SSL_ERROR_WANT_WRITE) return error.TlsWriteFailed;
-                    try self.flush_tls_out();
+                    try self.flush_tls_out(mode);
                     continue;
                 }
                 offset += @intCast(written);
-                try self.flush_tls_out();
+                try self.flush_tls_out(mode);
             }
         }
     }
@@ -2395,7 +2535,7 @@ pub const TcpConnection = struct {
                 return error.TlsShutdownFailed;
             }
         }
-        try self.flush_tls_out();
+        try self.flush_tls_out(.standard);
     }
 
     pub fn start_write(self: *TcpConnection) void {
@@ -2653,6 +2793,7 @@ fn on_read_complete(
         release_closed_connection(conn);
         return .disarm;
     }
+    if (conn.close_when_drained and conn.protocol_state == .http) return .disarm;
 
     const bytes_read = result catch |err| {
         if (err != error.EOF and err != error.ConnectionResetByPeer) {
@@ -2684,7 +2825,7 @@ fn on_read_complete(
         release_closed_connection(conn);
         return .disarm;
     }
-    if (conn.dispatch_suspended or conn.streaming_read_capacity() == 0) return .disarm;
+    if (conn.read_paused() or conn.streaming_read_capacity() == 0) return .disarm;
     conn.read_active = true;
     return .rearm;
 }
@@ -2737,7 +2878,7 @@ fn on_write_complete(
     );
     conn.write_in_flight_len = 0;
 
-    conn.flush_tls_out() catch {
+    conn.flush_tls_out(.standard) catch {
         close_connection(conn);
         return .disarm;
     };
@@ -2804,7 +2945,7 @@ pub fn close_after_flush(conn: *TcpConnection) void {
         close_connection(conn);
         return;
     };
-    conn.flush_tls_out() catch {
+    conn.flush_tls_out(.standard) catch {
         close_connection(conn);
         return;
     };
@@ -2827,6 +2968,7 @@ pub fn close_connection(conn: *TcpConnection) void {
     conn.protocol_probe_len = 0;
     conn.cancel_timers();
     conn.async_response_state.cancel();
+    conn.h2.close_profiles();
     for (&conn.h2_async_states) |*state| state.cancel();
     for (0..max_http2_streams) |index| {
         conn.cancel_http2_body(@intCast(index), .shutdown);

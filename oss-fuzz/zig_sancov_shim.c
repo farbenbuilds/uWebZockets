@@ -1,6 +1,6 @@
 /* Registers Zig's inline-8bit-counter coverage sections with libFuzzer.
  *
- * Zig 0.16 emits `__sancov_cntrs` increments for `-ffuzz` objects but no
+ * Zig 0.17 emits `__sancov_cntrs` increments for `-ffuzz` objects but no
  * `__sanitizer_cov_8bit_counters_init` calls, and libFuzzer only observes
  * counters registered through that hook. This constructor runs at startup
  * before the fuzzer loop and hands the linked sections to the engine.

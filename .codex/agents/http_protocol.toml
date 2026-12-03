@@ -21,7 +21,7 @@ the mechanics of the code.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("HTTP/1.1", "HTTP/2 and HPACK"),
 `CI_CD_PIPELINE.md` ("h1spec compliance"), and the capacity table in
-`README.md`. Load the `zig-0.16`, `zig-best-practices`, `dod`, `ponytail`, and
+`README.md`. Load the `zig-0-17`, `zig-best-practices`, `dod`, `ponytail`, and
 `caveman` skills for the code, plus `security-and-hardening`,
 `source-driven-development`, `test-driven-development`,
 `debugging-and-error-recovery`, and `performance-optimization` for hostile
@@ -124,7 +124,7 @@ input, spec grounding, proof, root-cause fixes, and measured hot paths.
   contract and allocator evidence instead of asserting it.
 - Any parser, dispatch, or framing change must run
   `zig build test --summary all` plus the h1spec gate:
-  `zig build h1spec -Doptimize=ReleaseSafe`, then the Deno runner in
+  `zig build h1spec -Doptimize=safe`, then the Deno runner in
   `tests/h1spec/` against port 8000. HTTP/2 or HPACK changes must exercise the
   centralized malformed-frame, flow-control, Huffman, table-size, header-list,
   and pseudo-header tests.

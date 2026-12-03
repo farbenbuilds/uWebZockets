@@ -4,9 +4,12 @@ This directory keeps the durable records that repository gates and offline
 checkouts need:
 
 - `adr/` contains architecture decision records.
+  The [Zig 0.17 toolchain migration](adr/0015-zig-0-17-toolchain.md) records the compiler and fork transition.
 - `dependency_forks.md` is the normative maintained-fork policy referenced by
   `AGENTS.md`, `CONTRIBUTE.md`, `scripts/check_libxev_fork.sh`, and the
   build/vendor agents.
+- [Protobuf](proto.md) records the standalone codec's schema and storage contracts.
+- [gRPC](grpc.md) records the native HTTP/2 profile and supported call modes.
 
 Narrative guides, protocol descriptions, deployment instructions, and
 operational runbooks live in the GitHub wiki:

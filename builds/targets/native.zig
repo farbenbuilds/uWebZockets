@@ -1,6 +1,7 @@
 const std = @import("std");
 const examples = @import("../examples.zig");
 const fuzzing = @import("../fuzzing.zig");
+const protocol_modules = @import("../protocol_modules.zig");
 const sanitizers = @import("../sanitizers.zig");
 const sql = @import("../sql.zig");
 const sql_bench = @import("../sql_bench.zig");
@@ -15,11 +16,16 @@ pub fn inject(
     b: *std.Build,
     version: std.SemanticVersion,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     target_is_native: bool,
+    features: protocol_modules.Features,
 ) Steps {
     const sanitizer = sanitizers.configure(b, target, target_is_native);
-    const sql_config = sql.configure(b, target, optimize, sanitizer);
+    const h2_max_streams = b.option(u16, "h2-max-streams", "Maximum concurrent HTTP/2 streams per connection (8–128)") orelse 8;
+    if (h2_max_streams < 8 or h2_max_streams > 128) @panic("-Dh2-max-streams must be between 8 and 128");
+    const module_options = b.addOptions();
+    module_options.addOption(usize, "h2_max_streams", h2_max_streams);
+    const sql_config = sql.configure(b, target, optimize, sanitizer, module_options);
     const zslay_dependency = b.dependency("zslay", .{ .target = target, .optimize = optimize });
     const xev_dependency = b.dependency("libxev", .{ .target = target, .optimize = optimize });
     const zslay = zslay_dependency.module("zslay");
@@ -81,10 +87,17 @@ pub fn inject(
     module.linkLibrary(library);
     dependencies.link(module);
     sanitizer.attach(module);
+    const proto = protocol_modules.add_proto(b, target, optimize, features.proto);
+    const protocol_packages: protocol_modules.Modules = .{
+        .proto = proto,
+        .grpc = protocol_modules.add_grpc(b, target, optimize, module, proto, features.grpc),
+    };
 
     const archive_check: ?*std.Build.Step.Run = if (has_path(b, "scripts/check_static_archive.sh")) check: {
-        const run = b.addSystemCommand(&.{ "sh", b.pathFromRoot("scripts/check_static_archive.sh") });
+        const run = b.addSystemCommand(&.{"sh"});
+        run.addFileArg(b.path("scripts/check_static_archive.sh"));
         run.addFileArg(library.getEmittedBin());
+        run.addFileArg(.zig_exe);
         break :check run;
     } else null;
     const install_library = b.addInstallArtifact(library, .{});
@@ -104,7 +117,8 @@ pub fn inject(
     install_vendor_libraries(b, dependencies, library_step);
 
     if (has_path(b, "examples")) {
-        examples.inject(b, target, optimize, module, sanitizer, sql_config);
+        examples.inject(b, target, optimize, module, sanitizer, sql_config, xev);
+        protocol_modules.add_examples(b, target, optimize, module, features, protocol_packages);
     }
     if (has_path(b, "benchmarks/sql_query_probe.zig") and has_path(b, "benchmarks/sql_cluster_server.zig")) {
         sql_bench.inject(b, target, optimize, module, xev, sanitizer, sql_config.enabled);
@@ -122,6 +136,7 @@ pub fn inject(
             zslay,
             xev,
             sql_config,
+            protocol_packages,
         )
     else
         empty_test_steps(b);
@@ -130,14 +145,14 @@ pub fn inject(
         test_steps.test_step.dependOn(template_bench_step);
     }
     if (has_path(b, "fuzz")) {
-        fuzzing.inject(b, target, optimize, dependencies, sanitizer, zslay, xev, sql_config);
+        fuzzing.inject(b, target, optimize, dependencies, sanitizer, zslay, xev, sql_config, proto);
     }
     return .{ .test_step = test_steps.test_step, .test_compile = test_steps.test_compile };
 }
 
 /// Returns whether a repository-relative path exists in this package.
 fn has_path(b: *std.Build, sub_path: []const u8) bool {
-    b.build_root.handle.access(b.graph.io, sub_path, .{}) catch return false;
+    b.root.access(b.graph.io, sub_path, .{}) catch return false;
     return true;
 }
 

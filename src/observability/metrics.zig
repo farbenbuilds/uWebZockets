@@ -26,22 +26,22 @@ pub const Slot = enum(u8) {
     sql_reconnects,
 };
 
-const slot_fields = @typeInfo(Slot).@"enum".fields;
+const slot_fields = std.meta.tags(Slot);
 
 /// Fixed-capacity counter set aligned to one cache line.
 pub const Registry = struct {
-    counters: [slot_fields.len]u64 align(cache_line) = .{0} ** slot_fields.len,
+    counters: [slot_fields.len]u64 align(cache_line) = @splat(0),
 
     pub fn add(self: *Registry, comptime which: Slot, delta: u64) void {
-        self.counters[@intFromEnum(which)] +|= delta;
+        self.counters[@backingInt(which)] +|= delta;
     }
 
     pub fn set(self: *Registry, comptime which: Slot, value: u64) void {
-        self.counters[@intFromEnum(which)] = value;
+        self.counters[@backingInt(which)] = value;
     }
 
     pub fn get(self: *const Registry, comptime which: Slot) u64 {
-        return self.counters[@intFromEnum(which)];
+        return self.counters[@backingInt(which)];
     }
 
     /// Writes the full Prometheus text exposition into `buffer` without allocating.
@@ -53,8 +53,7 @@ pub const Registry = struct {
     ) error{NoSpaceLeft}![]const u8 {
         var writer = std.Io.Writer.fixed(buffer);
 
-        inline for (slot_fields) |field| {
-            const which: Slot = @enumFromInt(field.value);
+        inline for (slot_fields) |which| {
             writer.print("# TYPE {s} {s}\n", .{ metric_name(which), metric_kind(which) }) catch
                 return error.NoSpaceLeft;
             writer.print("{s} {d}\n", .{ metric_name(which), self.get(which) }) catch

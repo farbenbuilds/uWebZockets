@@ -239,7 +239,7 @@ test "file stream HTTP/3: known length survives short reads and partial drains" 
 test "file stream HTTP/3: interleaved streams copy a shared read window" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const bytes = "interleaved-file-range" ** 1500;
+    const bytes = @import("test_support").repeat_fixture("interleaved-file-range", 1500);
     const first_file = try create_file(tmp.dir, bytes);
     var first_owned = true;
     defer if (first_owned) first_file.close(std.testing.io);
@@ -406,7 +406,7 @@ test "file stream HTTP/3: reset abort write failures and reuse close the descrip
     for ([_]Stop{ .peer_close, .local_abort, .header_failure, .body_failure, .reuse }) |stop| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
-        const bytes = "bounded-output" ** 100;
+        const bytes = @import("test_support").repeat_fixture("bounded-output", 100);
         const file = try create_file(tmp.dir, bytes);
         var caller_owns = true;
         defer if (caller_owns) file.close(std.testing.io);
@@ -488,7 +488,7 @@ test "file stream HTTP/3: synchronous EOF and read faults accept ownership then 
 test "file stream HTTP/3: truncation after the head fails only its stream" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const bytes = "truncate-file-contents" ** 50;
+    const bytes = @import("test_support").repeat_fixture("truncate-file-contents", 50);
     const file = try create_file(tmp.dir, bytes);
     var caller_owns = true;
     defer if (caller_owns) file.close(std.testing.io);
@@ -535,7 +535,7 @@ test "file stream HTTP/3: truncation after the head fails only its stream" {
 test "file stream HTTP/3: an occupied stream retains a second caller descriptor" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const bytes = "occupied-stream" ** 20;
+    const bytes = @import("test_support").repeat_fixture("occupied-stream", 20);
     const first_file = try create_file(tmp.dir, bytes);
     var first_owned = true;
     defer if (first_owned) first_file.close(std.testing.io);

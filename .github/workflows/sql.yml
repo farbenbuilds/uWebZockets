@@ -38,12 +38,12 @@ jobs:
       # the sanitizer, and the sanitized leg is time-bounded.
       - name: Compile runnable SQL examples
         if: matrix.sanitize == false
-        run: nix develop "path:." -c zig build sql-examples -Dsql=true -Dsqlite=true -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build sql-examples -Dsql=true -Dsqlite=true -Doptimize=safe
       - name: Live PostgreSQL TLS and SQLite tests
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c sh scripts/test_sql.sh -Doptimize=ReleaseSafe -Dsanitize=${{ matrix.sanitize }} --summary all
+        run: nix develop "path:." -c sh scripts/test_sql.sh -Doptimize=safe -Dsanitize=${{ matrix.sanitize }} --summary all
       - name: Compile a filtered SQL package consumer
         if: matrix.sanitize == false
         run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dsql=true -Dsqlite=true
@@ -53,8 +53,8 @@ jobs:
 
       - name: Fuzz PostgreSQL frames and migration checksums
         if: matrix.sanitize == false
-        run: nix develop "path:." -c zig build sql-fuzz --fuzz=100K -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build sql-fuzz --fuzz=100K -Doptimize=safe
 
       - name: Fuzz SQLite bound values
         if: matrix.sanitize == false
-        run: nix develop "path:." -c zig build sqlite-fuzz --fuzz=100K -Dsql=true -Dsqlite=true -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build sqlite-fuzz --fuzz=100K -Dsql=true -Dsqlite=true -Doptimize=safe

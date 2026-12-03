@@ -10,6 +10,7 @@ const xev = @import("xev");
 const PubSubEngine = @import("../ws/pubsub.zig").PubSubEngine;
 const DeflateContext = @import("../ws/deflate.zig").Context;
 const HttpCompressionPool = @import("../http/compression_pool.zig").Pool;
+const sse = @import("../http/sse.zig");
 const ClientAuthConfig = @import("../crypto/tls.zig").ClientAuthConfig;
 const TlsContext = @import("../crypto/tls.zig").TlsContext;
 const quic = @import("../quic/engine.zig");
@@ -40,6 +41,7 @@ const file_watch_module = @import("../observability/file_watch.zig");
 const ebpf_module = @import("../observability/ebpf.zig");
 const xdp_transport_module = @import("../xdp/transport.zig");
 const http_rejection = @import("../http/rejection.zig");
+const http2_profile = @import("../http2/profile.zig");
 /// Worker-local resource registration and lifecycle contracts.
 pub const module_service = @import("../modules/service.zig");
 
@@ -183,10 +185,13 @@ pub fn configured_app_with_route_params(
         pending_ready_count: usize = 0,
         loop: core_loop.Loop,
         pool: Pool,
+        sse_pool: sse.Pool,
         // One contiguous startup slab backs the pool, request, message, queue,
         // and router regions so deinit releases exactly one allocation.
         slab: []u8,
         slab_allocator: std.mem.Allocator,
+        slab_allocation_size: usize,
+        slab_allocation_alignment: std.mem.Alignment,
         request_buffers: []u8,
         request_buffer_stride: usize,
         // Per-request parser limits and the shared extra-header pointer region.
@@ -206,6 +211,7 @@ pub fn configured_app_with_route_params(
         h2_sessions: []u8,
         h2_session_stride: usize,
         h2_capacities: core_tcp.Http2Session.Capacities,
+        h2_profile: ?http2_profile.Profile = null,
         max_body_size: usize,
         reject_policy: http_rejection.RejectionPolicy = .{},
         ws_message_storage: []u8,
@@ -250,7 +256,7 @@ pub fn configured_app_with_route_params(
         watch_paths: []const []const u8 = &.{},
         ready_started_ns: u64 = 0,
         ebpf_map_fd: i32 = -1,
-        static_handlers: [max_static_routes]?*StaticFiles = .{null} ** max_static_routes,
+        static_handlers: [max_static_routes]?*StaticFiles = @splat(null),
         static_handler_count: u8 = 0,
         cluster_inbox: ?*ClusterInbox = null,
         /// Cluster signal watcher anchored on this worker's loop, when this
@@ -306,16 +312,18 @@ pub fn configured_app_with_route_params(
 
         /// Initializes from caller-provided storage; ownership transfers on success.
         ///
-        /// `slab` must be aligned to `config.required_alignment()` and hold at
-        /// least `config_module.required_bytes(config)` bytes. The application
-        /// releases the full slice through `allocator` in `deinit`; on failure
-        /// the caller keeps ownership.
+        /// The mutable byte slice or byte-array pointer must hold at least
+        /// `config_module.required_bytes(config)` bytes at the required slab
+        /// alignment. Preserve the original allocation's size and type alignment
+        /// when passing it in. On failure the caller keeps ownership.
         pub fn init_from_slab(
             io: std.Io,
             allocator: std.mem.Allocator,
-            slab: []u8,
+            memory: anytype,
             comptime config: config_module.ServerConfig,
         ) !Self {
+            const slab: []u8 = memory;
+            const pointer = @typeInfo(@TypeOf(memory)).pointer;
             // The connection setup path slices regions with type-level
             // capacities, so a mismatched runtime config would index out of
             // bounds. Reject the mismatch where it originates.
@@ -379,8 +387,14 @@ pub fn configured_app_with_route_params(
                 .worker_config = config,
                 .loop = loop,
                 .pool = pool,
+                .sse_pool = if (config.max_sse_sessions > 0)
+                    sse.Pool.from_storage(layout.sse_slots, layout.sse_bytes, config.sse_pending_bytes)
+                else
+                    .{},
                 .slab = slab,
                 .slab_allocator = allocator,
+                .slab_allocation_size = std.mem.absorbSentinel(memory).len,
+                .slab_allocation_alignment = .fromByteUnits(pointer.attrs.@"align" orelse @alignOf(pointer.child)),
                 .request_buffers = layout.request_buffers,
                 .request_buffer_stride = layout.request_buffer_stride,
                 .max_request_line_size = config.max_request_line_size,
@@ -568,15 +582,19 @@ pub fn configured_app_with_route_params(
 
         /// Releases all application resources after shutdown has drained completions.
         pub fn deinit(self: *Self) void {
-            if (self.deinitialized) return;
-            if (self.running) {
-                std.debug.panic("cannot deinitialize an application from its event loop", .{});
-            }
-            self.shutdown() catch |err| {
+            self.deinit_checked() catch |err| {
                 // Returning would leave kernel completions pointing at storage
                 // the caller is about to release.
                 std.debug.panic("application shutdown failed: {}", .{err});
             };
+        }
+
+        /// Releases the drained application. On a drain error the caller retains ownership.
+        pub fn deinit_checked(self: *Self) !void {
+            if (self.deinitialized) return;
+            if (self.running) return error.ApplicationAlreadyRunning;
+            self.begin_shutdown();
+            try self.drive_shutdown();
 
             self.services.deinit();
             if (self.service_timer) |*timer| timer.deinit();
@@ -628,7 +646,11 @@ pub fn configured_app_with_route_params(
                 ebpf_module.close(self.ebpf_map_fd);
                 self.ebpf_map_fd = -1;
             }
-            self.slab_allocator.free(self.slab);
+            // Carving erases alignment, so release with the original
+            // allocation's metadata rather than the view's alignment.
+            const slab_allocation = self.slab.ptr[0..self.slab_allocation_size];
+            @memset(slab_allocation, undefined);
+            self.slab_allocator.rawFree(slab_allocation, self.slab_allocation_alignment, @returnAddress());
             self.slab = &.{};
             self.deinitialized = true;
         }
@@ -640,6 +662,7 @@ pub fn configured_app_with_route_params(
         /// active run drain; from outside a run it drives the loop itself.
         /// Cross-thread callers must use `request_shutdown`, which marshals the
         /// request onto the owning loop instead of touching its completions.
+        /// A failed scheduler reports `ShutdownIncomplete` after the drain.
         pub fn shutdown(self: *Self) !void {
             if (self.deinitialized) return error.ApplicationDeinitialized;
 
@@ -647,6 +670,7 @@ pub fn configured_app_with_route_params(
             if (self.running) return;
 
             try self.drive_shutdown();
+            try self.verify_scheduler_health();
         }
 
         /// Requests shutdown from any thread without touching loop state.
@@ -671,6 +695,21 @@ pub fn configured_app_with_route_params(
                 return error.ServiceRegistrationClosed;
             }
             try self.services.provide(hooks);
+        }
+
+        /// Installs one worker-local HTTP/2 profile before any listener binds.
+        /// Its context must remain valid until the application's shutdown drains.
+        pub fn set_http2_profile(self: *Self, profile: http2_profile.Profile) !void {
+            if (self.routes_locked or self.shutting_down or self.deinitialized) {
+                return error.ProfileRegistrationClosed;
+            }
+            if (self.h2_profile != null) return error.ProfileAlreadyRegistered;
+            if (self.h2_capacities.profile_state_size == 0 or
+                profile.state_size > self.h2_capacities.profile_state_size)
+            {
+                return error.ProfileStorageTooSmall;
+            }
+            self.h2_profile = profile;
         }
 
         /// Returns the first unready owner; reasons never include credentials.
@@ -765,16 +804,22 @@ pub fn configured_app_with_route_params(
             self.running = true;
             defer self.running = false;
             try core_loop.run(&self.loop);
-            try self.verify_shutdown();
+            try self.verify_drained();
         }
 
-        fn verify_shutdown(self: *const Self) !void {
+        fn verify_drained(self: *const Self) !void {
             try self.verify_core_shutdown();
             if (self.services.started != 0 or self.service_timer_active) return error.ShutdownIncomplete;
         }
 
+        fn verify_scheduler_health(self: *const Self) error{ShutdownIncomplete}!void {
+            if (self.scheduler) |*scheduler| {
+                if (scheduler.failed) return error.ShutdownIncomplete;
+            }
+        }
+
         fn verify_core_shutdown(self: *const Self) !void {
-            if (self.pool.count_active() != 0) return error.ShutdownIncomplete;
+            if (self.pool.count_active() != 0 or self.sse_pool.active_count() != 0) return error.ShutdownIncomplete;
             if (self.scheduler) |*scheduler| {
                 if (scheduler.active) return error.ShutdownIncomplete;
             }
@@ -878,7 +923,7 @@ pub fn configured_app_with_route_params(
                 .pointer => |info| info,
                 else => @compileError("RPC service must be passed by mutable pointer"),
             };
-            if (pointer.size != .one or pointer.is_const) {
+            if (pointer.size != .one or pointer.attrs.@"const") {
                 @compileError("RPC service must be passed by mutable single-item pointer");
             }
             const Service = pointer.child;
@@ -1430,11 +1475,16 @@ pub fn configured_app_with_route_params(
                 close_socket_now(socket);
                 return;
             };
+            const profile_generation = if (conn.h2.profile_runtime) |runtime| runtime.generation else 0;
             conn.h2 = core_tcp.Http2Session.init(h2_storage) catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);
                 return;
             };
+            if (conn.h2.profile_runtime) |runtime| {
+                runtime.generation = profile_generation;
+                runtime.registration = if (self.h2_profile) |*profile| profile else null;
+            }
             conn.reset_protocol() catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);
@@ -1630,6 +1680,7 @@ pub fn configured_app_with_route_params(
             // Phase 3: publish state, then arm accepts for the whole set.
             self.listener_count = bound;
             self.routes_locked = true;
+            self.router.sse_pool = if (self.worker_config.max_sse_sessions > 0) &self.sse_pool else null;
             self.scheduler = scheduler;
             for (self.listeners[0..bound]) |*server| {
                 core_tcp.accept_start(server, &self.loop);
@@ -1753,7 +1804,10 @@ pub fn configured_app_with_route_params(
             if (self.cluster_stop_requested.load(.acquire)) self.begin_shutdown();
             try core_loop.run(&self.loop);
             self.flush_dev_log();
-            if (self.shutting_down) try self.verify_shutdown();
+            if (self.shutting_down) {
+                try self.verify_drained();
+                try self.verify_scheduler_health();
+            }
             if (self.services.failure) |failure| return failure.err;
         }
 

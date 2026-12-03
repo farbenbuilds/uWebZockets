@@ -189,7 +189,7 @@ fn mutable_context_pointer(comptime P: type) type {
         .pointer => |info| info,
         else => @compileError("typed RPC context must be passed by mutable pointer"),
     };
-    if (pointer.size != .one or pointer.is_const) {
+    if (pointer.size != .one or pointer.attrs.@"const") {
         @compileError("typed RPC context must be passed by mutable single-item pointer");
     }
     return P;
@@ -219,7 +219,7 @@ pub fn configured_service(
         handlers: [max_procedures]Handler = undefined,
         context_handlers: [max_procedures]ContextHandler = undefined,
         contexts: [max_procedures]?*anyopaque = undefined,
-        lookup_slots: [table_capacity]u16 = .{0} ** table_capacity,
+        lookup_slots: [table_capacity]u16 = @splat(0),
         response_storage: [response_capacity]u8 = undefined,
         method_storage_length: usize = 0,
         procedure_count: usize = 0,
@@ -436,7 +436,7 @@ fn find_perfect_seed(
 
     var seed: u64 = 0;
     while (seed < 100_000) : (seed += 1) {
-        var occupied = [_]bool{false} ** table_capacity;
+        var occupied = @as([table_capacity]bool, @splat(false));
         var collision = false;
         for (procedures) |procedure| {
             const slot = hash_method_seeded(procedure.method, seed) % table_capacity;
@@ -456,7 +456,7 @@ fn make_static_table(
     comptime table_capacity: usize,
     comptime seed: u64,
 ) [table_capacity]u16 {
-    var table = [_]u16{0} ** table_capacity;
+    var table = @as([table_capacity]u16, @splat(0));
     for (procedures, 0..) |procedure, index| {
         const slot = hash_method_seeded(procedure.method, seed) % table_capacity;
         table[slot] = @intCast(index + 1);

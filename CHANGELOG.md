@@ -3,6 +3,48 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.6.0] - 2026-12-03
+
+### Added
+
+- `Response.begin_sse(request, options)` opens a server-sent event session
+  over HTTP/1.1 or HTTP/2. An opt-in worker pool keeps sessions active after
+  the route returns so later callbacks can send events and comments.
+- Worker-local `SseFeed` supports bounded replay from `Last-Event-ID` and a
+  route resynchronization hook when the requested cursor is unavailable.
+- SSE routes disconnect slow subscribers by default. Dashboard routes can
+  drop the newest whole event and inspect the queued, dropped, and
+  disconnected subscriber counts returned by a publish call.
+
+## [2.5.0] - 2026-12-02
+
+### Added
+
+- Optional `uz.proto` with explicit Zig schemas, bounded field decoding, and
+  allocation-free encoding into caller storage.
+- Optional `uz.grpc` with unary, client-streaming, server-streaming, and
+  bidirectional calls over cleartext or TLS HTTP/2.
+- HttpArena `BenchmarkService/GetSum` implementation and a standalone
+  Protobuf codec benchmark.
+
+### Changed
+
+- Migrated the build and required compiler to Zig 0.17.0. Update the compiler
+  before repinning this release and use `-Doptimize=safe` or
+  `-Doptimize=fast` in place of the previous release-mode spellings. The
+  `uwz/zig-0.17` libxev integration pin carries the Windows and kqueue fixes
+  forward. Existing Zig 0.16 consumers can keep their previous release pin.
+- Pass the original aligned allocation to `App.init_from_slab`, or preserve
+  its aligned slice type through fields and helpers. Zig 0.17 checks that
+  teardown uses the allocator's original size and alignment.
+- HTTP/2 profiles can write DATA and trailers while a request is streaming,
+  with bounded backpressure and stream cancellation callbacks.
+
+### Security
+
+- Protobuf and gRPC enforce configured wire, message, and storage limits.
+  The package build checks that the core links independently of both modules.
+
 ## [2.4.1] - 2026-12-02
 
 Patch release that completes the Autobahn compliance migration. No runtime,

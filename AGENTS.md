@@ -6,7 +6,7 @@ You prioritize performance, zero-allocation data paths, and data-oriented design
 
 ## Core Directives
 1. **Target**: Replicate and surpass the performance/features of `uNetworking/uWebSockets` to create a robust Zig library for commercial WebSocket server APIs.
-2. **Language**: Zig 0.16.0. Always adhere to its standard library patterns, but do not hesitate to drop down to C-interop when native Zig solutions are suboptimal or non-existent.
+2. **Language**: Zig 0.17.0. Always adhere to its standard library patterns, but do not hesitate to drop down to C-interop when native Zig solutions are suboptimal or non-existent.
 3. **Coding Convention**: Strictly adhere to `CODING_CONVENTION.md`. Notably: apply Linux-style code flow (early returns, shallow nesting), enforce Linux file naming (`snake_case`), absolutely no emojis anywhere, and keep comments concise and focused on the "why".
 
 ## Focus Areas
@@ -125,6 +125,9 @@ Vendored skills are pinned by `skills-lock.json`; do not hand-edit their
   requests the pass, by reading the pinned `SKILL.md` and following it.
   `grill-me` routes to `grilling`; the architect and reviewer instructions name
   these passes explicitly.
+- Use `zig-0-17` for Zig 0.17 API and command syntax when another pinned
+  skill gives an older example. The current build modes are `debug`, `safe`,
+  `fast`, and `small`.
 - **No emojis**: replace emoji markers in a skill's output template with plain
   text (`Q1`, `->`, `[strong]`).
 - **`improve-codebase-architecture`**: `CODEBASE.md` is the current domain
@@ -150,7 +153,7 @@ Vendored skills are pinned by `skills-lock.json`; do not hand-edit their
   `litespeedtech/lsquic`, and `uNetworking/h1spec` are fetch-only: never push,
   open issues or pull requests, comment, or submit patches there.
 - Each fork's default branch is an exact read-only mirror; never build or pin
-  it. Downstream work lives on `uwz/zig-0.16` for libxev and `uwz/main` for
+  it. Downstream work lives on `uwz/zig-0.17` for libxev and `uwz/main` for
   lsquic and h1spec, with auditable `uwz(<area>): ...` patch commits in the
   ledger.
 - Pin only a full 40-hex commit. Zig dependencies update all four zon views
@@ -163,9 +166,10 @@ Vendored skills are pinned by `skills-lock.json`; do not hand-edit their
   same commit, review the mirror-to-integration range, and inspect build
   scripts, workflows, submodules, binaries, licenses, network/TLS, and memory
   changes with build/vendor and the owning domain specialist.
-- Current pins: libxev `c49f6dfb83038c146232472c063e4b2681d098d8`
-  (XEV-001 through XEV-005), lsquic
-  `85bd081c9103c077a7cc98271d09334d0f1043d4` (LSQ-001, LSQ-002), and h1spec
+- Current pins: libxev `b2b9304825fc8fe3c42a32d5308a554633bc8abf`
+  (XEV-001 through XEV-005 and XEV-009), lsquic
+  `e09014948172e96666c9f7a450bfcdfde834d7bb` (LSQ-001, LSQ-002, LSQ-023 through LSQ-028),
+  and h1spec
   `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` (H1S-001).
 - `patches/` and `vendor/lsquic_overlay` are deleted. Do not reintroduce a
   local patch, overlay, or CI `patch` step for a maintained dependency.

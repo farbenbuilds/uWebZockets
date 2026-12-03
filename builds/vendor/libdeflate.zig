@@ -30,7 +30,7 @@ pub const Artifacts = struct {
 pub fn build(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     sanitizer: sanitizers.Config,
 ) Artifacts {
     const dependency = b.dependency("libdeflate", .{});

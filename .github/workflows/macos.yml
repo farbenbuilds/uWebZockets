@@ -1,0 +1,36 @@
+name: macOS Runtime Check
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    name: ${{ matrix.runner }} runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+          cache-key: macos-${{ runner.arch }}-debug-${{ hashFiles('build.zig', 'builds/**/*.zig', 'build.zig.zon', '.gitmodules') }}
+
+      - name: Verify the Zig toolchain
+        run: test "$(zig version)" = 0.17.0
+
+      - name: Run native tests
+        run: zig build test --summary all

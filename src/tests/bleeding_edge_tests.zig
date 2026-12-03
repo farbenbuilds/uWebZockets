@@ -124,8 +124,8 @@ test "bleeding edge: BoringSSL Web Crypto SHA HMAC and AES-GCM" {
         &hmac,
     ));
 
-    const key = [_]u8{0x11} ** 16;
-    const nonce = [_]u8{0x22} ** support.crypto_subtle.aes_gcm_nonce_length;
+    const key = @as([16]u8, @splat(0x11));
+    const nonce = @as([support.crypto_subtle.aes_gcm_nonce_length]u8, @splat(0x22));
     var encrypted_storage: [64]u8 = undefined;
     const encrypted = try support.crypto_subtle.encrypt_aes_gcm(
         &key,
@@ -168,7 +168,7 @@ test "bleeding edge: shared memory rejects stale handles and validates Cap'n Pro
 
     const second = try region.acquire(16);
     try std.testing.expect(first.generation != second.generation);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** 16), try region.bytes(second));
+    try std.testing.expectEqualSlices(u8, &(@as([16]u8, @splat(0))), try region.bytes(second));
     try region.release(second);
 
     const words = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -241,7 +241,7 @@ test "bleeding edge: comptime RPC service uses a perfect jump table" {
 test "bleeding edge: AF_XDP address rings preserve bounded ownership" {
     var producer: u32 = 0;
     var consumer: u32 = 0;
-    var addresses = [_]u64{0} ** 2;
+    var addresses = @as([2]u64, @splat(0));
     var page: [std.heap.page_size_min]u8 align(std.heap.page_size_min) = undefined;
     var ring = support.xdp.AddressRing{
         .mapping = &page,
