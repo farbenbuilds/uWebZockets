@@ -2,6 +2,7 @@ comptime {
     const module_options = @import("module_options");
     if (module_options.jwt) _ = @import("app-test/jwt_tests.zig");
     if (module_options.sessions) _ = @import("app-test/sessions_tests.zig");
+    if (module_options.sessions and module_options.jwt) _ = @import("app-test/auth_routes_tests.zig");
     _ = @import("sql-test/sql_migrate_tests.zig");
     _ = @import("sql-test/sql_metrics_tests.zig");
     _ = @import("sql-test/sql_fuzz_tests.zig");

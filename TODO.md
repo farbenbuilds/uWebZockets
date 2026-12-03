@@ -3045,8 +3045,8 @@ Owners use the repository specialist names.
 | SB-56 | `uz.s3`: SigV4 canonicalization, SSRF, redirects, credential redaction | Fix | v3.7.0 | crypto_tls, http_protocol | Golden vectors and mock-S3 security suite |
 | SB-57 | `uz.jobs`: lease, at-least-once semantics, payload bounds, shutdown | Fix | v3.6.0 | dx_router, verification | Claim/retry/lease/duplicate-delivery tests |
 | SB-58 | `uz.memory_cache`: secrecy, TTL, eviction, capacity, per-worker isolation | Fix | v3.6.0 | dx_router, verification | No-allocation and secret-lifetime tests |
-| SB-59 | `uz.sessions`: AEAD, key rotation, fixation, replay, CSRF | Fix | v3.5.0 | crypto_tls, dx_router | Tamper/replay/rotation matrix |
-| SB-60 | `uz.jwt`: algorithm confusion, JWKS trust, claim validation, key zeroization | Fix | v3.5.0 | crypto_tls, verification | Vectors and algorithm-confusion suite |
+| SB-59 | `uz.sessions`: AEAD, key rotation, fixation, replay, CSRF | Implemented | v2.7.0 | crypto_tls, dx_router | [Sealed-cookie cases](tests/app-test/sessions_tests.zig), [shared revocation](tests/sql-test/session_postgres_tests.zig) |
+| SB-60 | `uz.jwt`: algorithm confusion, JWKS trust, claim validation, key zeroization | Implemented | v2.7.0 | crypto_tls, verification | [Signature and claim vectors](tests/app-test/jwt_tests.zig), [TLS issuer rotation and expiry](tests/transport-test/client_tests.zig) |
 | SB-61 | `uz.proto`: recursion, length, unknown-field, and allocation bounds | Fix | v3.2.0 | http_protocol, verification | Canonical vectors and fuzz corpus |
 | SB-62 | `uz.metrics`: cardinality, label injection, secret leakage | Fix | v3.8.0 | verification, dx_router | Label and redaction tests |
 | SB-63 | `uz.trace`: redaction, sampling, export blocking, queue bounds | Fix | v3.8.0 | verification, transport_io | Golden OTLP and shutdown-flush tests |
@@ -7407,15 +7407,28 @@ migrated Autobahn verification while preserving the 517-case baseline.
 
 ### v2.7.0 checklist (`uz.sessions`, `uz.jwt`, and Security)
 
-- [ ] Existing cookie parser and middleware are reused, not duplicated.
-- [ ] Sessions (M-1) seal, rotate, expire, and reject tamper/replay.
-- [ ] Rate limiter (M-2) keeps exact-oldest eviction and bounded work.
-- [ ] CORS and security headers (M-3) emit expected policies.
-- [ ] JWT (M-4) verifies HS256/RS256/ES256/EdDSA with an algorithm allowlist.
-- [ ] JWKS cache (M-4) is bounded, TLS-verified, and refresh-limited.
-- [ ] Session/JWT integration (M-5) has login/logout and protected-route
-      examples.
-- [ ] Secrets are zeroized and never logged, traced, or labeled.
+- [x] Sessions reuse the existing cookie parser and formatter. The HTTP
+      middleware retains its public entry points.
+- [x] Sessions (M-1) seal, rotate, expire, and reject tampering. PostgreSQL
+      rejects revoked copies across workers and after restart. The stateless
+      fixture retains valid copies through the documented replay window.
+      [Sealed cookies](tests/app-test/sessions_tests.zig) and
+      [PostgreSQL routes](tests/sql-test/session_postgres_tests.zig).
+- [x] Rate limiter (M-2) keeps exact-oldest eviction and bounded work.
+      CORS and security headers (M-3) emit the configured policies.
+      [Middleware tests](tests/http-test/middleware_tests.zig).
+- [x] JWT (M-4) verifies HS256, RS256, ES256, and EdDSA with an algorithm
+      allowlist. The bounded JWKS cache verifies TLS, limits refresh, and
+      expires keys after failed refresh. [JWT tests](tests/app-test/jwt_tests.zig)
+      and [client tests](tests/transport-test/client_tests.zig).
+- [x] Session/JWT integration (M-5) covers login, logout, session-bound CSRF,
+      and local and JWKS-backed bearer routes.
+      [Example](examples/auth_routes.zig) and
+      [production-stack auth fixture](tests/app-test/auth_routes_tests.zig).
+- [x] The authentication code clears owned key material and caller-owned
+      scratch and excludes credentials from diagnostics. Downstream runtime and
+      symbol checks cover all five feature combinations.
+      [Package gate](scripts/check_auth_feature_gates.sh).
 
 ### v2.8.0 checklist (`uz.metrics` and `uz.trace`)
 

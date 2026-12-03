@@ -55,6 +55,9 @@ jobs:
           build_id=$(tr -d '-' < /proc/sys/kernel/random/uuid)
           nix develop "path:." -c zig build test-unit -Dtest-filter='udp wake:' --build-id="0x$build_id" -j2 --summary all
 
+      - name: Run optional authentication tests
+        run: nix develop "path:." -c zig build test-unit -Dsessions=true -Djwt=true --summary all
+
       - name: Verify gRPC loopback interoperability
         run: |
           nix develop "path:." -c zig build grpc-httparena -Dgrpc=true --summary all
@@ -84,7 +87,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true --summary all
 
   msan:
     name: MemorySanitizer
@@ -162,6 +165,9 @@ jobs:
       - name: Verify optional protocol feature gates
         run: nix develop "path:." -c sh scripts/check_protocol_feature_gates.sh
 
+      - name: Verify optional authentication feature gates
+        run: nix develop "path:." -c sh scripts/check_auth_feature_gates.sh
+
       - name: Compile a clean standalone Protobuf consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
 
@@ -187,6 +193,9 @@ jobs:
 
       - name: Fuzz bounded protocol parsers
         run: nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=safe
+
+      - name: Fuzz JWT and session envelope parsers
+        run: nix develop "path:." -c zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1
 
       - name: Fuzz UDP ancillary metadata and GRO boundaries
         run: nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=safe
