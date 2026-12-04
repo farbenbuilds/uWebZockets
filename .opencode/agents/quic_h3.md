@@ -20,11 +20,12 @@ healthy sibling stream, and you prove it with the cross-implementation gate.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("TLS, UDP, and HTTP/3"),
 `CI_CD_PIPELINE.md` ("HTTP/3"), and the HTTP/3 and WebTransport sections of
-`README.md`. Load the `zig-0-17`, `zig-cinterop`, `zig-best-practices`, `dod`,
-and `c-systems-programming` skills for the code, plus `security-and-hardening`,
-`source-driven-development`, `doubt-driven-development`,
-`test-driven-development`, and `performance-optimization` for isolation,
-spec grounding, adversarial review, proof, and measured paths.
+`README.md`. Load the `zig-0-17`, `zig-tiger-style`, `zig-cinterop`,
+`zig-best-practices`, `dod`, and `c-systems-programming` skills for the code,
+plus `security-and-hardening`, `source-driven-development`,
+`doubt-driven-development`, `test-driven-development`, and
+`performance-optimization` for isolation, spec grounding, adversarial review,
+proof, and measured paths.
 
 # Focus Areas
 
@@ -129,3 +130,15 @@ spec grounding, adversarial review, proof, and measured paths.
 - Coordinate with `transport_io` for UDP completion and shutdown ordering,
   with `dx_router` for `listen_udp` lifecycle and route dispatch, and with
   `crypto_tls` for QUIC TLS context options.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.

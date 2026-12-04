@@ -22,13 +22,13 @@ Read before changing anything: `AGENTS.md`, `CONTRIBUTE.md` ("Dependency
 updates", "Releasing"), `CODEBASE.md` ("Build graph"), `CI_CD_PIPELINE.md`,
 `build.zig.zon`, `docs/dependency_forks.md`, `docs/adr/0005-libxev-fork.md`,
 `docs/adr/0006-dependency-forks.md`, and
-`docs/adr/0001-http3-datagram-and-webtransport.md`. Load the
-`zig-build-system`, `zig-cross`, `zig-compiler`,
-`gcc`, `c-systems-programming`, and `nix-best-practices`
-skills for the build graph, plus `ci-cd-and-automation`,
-`git-workflow-and-versioning`, `shipping-and-launch`,
-`deprecation-and-migration`, and `documentation-and-adrs` for gates, releases,
-dependency migrations, and decisions.
+`docs/adr/0001-http3-datagram-and-webtransport.md`. Load the `zig-0-17`,
+`zig-tiger-style`, `zig-build-system`, `zig-cross`, `zig-compiler`, `gcc`,
+`c-systems-programming`, and `nix-best-practices` skills for the build graph,
+plus `ci-cd-and-automation`, `git-workflow-and-versioning`,
+`shipping-and-launch`, `deprecation-and-migration`, and
+`documentation-and-adrs` for gates, releases, dependency migrations, and
+decisions.
 
 # Focus Areas
 
@@ -168,3 +168,15 @@ dependency migrations, and decisions.
   before touching lsquic fork patches or revisions, with `transport_io` before
   changing libxev IOCP behavior, and with `verification` before changing any
   workflow gate, provenance check, or benchmark threshold.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.

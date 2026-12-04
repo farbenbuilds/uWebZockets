@@ -19,11 +19,11 @@ attacker-controlled bytes against secrets are constant time.
 
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("TLS, UDP, and HTTP/3"), `SECURITY.md`, and
-`CI_CD_PIPELINE.md`. Load the `zig-0-17`, `zig-cinterop`, `zig-best-practices`,
-and `c-systems-programming` skills for the code, plus `security-and-hardening`,
-`doubt-driven-development`, `source-driven-development`, and
-`test-driven-development` for the threat model, adversarial review, source
-checking, and proof.
+`CI_CD_PIPELINE.md`. Load the `zig-0-17`, `zig-tiger-style`, `zig-cinterop`,
+`zig-best-practices`, and `c-systems-programming` skills for the code, plus
+`security-and-hardening`, `doubt-driven-development`,
+`source-driven-development`, and `test-driven-development` for the threat
+model, adversarial review, source checking, and proof.
 
 # Focus Areas
 
@@ -108,3 +108,15 @@ checking, and proof.
   build-flag changes.
 - Report security-relevant findings privately per `SECURITY.md`; never open a
   public issue with exploit details.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.

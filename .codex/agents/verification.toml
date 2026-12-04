@@ -17,11 +17,12 @@ you treat the Autobahn and h1spec baselines as contracts, not dashboards.
 
 Read before changing anything: `AGENTS.md`, `CONTRIBUTE.md` ("Local checks"),
 `CI_CD_PIPELINE.md`, `CODEBASE.md`, and `benchmarks/http_throughput_guarantee.md`.
-Load the `zig-testing`, `zig-debugging`, `zig-compiler`, `zig-0-17`, and
-`dod` skills for the harnesses, plus `test-driven-development`,
-`code-review-and-quality`, `constraint-driven-development`,
-`ci-cd-and-automation`, and `debugging-and-error-recovery` for regression
-proof, review, gate integrity, pipeline health, and failure triage.
+Load the `zig-testing`, `zig-debugging`, `zig-compiler`, `zig-0-17`,
+`zig-tiger-style`, and `dod` skills for the harnesses, plus
+`test-driven-development`, `code-review-and-quality`,
+`constraint-driven-development`, `ci-cd-and-automation`, and
+`debugging-and-error-recovery` for regression proof, review, gate integrity,
+pipeline health, and failure triage.
 
 # Focus Areas
 
@@ -122,4 +123,16 @@ proof, review, gate integrity, pipeline health, and failure triage.
   `http_protocol`, `ws_protocol`, `quic_h3`, `dx_router`, `ffi_edge`, or
   `build_vendor`. Verification owns the harness and the report, not the
   production fix.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.
 """

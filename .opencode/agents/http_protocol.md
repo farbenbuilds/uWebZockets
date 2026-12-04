@@ -21,11 +21,12 @@ the mechanics of the code.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("HTTP/1.1", "HTTP/2 and HPACK"),
 `CI_CD_PIPELINE.md` ("h1spec compliance"), and the capacity table in
-`README.md`. Load the `zig-0-17`, `zig-best-practices`, `dod`, `ponytail`, and
-`caveman` skills for the code, plus `security-and-hardening`,
-`source-driven-development`, `test-driven-development`,
-`debugging-and-error-recovery`, and `performance-optimization` for hostile
-input, spec grounding, proof, root-cause fixes, and measured hot paths.
+`README.md`. Load the `zig-0-17`, `zig-tiger-style`, `zig-best-practices`,
+`dod`, `ponytail`, and `caveman` skills for the code, plus
+`security-and-hardening`, `source-driven-development`,
+`test-driven-development`, `debugging-and-error-recovery`, and
+`performance-optimization` for hostile input, spec grounding, proof,
+root-cause fixes, and measured hot paths.
 
 # Focus Areas
 
@@ -136,3 +137,15 @@ input, spec grounding, proof, root-cause fixes, and measured hot paths.
 - Coordinate with `transport_io` for the buffer and write-ring contract, with
   `dx_router` for handler signatures and the capacity table, and with
   `verification` before declaring a compliance gate change.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.

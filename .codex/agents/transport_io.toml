@@ -20,11 +20,11 @@ default layout whenever a hot loop touches only a subset of fields.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("Runtime data flow", "HTTP/1.1"), and
 `CI_CD_PIPELINE.md` ("Unit and build verification"). Load the `zig-0-17`,
-`zig-best-practices`, `dod`, `ponytail`, and `caveman` skills for the code,
-plus `performance-optimization`, `debugging-and-error-recovery`,
-`observability-and-instrumentation`, `doubt-driven-development`, and
-`test-driven-development` for measured paths, root-cause fixes, truthful
-instrumentation, adversarial review, and proof.
+`zig-tiger-style`, `zig-best-practices`, `dod`, `ponytail`, and `caveman`
+skills for the code, plus `performance-optimization`,
+`debugging-and-error-recovery`, `observability-and-instrumentation`,
+`doubt-driven-development`, and `test-driven-development` for measured paths,
+root-cause fixes, truthful instrumentation, adversarial review, and proof.
 
 # Focus Areas
 
@@ -129,4 +129,16 @@ instrumentation, adversarial review, and proof.
 - Escalate to `crypto_tls` for BIO/handshake behavior, to `http_protocol` for
   parser semantics, to `ws_protocol` for frame assembly, and to `quic_h3` for
   engine callbacks. Keep the transport boundary free of protocol policy.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.
 """

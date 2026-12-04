@@ -29,27 +29,41 @@ roots for `src/c.h`, the lsquic shim, and the C ABI tests.
 
 ## Coding agent integrations
 
-Codex and OpenCode use a repository-local Graphify integration. Install the CLI
-with MCP support and build the ignored graph before querying it:
+Codex, OpenCode, Claude Code, and Google Antigravity use a repository-local
+Graphify integration. Install the CLI with MCP support and build the ignored
+graph before querying it:
 
 ```sh
 uv tool install "graphifyy[mcp]"
 graphify extract . --code-only
 ```
 
-Both assistants load the checked-in skills under `.codex/skills/graphify/` and
-`.opencode/skills/graphify/`. The MCP entries in `.codex/config.toml` and
-`.opencode/opencode.json` read `graphify-out/graph.json` relative to the
-workspace root, so start the assistant from the repository root. After
-upgrading the CLI, refresh both registrations:
+Every client loads a checked-in skill copy: `.codex/skills/graphify/`,
+`.opencode/skills/graphify/`, `.claude/skills/graphify/`, and
+`.agents/skills/graphify/`, plus the Antigravity rule and workflow in
+`.agents/rules/graphify.md` and `.agents/workflows/graphify.md`. The local MCP
+entries in `.codex/config.toml` and `.opencode/opencode.json` run
+`uvx --from "graphifyy[mcp]==0.9.126" graphify-mcp graphify-out/graph.json`
+relative to the workspace root, so start the assistant from the repository
+root. Antigravity uses the hosted server in `.agents/mcp_config.json`. A missing
+`graphify-out/graph.json` never breaks a session; the plugins stay silent until
+the graph exists. After upgrading the CLI, refresh all four registrations:
 
 ```sh
 graphify install --project --platform codex
 graphify install --project --platform opencode
+graphify install --project --platform claude
+graphify install --project --platform antigravity
 ```
 
 Codex loads the project `.codex/` layer only for trusted projects. Trust the
 checkout once, then use `/hooks` to review the no-op Graphify hook.
+
+The 13-role agent roster lives in `.opencode/agents/`, `.codex/agents/`,
+`.claude/agents/`, and `.agents/agents/`. `AGENT_DIRECTORY.md` is the roster
+map and `AGENTS.md` is the canonical rule set. Multi-agent work runs through
+Orca worktrees, Orca agent launches, and `orca orchestration`; load the
+`orca-cli` and `orchestration` skills.
 
 Project skills live under `.agents/skills/` and are pinned by
 `skills-lock.json`. Install or refresh them with `npx skills add ...`; do not
@@ -63,7 +77,9 @@ npx skills add caldoai/skills --skill untangle-codebase
 
 Its decision log stays outside the repository, and every behavior-preserving
 slice still runs the project gates. `AGENTS.md` project overrides take
-precedence over vendored defaults.
+precedence over vendored defaults. Write tests before implementing anything:
+the failing test lands first, its failure is confirmed, then the implementation
+and the full gate run follow.
 
 ## Engineering requirements
 
