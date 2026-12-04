@@ -550,8 +550,8 @@ release closes and which boundaries are deliberate or blocked upstream.
 [![h1spec Compliance](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml)
 [![Benchmark](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml)
 
-BoringSSL provides TLS, libxev drives non-blocking I/O, zslay 0.2.1 provides the
-WebSocket frame state machine, and lsquic provides QUIC. Zig compiles BoringSSL,
+BoringSSL provides TLS, libxev drives non-blocking I/O, zslay 0.6.0 provides the
+WebSocket frame state machine, including negotiated RSV1 parsing, and lsquic provides QUIC. Zig compiles BoringSSL,
 lsquic (with ls-qpack and ls-hpack), libdeflate, and zlib from pinned packages,
 so the build needs only Zig. libxev, lsquic, and h1spec come from maintained
 downstream forks pinned by full commit. Use a released tag or pin an exact

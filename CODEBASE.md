@@ -316,8 +316,8 @@ workers keep independent response buffers.
 
 ## WebSocket
 
-zslay 0.2.1 validates frame structure and size limits and provides the pure
-close-payload validator. µWebZockets adds strict server-side handshake
+zslay 0.6.0 validates frame structure and size limits, negotiates RSV1 only
+for permessage-deflate routes, and provides the pure close-payload validator. µWebZockets adds strict server-side handshake
 validation, fragmented-message assembly, streaming UTF-8 validation, close-code
 handling, SIMD unmasking, and bounded writes. Control frames use a 125-byte
 inline buffer. Message storage is provided by the owning
