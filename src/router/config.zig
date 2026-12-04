@@ -550,7 +550,7 @@ pub const ServerConfig = struct {
 
     /// Aligned per-connection stride of the HTTP/2 session storage region.
     pub fn h2_session_stride(self: ServerConfig) Error!usize {
-        return align_checked(try self.h2_session_bytes(), Http2Session.storage_alignment_for(self.h2_capacities()));
+        return align_checked(try self.h2_session_bytes(), Http2Session.storage_alignment);
     }
 
     /// Capacity set projected into the QUIC engine's per-stream storage.
@@ -922,7 +922,7 @@ fn layout_offsets(config: ServerConfig) Error!LayoutOffsets {
 
     // HTTP/2 session storage is carved per connection; the stride is aligned so
     // each region can be re-tagged as `Http2Session.Storage` without slack.
-    cursor = try align_checked(cursor, Http2Session.storage_alignment_for(config.h2_capacities()));
+    cursor = try align_checked(cursor, Http2Session.storage_alignment);
     offsets.h2_session_start = cursor;
     cursor = try add_product(cursor, h2_session_stride, config.max_connections);
     offsets.h2_session_end = cursor;

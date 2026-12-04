@@ -4256,6 +4256,29 @@ test "http2 profile: RST_STREAM and connection reuse invalidate output tokens ex
     try std.testing.expectEqual(@as(?profile.CloseReason, .completed), state.reason);
 }
 
+test "http2 profile: storage reuse invalidates the previous connection token" {
+    var bundle: ProfileBundle = .{};
+    var session = try TestSession.init(bundle.storage());
+    var state: ProfileProbe = .{};
+    const callbacks = state.callbacks();
+    var block_buffer: [128]u8 = undefined;
+    const block = try profile_request_block(&block_buffer);
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(&session, callbacks, .settings, 0, 0, "");
+    try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
+    const stale = state.token.?;
+
+    var reused = try TestSession.init(bundle.storage());
+    var next_state: ProfileProbe = .{};
+    const next_callbacks = next_state.callbacks();
+    try reused.receive(http2.client_preface, next_callbacks);
+    try profile_receive_frame(&reused, next_callbacks, .settings, 0, 0, "");
+    try profile_receive_frame(&reused, next_callbacks, .headers, 0x4, 1, block);
+
+    try std.testing.expectError(error.StreamClosed, stale.finish(&.{}));
+    try next_state.token.?.finish(&.{.{ .name = "result", .value = "done" }});
+}
+
 test "http2 profile: blocked WINDOW_UPDATE restores each window once after drain" {
     var bundle: ProfileBundle = .{};
     var session = try TestSession.init(bundle.storage());

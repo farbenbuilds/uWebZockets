@@ -95,15 +95,9 @@ pub fn session_storage(comptime max_streams: usize, comptime ProfileRuntime: typ
             header_extra_capacity: usize,
         };
 
-        /// Minimum base alignment. A profile raises it through
-        /// `storage_alignment_for` to align callback-owned state.
+        /// Minimum base alignment. The profile state slice already carries the
+        /// 16-byte alignment, so the storage type alignment is sufficient.
         pub const storage_alignment = @alignOf(Storage);
-
-        /// An enabled profile adds its runtime header and aligned stream bytes.
-        pub fn storage_alignment_for(capacities: Capacities) usize {
-            if (capacities.profile_state_size == 0) return storage_alignment;
-            return @max(storage_alignment, @alignOf(ProfileRuntime), profile.state_alignment);
-        }
 
         /// Aligned byte span inside a carved session region.
         const Span = struct {
@@ -317,14 +311,14 @@ pub fn session_storage(comptime max_streams: usize, comptime ProfileRuntime: typ
         /// Carves `region` into typed, aligned slices for `capacities`.
         ///
         /// The carved layout consumes exactly `storage_bytes` bytes from the
-        /// first address in `region` that satisfies `storage_alignment_for`;
+        /// first address in `region` that satisfies `storage_alignment`;
         /// a misaligned region needs at most one alignment unit of padding.
         pub fn carve_storage(
             region: []u8,
             capacities: Capacities,
         ) error{InvalidHttp2Capacity}!Storage {
             const plan = try plan_storage(capacities);
-            const alignment = storage_alignment_for(capacities);
+            const alignment = storage_alignment;
             const base = @intFromPtr(region.ptr);
             const padded = std.math.add(usize, base, alignment - 1) catch {
                 return error.InvalidHttp2Capacity;

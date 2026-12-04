@@ -119,7 +119,6 @@ pub fn server_session(comptime max_streams: usize) type {
         /// Alignment required by an exact-size caller region.
         pub const storage_alignment = Layout.storage_alignment;
         /// Base alignment for the selected storage capacities.
-        pub const storage_alignment_for = Layout.storage_alignment_for;
         /// Total bytes required by the checked storage layout.
         pub const storage_bytes = Layout.storage_bytes;
         /// Carves aligned, non-overlapping session storage from a caller region.
@@ -233,11 +232,18 @@ pub fn server_session(comptime max_streams: usize) type {
                 .response_header_stride = storage.response_header_stride,
                 .profile_runtime = storage.profile_runtime,
             };
-            if (storage.profile_runtime) |runtime| runtime.* = .{
-                .states = storage.profile_states,
-                .state_stride = storage.profile_state_stride,
-                .state_size = storage.profile_state_size,
-            };
+            if (storage.profile_runtime) |runtime| {
+                // Pooled storage is reused across accepts; keep the generation
+                // monotonic so a handle from the previous connection cannot
+                // match the next connection's stream 1.
+                const generation = runtime.generation;
+                runtime.* = .{
+                    .states = storage.profile_states,
+                    .state_stride = storage.profile_state_stride,
+                    .state_size = storage.profile_state_size,
+                    .generation = generation,
+                };
+            }
             try session.reset();
             return session;
         }
@@ -1843,6 +1849,7 @@ pub fn server_session(comptime max_streams: usize) type {
             if (self.expected_content_lengths[index]) |expected| {
                 if (event.bytes.len > expected -| self.body_lengths[index]) {
                     try self.send_reset(id, .protocol_error, callbacks);
+                    _ = try self.flush_profile_credit(callbacks);
                     return;
                 }
                 self.body_lengths[index] += event.bytes.len;
