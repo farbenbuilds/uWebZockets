@@ -386,6 +386,17 @@ test "request body: controls cannot act on recycled owner generation" {
     try std.testing.expectEqual(@as(usize, 2), owner.releases);
 }
 
+test "request body: adapter slot reuse preserves the generation" {
+    var owner = Owner{};
+    const stale = try owner.start(0, 0);
+    try stale.cancel();
+    owner.state.reset_for_reuse();
+    const current = try owner.start(0, 0);
+    try std.testing.expectError(error.BodyControlExpired, stale.cancel());
+    try std.testing.expectError(error.BodyControlExpired, stale.@"resume"());
+    try current.cancel();
+}
+
 test "request body: observed limits zero declared length and overflow refuse atomically" {
     var owner = Owner{};
     try std.testing.expectError(error.BodyTooLarge, owner.start(0, 1));

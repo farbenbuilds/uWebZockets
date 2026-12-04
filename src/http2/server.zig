@@ -207,6 +207,13 @@ pub fn server_session(comptime max_streams: usize) type {
 
         /// Binds caller-carved storage and arms every protocol field.
         pub fn init(storage: Storage) SessionError!Self {
+            return init_with_generation(storage, 0);
+        }
+
+        /// Binds storage for a pooled slot whose previous profile generation
+        /// must not be reused. `previous_generation` is state the caller owns;
+        /// this function never reads uninitialized carved bytes.
+        pub fn init_with_generation(storage: Storage, previous_generation: u64) SessionError!Self {
             try validate_storage(storage);
             var session = Self{
                 .requests = storage.requests,
@@ -233,17 +240,15 @@ pub fn server_session(comptime max_streams: usize) type {
                 .profile_runtime = storage.profile_runtime,
             };
             if (storage.profile_runtime) |runtime| {
-                // Pooled storage is reused across accepts; keep the generation
-                // monotonic so a handle from the previous connection cannot
-                // match the next connection's stream 1.
-                const generation = runtime.generation;
                 runtime.* = .{
                     .states = storage.profile_states,
                     .state_stride = storage.profile_state_stride,
                     .state_size = storage.profile_state_size,
-                    .generation = generation,
+                    .generation = previous_generation,
                 };
             }
+            // reset() advances the generation, so a handle from the previous
+            // occupant cannot match the next connection's stream 1.
             try session.reset();
             return session;
         }
@@ -1849,7 +1854,8 @@ pub fn server_session(comptime max_streams: usize) type {
             if (self.expected_content_lengths[index]) |expected| {
                 if (event.bytes.len > expected -| self.body_lengths[index]) {
                     try self.send_reset(id, .protocol_error, callbacks);
-                    _ = try self.flush_profile_credit(callbacks);
+                    // route_http2_data() pumps profiles after receive(), which
+                    // flushes the connection credit accumulated above.
                     return;
                 }
                 self.body_lengths[index] += event.bytes.len;

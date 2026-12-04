@@ -4268,7 +4268,10 @@ test "http2 profile: storage reuse invalidates the previous connection token" {
     try profile_receive_frame(&session, callbacks, .headers, 0x4, 1, block);
     const stale = state.token.?;
 
-    var reused = try TestSession.init(bundle.storage());
+    var reused = try TestSession.init_with_generation(
+        bundle.storage(),
+        session.profile_runtime.?.generation,
+    );
     var next_state: ProfileProbe = .{};
     const next_callbacks = next_state.callbacks();
     try reused.receive(http2.client_preface, next_callbacks);

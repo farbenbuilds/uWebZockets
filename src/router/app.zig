@@ -1457,7 +1457,11 @@ pub fn configured_app_with_route_params(
                 close_socket_now(socket);
                 return;
             };
-            conn.h2 = core_tcp.Http2Session.init(h2_storage) catch {
+            const previous_profile_generation = if (conn.h2.profile_runtime) |runtime| runtime.generation else 0;
+            conn.h2 = core_tcp.Http2Session.init_with_generation(
+                h2_storage,
+                previous_profile_generation,
+            ) catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);
                 return;

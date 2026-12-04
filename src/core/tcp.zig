@@ -676,6 +676,7 @@ pub const TcpConnection = struct {
             self.reject_http2_stream(stream_id, "503 Service Unavailable", "Upload admission limit reached");
             return .closed;
         }
+        const body_generation = state.state.generation;
         state.* = .{
             .conn = self,
             .index = index,
@@ -683,6 +684,7 @@ pub const TcpConnection = struct {
             .route = route,
             .request = streaming_request_module.StreamingRequest.from_request(request),
         };
+        state.state.generation = body_generation;
         const control = state.state.arm(.{
             .context = state,
             .resume_fn = h2_body_resume,
@@ -1576,7 +1578,7 @@ pub const TcpConnection = struct {
             .content_length => |length| length,
             else => null,
         };
-        self.body_state = .{};
+        self.body_state.reset_for_reuse();
         const control = self.body_state.arm(.{
             .context = self,
             .resume_fn = resume_streaming_body,
@@ -1865,14 +1867,14 @@ pub const TcpConnection = struct {
         self.body_start = 0;
         self.body_len = 0;
         self.streaming_abort_reason = null;
-        self.body_state = .{};
+        self.body_state.reset_for_reuse();
     }
 
     fn close_streaming_connection(self: *TcpConnection, status: []const u8, body: []const u8) void {
         self.streaming_active = false;
         self.streaming_route = null;
         self.body_len = 0;
-        self.body_state = .{};
+        self.body_state.reset_for_reuse();
         self.dispatch_suspended = false;
         var response = Response{ .target = .{ .tcp = self } };
         response.end_with_headers(status, "Connection: close\r\n", body) catch {
@@ -3025,7 +3027,7 @@ pub fn release_closed_connection(conn: *TcpConnection) void {
     conn.streaming_abort_reason = null;
     conn.body_start = 0;
     conn.body_len = 0;
-    conn.body_state = .{};
+    conn.body_state.reset_for_reuse();
     conn.on_close_cb = null;
     conn.pool_ptr = null;
     callback(pool, conn);
