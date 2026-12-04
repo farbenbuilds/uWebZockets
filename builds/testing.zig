@@ -68,7 +68,7 @@ pub fn inject(
     dependencies.link(test_support);
 
     const test_module = b.createModule(.{
-        .root_source_file = b.path("src/tests/main.zig"),
+        .root_source_file = b.path("tests/main.zig"),
         .target = target,
         .optimize = optimize,
         .sanitize_c = if (sanitizer.sanitize) .full else null,

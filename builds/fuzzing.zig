@@ -25,7 +25,7 @@ pub fn inject(
     sql_config.attach(test_support);
 
     const legacy_module = b.createModule(.{
-        .root_source_file = b.path("src/tests/fuzz_main.zig"),
+        .root_source_file = b.path("tests/fuzz_main.zig"),
         .target = target,
         .optimize = optimize,
         .sanitize_c = if (sanitizer.sanitize) .full else null,

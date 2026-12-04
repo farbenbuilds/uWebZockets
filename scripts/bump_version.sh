@@ -92,7 +92,7 @@ rewrite examples/readme_examples_test.md \
     'µWebZockets v[0-9][0-9.]*' \
     "µWebZockets v$new_version"
 
-rewrite src/tests/dev_log_tests.zig \
+rewrite tests/dev_log_tests.zig \
     '\[2mv[0-9][0-9.]*' \
     "[2mv$new_version"
 

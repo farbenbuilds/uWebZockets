@@ -9,7 +9,6 @@ const list_arguments = [_][]const u8{ "rg", "--files", "--null", "--glob", "*.zi
 const core_arguments = list_arguments ++ [_][]const u8{
     "--glob", "!src/proto/**",
     "--glob", "!src/grpc/**",
-    "--glob", "!src/tests/**",
     "--glob", "!src/fuzz/**",
     "--glob", "!src/fuzz_support.zig",
     "--glob", "!src/trace/**",

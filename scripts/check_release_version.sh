@@ -82,7 +82,7 @@ grep -Fq "µWebZockets v$expected_version" README.md ||
     fail "README.md ready-summary version is stale"
 grep -Fq "µWebZockets v$expected_version" examples/readme_examples_test.md ||
     fail "example ready-summary version is stale"
-grep -Fq "\x1b[2mv$expected_version\x1b[0m" src/tests/dev_log_tests.zig ||
+grep -Fq "\x1b[2mv$expected_version\x1b[0m" tests/dev_log_tests.zig ||
     fail "terminal dev-log test version is stale"
 
 printf '%s\n' "release metadata matches $expected_version"
