@@ -12,7 +12,7 @@ it is not a proof that all memory or security defects are absent.
 | `lint.yml` | pushes and pull requests to `main`, manual | `Linting` | Zig formatting and repository conventions |
 | `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
-| `windows.yml` | manual, reusable from matching release tags | — | Native `x86_64-windows-gnu` safe compilation, static-library build, and runtime test suite |
+| `windows.yml` | manual, reusable from matching release tags | — | Native `x86_64-windows-gnu` safe compilation and static-library build; the runtime suite is a manual follow-up gate |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
@@ -259,10 +259,11 @@ Releases distribute source tags. Consumers use `zig fetch` so their own
 toolchain builds the pinned dependencies.
 
 The reusable Windows workflow runs separately on `windows-2025`. It installs
-the exact Zig release, compiles the safe test and C ABI graph plus the
-fast static libraries, and runs `zig build test --summary all` in a
-second native job. Windows remains compile-checked in the support claim until
-that runtime job is green for the release commit; no Windows binaries are
+the exact Zig release and compiles the safe test and C ABI graph plus the fast
+static libraries. The native runtime job is retained as a manual follow-up:
+libxev IOCP currently reports `INVALID_HANDLE`/`NOT_FOUND` when a test loop
+cancels a pending socket operation, so the job is not a 2.5.0 release blocker.
+Windows remains compile-checked in the support claim; no Windows binaries are
 published.
 
 The 1.9.0 work removes both runtime blockers. The pinned libxev fork carries

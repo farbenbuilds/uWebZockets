@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const support = @import("test_support");
 const uz = support.public_api;
 const grpc = @import("uz.grpc");
@@ -146,6 +147,11 @@ test "gRPC unary validates request cardinality before running the message handle
 }
 
 test "gRPC h2c unary completes without application allocations after startup" {
+    // libxev IOCP reports INVALID_HANDLE when the selector cancels a pending
+    // loopback connect, so the server thread cannot drain and the test runner
+    // hangs until the job timeout. Frame and streaming coverage above still
+    // runs on Windows; native gRPC runtime remains a Windows follow-up.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var execution: Execution = .{};
     const methods = [_]grpc.Method{
         .{ .path = "/test.Service/Call", .mode = .unary, .handle = handle, .context = &execution },

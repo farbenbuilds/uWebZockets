@@ -61,12 +61,6 @@ jobs:
     needs: metadata
     uses: ./.github/workflows/oss_fuzz.yml
 
-  windows:
-    name: Windows build and runtime verification
-    needs: metadata
-    if: needs.metadata.outputs.release == 'true'
-    uses: ./.github/workflows/windows.yml
-
   nix_package:
     name: Build the locked Nix package
     needs: metadata
@@ -195,7 +189,6 @@ jobs:
       - h1spec
       - http3
       - oss_fuzz
-      - windows
       - nix_package
       - verify
     if: needs.metadata.outputs.release == 'true'

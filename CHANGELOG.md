@@ -44,6 +44,10 @@ uses Semantic Versioning.
   rejected stream DATA frame restores the connection credit it consumed.
 - HTTP/2 profiles can write DATA and trailers while a request is streaming,
   with bounded backpressure and stream cancellation callbacks.
+- Windows `x86_64-windows-gnu` remains compile-checked and static-library
+  checked. The native runtime suite is a manual follow-up because libxev IOCP
+  cancels pending socket operations with `INVALID_HANDLE`; it is not part of
+  the 2.5.0 release acceptance.
 
 ### Security
 
