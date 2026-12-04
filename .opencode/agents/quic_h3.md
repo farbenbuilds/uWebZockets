@@ -1,6 +1,7 @@
 ---
 description: QUIC and HTTP/3 engineer for the lsquic engine, stream header sets, packet-boundary inspection, RFC 9114 validation, RFC 9220 extended CONNECT and WebTransport draft-16 wire helpers, and QPACK policy. Use for changes under src/quic/, listen_udp/init_http3 integration, H3 cross-implementation gate failures, or WebTransport helper correctness.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona

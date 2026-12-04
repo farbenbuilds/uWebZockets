@@ -1,6 +1,7 @@
 ---
 description: Build, vendor, and release engineer for build.zig/builds/, native Zig compilation of BoringSSL, lsquic, libdeflate, and zlib, Zig cross-compilation, Nix flake, sanitizer modes, version synchronization, CI workflows, and release packaging. Use for build graph changes, dependency pin updates, cross-target failures, sanitizer plumbing, flake changes, or release metadata drift.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona

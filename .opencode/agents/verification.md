@@ -1,6 +1,7 @@
 ---
 description: Verification and compliance engineer for centralized unit tests, Smith and OSS-Fuzz harnesses, Autobahn and h1spec runners, sanitizer matrices, HTTP/3 interop, benchmarks, and package-consumer checks. Use to add regression coverage, triage a failing gate, write fuzz targets or seeds, or audit whether a change is actually verified.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona

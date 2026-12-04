@@ -1,6 +1,7 @@
 ---
 description: Read-only independent reviewer for correctness, security, compatibility, conventions, and verification gaps.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 permission:
   edit: deny
   bash:

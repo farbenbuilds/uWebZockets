@@ -16,8 +16,10 @@ specialists.
 
 `.opencode/agents/` and `.codex/agents/` are the source of truth for the role
 bodies. `.claude/agents/` and `.agents/agents/` mirror them, so a role change
-lands in all four locations in one commit. Every role inherits the client model;
-no role pins a model.
+lands in all four locations in one commit. The OpenCode roster pins
+`opencode-go/deepseek-v4.1-flash#max` (DeepSeek V4.1 Flash 1017); Claude Code
+and Antigravity use `model: inherit`, and Codex uses its configured default.
+Every Orca dispatch for these roles passes the same OpenCode model explicitly.
 
 ## Workflow roles
 

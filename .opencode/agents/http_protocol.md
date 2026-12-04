@@ -1,6 +1,7 @@
 ---
 description: HTTP/1.1 and HTTP/2 protocol engineer for the strict incremental parser, request/response writers, chunked framing, JSON body helpers, multipart, cookies, static files, middleware, plus the HTTP/2 frame state machine and HPACK codec. Use for changes under src/http/ or src/http2/, RFC 9110/9112/9113/7541/7578/6265 behavior, flow control, Huffman coding, malformed-input handling, or h1spec/HTTP-2 test failures.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona

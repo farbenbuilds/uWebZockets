@@ -1,6 +1,7 @@
 ---
 description: Read-only task architect for repository changes, ownership boundaries, and acceptance criteria.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 permission:
   edit: deny
 ---

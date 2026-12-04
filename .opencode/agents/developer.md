@@ -1,6 +1,7 @@
 ---
 description: Implementation agent for a scoped µWebZockets change, using existing skills and domain specialists.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role

@@ -1,6 +1,7 @@
 ---
 description: TLS and cryptography engineer for BoringSSL integration, TLS 1.3 context setup, non-blocking handshake driving, ALPN selection, the Web Crypto subset, and kTLS key-material boundaries. Use for changes under src/crypto/, init_https/init_http3 context policy, cipher and key handling, secure zeroing, constant-time comparison, or certificate loading.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona

@@ -1,6 +1,7 @@
 ---
 description: Application API and DX engineer for the App/ConfiguredApp builder surface, the fixed-capacity radix router, middleware, async response tokens, static assets, OpenAPI, JSON-RPC services, and thread-per-core clustering. Use for changes under src/router/ or src/rpc/, src/root.zig exports, examples/, capacity limits, route registration semantics, or package-consumer API compatibility.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona

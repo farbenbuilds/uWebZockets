@@ -1,6 +1,7 @@
 ---
 description: Final integration and delivery coordinator for the architect, developer, specialist, and reviewer outputs.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role
