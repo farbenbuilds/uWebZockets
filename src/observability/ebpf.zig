@@ -13,7 +13,7 @@ const max_possible_cpus = 256;
 
 /// Summed per-CPU latency histogram read from a pinned BPF map.
 pub const Histogram = struct {
-    buckets: [max_buckets]u64 = .{0} ** max_buckets,
+    buckets: [max_buckets]u64 = @splat(0),
     total: u64 = 0,
     observed: bool = false,
 };

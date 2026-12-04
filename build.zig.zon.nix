@@ -5,7 +5,9 @@
   fetchurl,
   fetchzip,
   runCommandLocal,
-  zig_0_16,
+  # nixpkgs has no Zig 0.17 yet, so until it does this has to be passed in:
+  # `zig_0_17 = zig-overlay.packages.${system}."0.17.1"`, for instance.
+  zig_0_17,
   zstd,
   name ? "zig-packages",
   # Accepted and ignored. Expressions from zon2nix before 0.8 built the
@@ -51,11 +53,11 @@ let
       rev = "92e6a0db9fa848d742f9eb286c92afc60f2c3dda";
       hash = "sha256-QVF2XL8Qu3mTszKKtx+8BExkTGkpMANXjkAe3XXPUJQ=";
     };
-    "libxev-0.0.0-86vtcxpPFAA24HJL5_3vLiEzmdArsxVM5YtX91O6hGPt" = fetchZigGit {
+    "libxev-0.0.0-86vtc6VOFABwZi_Ea4unIF6d1y6aFMKSFhRWq1WoaHwW" = fetchZigGit {
       name = "libxev";
       url = "https://github.com/farbenbuilds/libxev";
-      rev = "c49f6dfb83038c146232472c063e4b2681d098d8";
-      hash = "sha256-goSp0qOTXStZtXdP/h1lczEMIGif5RKV+5ViDG2/D5c=";
+      rev = "b2b9304825fc8fe3c42a32d5308a554633bc8abf";
+      hash = "sha256-m0X69FfQKd69qo9WH488TG1icCR9G0K8JRCdCpCWC/4=";
     };
     "N-V-__8AABdJVQA4Si44bpY_UYIuBqJm--4p63YluoS15TT-" = fetchZigGit {
       name = "lshpack";
@@ -69,31 +71,27 @@ let
       rev = "91567706c41c0d97ab8dc576873ecd472d7869fa";
       hash = "sha256-kbwtvlEmWBA+qUUwYhpZuh5rvNxBum30d6RQDbAF5AM=";
     };
-    "N-V-__8AAHTbZwBjupXTEP40_CyE44mVS7bxW8RVOJfVt5eC" = fetchZigGit {
+    "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ" = fetchZigGit {
       name = "lsquic";
       url = "https://github.com/farbenbuilds/lsquic";
-      rev = "85bd081c9103c077a7cc98271d09334d0f1043d4";
-      hash = "sha256-ixhRWOc33LNTNa+G7agEmlr4vy50q7Vd7d+M/FVH4j8=";
+      rev = "e09014948172e96666c9f7a450bfcdfde834d7bb";
+      hash = "sha256-zCravW7kJR6jpuwYKeKh+6wc9PnvZL6x8VgjEjtHf28=";
     };
     "N-V-__8AAJ2cNgAgfBtAw33Bxfu1IWISDeKKSr3DAqoAysIJ" = fetchzip {
       name = "zlib";
       url = "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz";
       hash = "sha256-tKLefmGqB2HVUMILJ7Gqa0v9GH7fqv64d5S5kK1tcYU=";
     };
-    "zslay-0.2.1-OB-IfBl0AQCHCIVUH0AbAjErcCG_LNkaLp8Gz1BUXnoy" = fetchzip {
+    "zslay-0.6.0-OB-IfP4mBAB_l82D5YPdIT-5yMMFbKz4JlCYXFyFLzL5" = fetchzip {
       name = "zslay";
-      url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.2.1.tar.gz";
-      hash = "sha256-ogoYdgzWM0nD/Q8rUE37UzH1tXCPEWHs7Fm60nqbU54=";
+      url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.6.0.tar.gz";
+      hash = "sha256-WfMPdWjscdPhC33CpQ9fiQSBy3Wj2jOIbGMErQk8zCQ=";
     };
   };
 
-  # The packages whose own manifest declares a dependency by `.path`. Zig
-  # 0.16.0 cannot build these through `zig build --system`: it spins in
-  # userspace forever, because a `.path` dependency's hash is computed against
-  # the system package directory during the fetch and against the real global
-  # cache afterwards, and in that mode the two disagree. A package that wants
-  # `--system` copies each of these into its build root and passes `--fork=`;
-  # see the README.
+  # The packages whose own manifest declares a dependency by `.path`, which
+  # Zig 0.16.0 cannot build through `zig build --system`. Listed here too so
+  # that every version's expression offers the same things; see the README.
   pathDependencyPackages = [
   ];
 in
@@ -110,28 +108,31 @@ in
 # the start, without a second copy of everything.
 runCommandLocal name
   {
-    nativeBuildInputs = [ zig_0_16 ];
+    nativeBuildInputs = [ zig_0_17 ];
     passthru = { inherit pathDependencyPackages; };
   }
   ''
     mkdir "$out"
 
-    # Each package gets a directory of its own to work in, since `zig fetch`
-    # leaves what it unpacked in `zig-pkg/` under the directory it ran in.
+    # Zig 0.17 runs `zig fetch` in a build runner it compiles into the global
+    # cache the first time, which takes a minute or more. Every package shares
+    # one cache, then, and it is compiled once here before they are fetched
+    # several at a time, rather than by each of them at once.
+    export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/cache"
+    mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
+    zig fetch --help >/dev/null
+
+    # Without `--save`, which wants a project to save into, Zig 0.17 unpacks
+    # nothing where it can be found: what it keeps is `p/<hash>.tar.gz` in
+    # the global cache, the package filtered by its manifest's `.paths` under
+    # a single directory named by its hash. Unpacking that gives the
+    # directory `zig build --system` wants.
     unpack() {
       local work="$TMPDIR/work/$1"
-      mkdir -p "$work/src" "$work/cache/tmp"
-      # workaround https://codeberg.org/ziglang/zig/issues/31866
-      # https://github.com/Cloudef/zig2nix/issues/54
-      touch "$work/src/build.zig"
-      # `zig fetch` recompresses every package into `p/` at gzip level 9 for
-      # its own cache, which is nearly all of its time and of no use here.
-      # With `p` a file rather than a directory that step fails at once --
-      # Zig warns, and carries on -- and the package is left in `zig-pkg/`.
-      touch "$work/cache/p"
+      mkdir -p "$work"
 
       local hash
-      if ! hash="$(cd "$work/src" && zig fetch --global-cache-dir "$work/cache" "$2" 2>"$work/log")"; then
+      if ! hash="$(cd "$work" && zig fetch "$2" 2>"$work/log")"; then
         cat "$work/log" >&2
         return 1
       fi
@@ -139,7 +140,8 @@ runCommandLocal name
         echo "$2 is $hash to Zig, not $1" >&2
         return 1
       fi
-      mv "$work/src/zig-pkg/$1" "$out/$1"
+      tar -xzf "$ZIG_GLOBAL_CACHE_DIR/p/$1.tar.gz" -C "$out"
+      rm -f "$ZIG_GLOBAL_CACHE_DIR/p/$1.tar.gz"
       rm -rf "$work"
     }
     export -f unpack

@@ -21,11 +21,12 @@ the listener starts.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("HTTP/1.1", "JSON-RPC", "Supported and internal
 API"), the capacity table in `README.md`, and `CHANGELOG.md` for compatibility
-history. Load the `zig-0.16`, `zig-best-practices`, `zig-comptime`, `dod`,
-`functional-programming-fundamentals`, `ponytail`, and `caveman` skills for the
-code, plus `api-and-interface-design`, `spec-driven-development`,
-`deprecation-and-migration`, and `documentation-and-adrs` for public surfaces,
-new work, migrations, and decisions.
+history. Load the `zig-0-17`, `zig-tiger-style`, `zig-best-practices`,
+`zig-comptime`, `dod`, `functional-programming-fundamentals`, `ponytail`, and
+`caveman` skills for the code, plus `api-and-interface-design`,
+`spec-driven-development`, `deprecation-and-migration`, and
+`documentation-and-adrs` for public surfaces, new work, migrations, and
+decisions.
 
 # Focus Areas
 
@@ -53,8 +54,8 @@ new work, migrations, and decisions.
 - `examples/`: `hello_world.zig`, `chat_server.zig`, `rpc_server.zig`,
   `http3_server.zig`, and `examples/readme_examples_test.md` (kept in sync by
   the release version check).
-- Tests: `src/tests/router_tests.zig`, `rpc_tests.zig`,
-  `framework_tests.zig`, `bleeding_edge_tests.zig`, and
+- Tests: `tests/app-test/router_tests.zig`, `tests/app-test/rpc_tests.zig`,
+  `tests/app-test/framework_tests.zig`, `tests/ws-test/bleeding_edge_tests.zig`, and
   `tests/package_consumer`.
 
 # Strict Constraints
@@ -119,12 +120,12 @@ new work, migrations, and decisions.
   it in an ADR, the wiki, `CODEBASE.md`, or the changelog instead of a code
   comment.
 - Run `zig build test --summary all` for every change, then
-  `zig build hello_world -Doptimize=ReleaseSafe`,
-  `zig build rpc_server -Doptimize=ReleaseSafe`,
-  `zig build chat_server -Doptimize=ReleaseSafe`, and
-  `zig build http3_server -Doptimize=ReleaseSafe` when the builder surface
+  `zig build hello_world -Doptimize=safe`,
+  `zig build rpc_server -Doptimize=safe`,
+  `zig build chat_server -Doptimize=safe`, and
+  `zig build http3_server -Doptimize=safe` when the builder surface
   changes. Compile examples after any public export change.
-- Run `(cd tests/package_consumer && zig build check -Doptimize=ReleaseSafe)`
+- Run `(cd tests/package_consumer && zig build check -Doptimize=safe)`
   whenever `src/root.zig`, the package manifest, or link metadata changes.
 - Follow `.github/COMMIT_CONVENTION.md`: user-visible features use `feat`,
   bug fixes use `fix`, performance work uses `perf`, and any breaking change
@@ -136,4 +137,16 @@ new work, migrations, and decisions.
   `ws_protocol` for WebSocket route behavior validation, with `quic_h3` for
   `listen_udp`, and with `verification` before changing a compliance or
   package-consumer expectation.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.
 """

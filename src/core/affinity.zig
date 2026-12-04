@@ -140,7 +140,7 @@ fn keep_primary_threads(cpus: []usize) usize {
 }
 
 const CpuBitmap = struct {
-    words: [max_tracked_cpus / @bitSizeOf(usize)]usize = .{0} ** (max_tracked_cpus / @bitSizeOf(usize)),
+    words: [max_tracked_cpus / @bitSizeOf(usize)]usize = @splat(0),
 
     fn set(self: *CpuBitmap, cpu: usize) void {
         if (cpu >= max_tracked_cpus) return;

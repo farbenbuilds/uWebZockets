@@ -40,6 +40,7 @@ const file_watch_module = @import("../observability/file_watch.zig");
 const ebpf_module = @import("../observability/ebpf.zig");
 const xdp_transport_module = @import("../xdp/transport.zig");
 const http_rejection = @import("../http/rejection.zig");
+const http2_profile = @import("../http2/profile.zig");
 /// Worker-local resource registration and lifecycle contracts.
 pub const module_service = @import("../modules/service.zig");
 
@@ -187,6 +188,8 @@ pub fn configured_app_with_route_params(
         // and router regions so deinit releases exactly one allocation.
         slab: []u8,
         slab_allocator: std.mem.Allocator,
+        slab_allocation_size: usize,
+        slab_allocation_alignment: std.mem.Alignment,
         request_buffers: []u8,
         request_buffer_stride: usize,
         // Per-request parser limits and the shared extra-header pointer region.
@@ -206,6 +209,7 @@ pub fn configured_app_with_route_params(
         h2_sessions: []u8,
         h2_session_stride: usize,
         h2_capacities: core_tcp.Http2Session.Capacities,
+        h2_profile: ?http2_profile.Profile = null,
         max_body_size: usize,
         reject_policy: http_rejection.RejectionPolicy = .{},
         ws_message_storage: []u8,
@@ -250,7 +254,7 @@ pub fn configured_app_with_route_params(
         watch_paths: []const []const u8 = &.{},
         ready_started_ns: u64 = 0,
         ebpf_map_fd: i32 = -1,
-        static_handlers: [max_static_routes]?*StaticFiles = .{null} ** max_static_routes,
+        static_handlers: [max_static_routes]?*StaticFiles = @splat(null),
         static_handler_count: u8 = 0,
         cluster_inbox: ?*ClusterInbox = null,
         /// Cluster signal watcher anchored on this worker's loop, when this
@@ -306,16 +310,18 @@ pub fn configured_app_with_route_params(
 
         /// Initializes from caller-provided storage; ownership transfers on success.
         ///
-        /// `slab` must be aligned to `config.required_alignment()` and hold at
-        /// least `config_module.required_bytes(config)` bytes. The application
-        /// releases the full slice through `allocator` in `deinit`; on failure
-        /// the caller keeps ownership.
+        /// The mutable byte slice or byte-array pointer must hold at least
+        /// `config_module.required_bytes(config)` bytes at the required slab
+        /// alignment. Preserve the original allocation's size and type alignment
+        /// when passing it in. On failure the caller keeps ownership.
         pub fn init_from_slab(
             io: std.Io,
             allocator: std.mem.Allocator,
-            slab: []u8,
+            memory: anytype,
             comptime config: config_module.ServerConfig,
         ) !Self {
+            const slab: []u8 = memory;
+            const pointer = @typeInfo(@TypeOf(memory)).pointer;
             // The connection setup path slices regions with type-level
             // capacities, so a mismatched runtime config would index out of
             // bounds. Reject the mismatch where it originates.
@@ -381,6 +387,8 @@ pub fn configured_app_with_route_params(
                 .pool = pool,
                 .slab = slab,
                 .slab_allocator = allocator,
+                .slab_allocation_size = std.mem.absorbSentinel(memory).len,
+                .slab_allocation_alignment = .fromByteUnits(pointer.attrs.@"align" orelse @alignOf(pointer.child)),
                 .request_buffers = layout.request_buffers,
                 .request_buffer_stride = layout.request_buffer_stride,
                 .max_request_line_size = config.max_request_line_size,
@@ -628,7 +636,11 @@ pub fn configured_app_with_route_params(
                 ebpf_module.close(self.ebpf_map_fd);
                 self.ebpf_map_fd = -1;
             }
-            self.slab_allocator.free(self.slab);
+            // Carving erases alignment, so release with the original
+            // allocation's metadata rather than the view's alignment.
+            const slab_allocation = self.slab.ptr[0..self.slab_allocation_size];
+            @memset(slab_allocation, undefined);
+            self.slab_allocator.rawFree(slab_allocation, self.slab_allocation_alignment, @returnAddress());
             self.slab = &.{};
             self.deinitialized = true;
         }
@@ -671,6 +683,21 @@ pub fn configured_app_with_route_params(
                 return error.ServiceRegistrationClosed;
             }
             try self.services.provide(hooks);
+        }
+
+        /// Installs one worker-local HTTP/2 profile before any listener binds.
+        /// Its context must remain valid until the application's shutdown drains.
+        pub fn set_http2_profile(self: *Self, profile: http2_profile.Profile) !void {
+            if (self.routes_locked or self.shutting_down or self.deinitialized) {
+                return error.ProfileRegistrationClosed;
+            }
+            if (self.h2_profile != null) return error.ProfileAlreadyRegistered;
+            if (self.h2_capacities.profile_state_size == 0 or
+                profile.state_size > self.h2_capacities.profile_state_size)
+            {
+                return error.ProfileStorageTooSmall;
+            }
+            self.h2_profile = profile;
         }
 
         /// Returns the first unready owner; reasons never include credentials.
@@ -878,7 +905,7 @@ pub fn configured_app_with_route_params(
                 .pointer => |info| info,
                 else => @compileError("RPC service must be passed by mutable pointer"),
             };
-            if (pointer.size != .one or pointer.is_const) {
+            if (pointer.size != .one or pointer.attrs.@"const") {
                 @compileError("RPC service must be passed by mutable single-item pointer");
             }
             const Service = pointer.child;
@@ -1430,11 +1457,18 @@ pub fn configured_app_with_route_params(
                 close_socket_now(socket);
                 return;
             };
-            conn.h2 = core_tcp.Http2Session.init(h2_storage) catch {
+            const previous_profile_generation = if (conn.h2.profile_runtime) |runtime| runtime.generation else 0;
+            conn.h2 = core_tcp.Http2Session.init_with_generation(
+                h2_storage,
+                previous_profile_generation,
+            ) catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);
                 return;
             };
+            if (conn.h2.profile_runtime) |runtime| {
+                runtime.registration = if (self.h2_profile) |*profile| profile else null;
+            }
             conn.reset_protocol() catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);

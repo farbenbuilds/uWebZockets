@@ -1,7 +1,7 @@
 //! Shared-nothing worker group: one libxev loop and slab set per core.
 //!
 //! Build and run:
-//!   zig build shared_nothing_cluster -Doptimize=ReleaseSafe
+//!   zig build shared_nothing_cluster -Doptimize=safe
 //!   curl -s http://127.0.0.1:3000/
 //!
 //! Each worker binds the same port through SO_REUSEPORT and is pinned to a

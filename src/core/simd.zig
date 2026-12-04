@@ -21,6 +21,8 @@ pub fn index_of_byte(input: []const u8, needle: u8) ?usize {
         for (bytes, 0..) |byte, index| {
             if (byte == needle) return offset + index;
         }
+        // The reduction above proved at least one lane equals the needle, so
+        // the scalar scan over the same bytes must return.
         unreachable;
     }
     return if (std.mem.indexOfScalar(u8, input[offset..], needle)) |index|
@@ -47,6 +49,8 @@ pub fn index_of_either_byte(input: []const u8, first: u8, second: u8) ?usize {
         for (bytes, 0..) |byte, index| {
             if (byte == first or byte == second) return offset + index;
         }
+        // The reduction above proved at least one lane equals a delimiter, so
+        // the scalar scan over the same bytes must return.
         unreachable;
     }
     for (input[offset..], offset..) |byte, index| {

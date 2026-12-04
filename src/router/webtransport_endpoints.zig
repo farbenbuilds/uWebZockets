@@ -32,7 +32,7 @@ pub const Registry = struct {
     /// The path and context borrow caller storage through listener shutdown.
     pub fn register_datagram(registry: *Registry, path: []const u8, handler: datagram.Handler, context: *anyopaque) Error!RouteId {
         const id = try registry.ensure_endpoint(path);
-        const endpoint = &registry.routes[@intFromEnum(id)];
+        const endpoint = &registry.routes[@backingInt(id)];
         if (endpoint.datagram != null) return error.RouteAlreadyRegistered;
         endpoint.datagram = .{ .handler = handler, .context = context };
         return id;
@@ -41,7 +41,7 @@ pub const Registry = struct {
     /// Stream callbacks use an independent context even on a shared path.
     pub fn register_streams(registry: *Registry, path: []const u8, callbacks: stream_api.Callbacks, context: *anyopaque) Error!RouteId {
         const id = try registry.ensure_endpoint(path);
-        const endpoint = &registry.routes[@intFromEnum(id)];
+        const endpoint = &registry.routes[@backingInt(id)];
         if (endpoint.streams != null) return error.RouteAlreadyRegistered;
         endpoint.streams = .{ .callbacks = callbacks, .context = context };
         return id;
@@ -50,14 +50,14 @@ pub const Registry = struct {
     /// Resolves a path to an identity without retaining request-owned bytes.
     pub fn find_id(registry: *const Registry, path: []const u8) ?RouteId {
         for (registry.routes[0..registry.route_count], 0..) |endpoint, index| {
-            if (std.mem.eql(u8, endpoint.path, path)) return @enumFromInt(index);
+            if (std.mem.eql(u8, endpoint.path, path)) return @fromBackingInt(@intCast(index));
         }
         return null;
     }
 
     /// Values borrow the registered path and context; invalid IDs return null.
     pub fn get(registry: *const Registry, id: RouteId) ?Endpoint {
-        const index = @intFromEnum(id);
+        const index = @backingInt(id);
         if (index >= registry.route_count) return null;
         return registry.routes[index];
     }
@@ -75,7 +75,7 @@ pub const Registry = struct {
         // A new endpoint has no capabilities, so the caller cannot reject a duplicate.
         registry.routes[index] = .{ .path = path };
         registry.route_count += 1;
-        return @enumFromInt(index);
+        return @fromBackingInt(@intCast(index));
     }
 };
 const std = @import("std");

@@ -1,6 +1,6 @@
 # µWebZockets Coding Conventions
 
-These conventions adapt the spirit of the Linux Kernel Coding Style to Zig 0.16.0, focusing on pragmatism, performance, and readability.
+These conventions adapt the spirit of the Linux Kernel Coding Style to Zig 0.17.1, focusing on pragmatism, performance, and readability.
 
 ## 1. General Rules
 - **No Emojis**: Emojis are strictly forbidden anywhere in the codebase, including documentation, comments, and commit messages.
@@ -149,3 +149,41 @@ reconstructing it from reflection, anonymous structure, or nesting.
 - Extraction is additive: keep exported names, field names, and defaults
   stable. Renaming an exported symbol is a breaking change that needs a
   changelog entry and a migration note.
+
+## 9. TigerStyle Alignment
+
+Every agent loads the vendored `zig-tiger-style` skill for Zig work. The skill
+supplies the defaults below; where it disagrees with this file, this file wins.
+
+- **Priority order**: Safety > Performance > Developer Experience. A change that
+  trades a safety invariant for throughput is rejected.
+- **Simple, explicit control flow**: no recursion unless it is provably bounded.
+  Split compound conditions into nested branches so both the positive and the
+  negative space are handled or asserted. Prefer `switch` over long
+  `if`/`else if` chains (section 2).
+- **Split compound assertions**: write `assert(a); assert(b);`, never
+  `assert(a and b);`. Use a single-line `if` to assert an implication. Assert
+  arguments at the entry point, pair assertions on at least two code paths, and
+  verify relationships between compile-time constants with `comptime assert`.
+  Assertions detect programmer errors and crash; they never stand in for an
+  expected runtime error.
+- **Positive invariants**: state the invariant positively (`if (index < length)`)
+  and ask whether the `else` also needs handling.
+- **Bounded loops and queues**: every loop and queue has a fixed upper bound. A
+  loop that genuinely cannot terminate, such as the event loop, says so
+  explicitly.
+- **In-place initialization**: initialize large structs through an out pointer
+  (`fn init(target: *LargeStruct) !void`) to remove intermediate copies and
+  guarantee pointer stability. This matches the stable-address rules the
+  transport, router, and QUIC layers already enforce.
+- **Explicit capacity and bounds**: every peer-controlled length, count, queue,
+  and subscription is capped, and oversized input is rejected rather than
+  buffered or truncated.
+- **Handle every error**: never discard an error return value with `_`; see
+  section 7.8.
+- **Repository rules take precedence**: `snake_case` functions and files beat
+  the skill's `camelCase` and `PascalCase` file naming (section 4); the no-OOP
+  and pure-function rules (sections 3 and 7) beat its method-style examples; the
+  zero-dependency and `scripts/*.zig` tooling rules do not apply to the pinned
+  BoringSSL, lsquic, libdeflate, and zlib toolchain. Comments still explain why
+  (section 1), and `zig fmt` remains the formatting authority.

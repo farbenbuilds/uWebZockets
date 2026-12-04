@@ -20,14 +20,14 @@ pub const Config = struct {
 pub fn configure(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     sanitizer: sanitizers.Config,
+    options: *std.Build.Step.Options,
 ) Config {
     const sql_enabled = b.option(bool, "sql", "Enable the optional SQL module") orelse false;
     const sqlite_enabled = b.option(bool, "sqlite", "Enable the optional SQLite SQL backend") orelse false;
     if (sqlite_enabled and !sql_enabled) @panic("-Dsqlite=true requires -Dsql=true");
 
-    const options = b.addOptions();
     options.addOption(bool, "sql", sql_enabled);
     options.addOption(bool, "sqlite", sqlite_enabled);
     var config = Config{ .options_module = options.createModule(), .enabled = sql_enabled, .sqlite_enabled = sqlite_enabled };

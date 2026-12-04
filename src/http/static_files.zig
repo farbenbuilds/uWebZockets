@@ -456,7 +456,7 @@ fn format_http_date(buffer: []u8, mtime_ns: i96) ![]const u8 {
         .{
             weekdays[epoch_day.day % 7],
             month_day.day_index + 1,
-            months[@intFromEnum(month_day.month) - 1],
+            months[@backingInt(month_day.month) - 1],
             year_day.year,
             day_seconds.getHoursIntoDay(),
             day_seconds.getMinutesIntoHour(),
@@ -470,8 +470,10 @@ fn format_http_date(buffer: []u8, mtime_ns: i96) ![]const u8 {
 /// If-None-Match takes precedence over If-Modified-Since per RFC 9110; the
 /// existing cache helper handles `*`, comma lists, and weak comparison.
 pub fn not_modified(request: *const Request, etag: []const u8, modified: []const u8) bool {
-    if (etag.len != 0 and request.has_header("if-none-match")) {
-        return cache.is_not_modified(request, etag);
+    if (etag.len != 0) {
+        if (request.has_header("if-none-match")) {
+            return cache.is_not_modified(request, etag);
+        }
     }
     if (modified.len == 0) return false;
     const candidate = request.get_unique_header("if-modified-since") orelse return false;

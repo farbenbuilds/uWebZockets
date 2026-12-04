@@ -63,11 +63,11 @@ pub fn session_slab(comptime capacity: usize) type {
         const Self = @This();
 
         /// Session IDs indexed by slot; only active entries are meaningful.
-        session_ids: [capacity]u64 = .{0} ** capacity,
+        session_ids: [capacity]u64 = @splat(0),
         /// Lifecycle states indexed by slot; callers must not mutate them.
-        states: [capacity]SessionState = .{.closed} ** capacity,
+        states: [capacity]SessionState = @splat(.closed),
         /// Current generation for each slot; callers must not mutate it.
-        generations: [capacity]u64 = .{0} ** capacity,
+        generations: [capacity]u64 = @splat(0),
         /// Slots occupied by active sessions; callers must not mutate it.
         active: std.StaticBitSet(capacity) = .empty,
         /// Number of active sessions; callers must not mutate it.

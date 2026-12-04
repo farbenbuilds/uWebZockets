@@ -32,7 +32,7 @@ pub fn fuzz_one(input: []const u8) void {
     if (input.len > max_input_size) return;
     const control: u8 = if (input.len == 0) 0 else input[0];
     const entity = if (input.len == 0) input else input[1..];
-    const boundary = if (control & 1 == 0) "abc" else "b" ** 70;
+    const boundary = if (control & 1 == 0) "abc" else @import("repeat_fixture.zig").repeat_fixture("b", 70);
     const limits = multipart.StreamingLimits{
         .max_body_bytes = if (control & 2 == 0) max_input_size else entity.len / 2,
         .max_parts = if (control & 4 == 0) max_parts else 1,

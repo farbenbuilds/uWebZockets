@@ -124,13 +124,13 @@ fn validate_at_depth(
         return error.ConstraintViolation;
     }
     const rules = T.validation;
-    inline for (@typeInfo(T).@"struct".fields) |field| {
-        const field_value = @field(value, field.name);
-        if (@hasField(@TypeOf(rules), field.name)) {
-            const rule: Rule = @field(rules, field.name);
-            try validate_field(field.name, field_value, rule, issue);
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        const field_value = @field(value, name);
+        if (@hasField(@TypeOf(rules), name)) {
+            const rule: Rule = @field(rules, name);
+            try validate_field(name, field_value, rule, issue);
         }
-        try validate_nested(field.name, field_value, issue, depth + 1);
+        try validate_nested(name, field_value, issue, depth + 1);
     }
 }
 

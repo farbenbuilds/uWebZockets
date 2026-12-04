@@ -37,11 +37,11 @@ const SubIndexSlot = struct {
 /// subscription count.
 pub const PubSubEngine = struct {
     topic_names: [max_topics][max_topic_length]u8 = undefined,
-    topic_name_lengths: [max_topics]u8 = .{0} ** max_topics,
-    topic_subscriber_counts: [max_topics]u16 = .{0} ** max_topics,
-    topic_heads: [max_topics]u16 = .{no_link} ** max_topics,
-    topic_tails: [max_topics]u16 = .{no_link} ** max_topics,
-    topic_active: [max_topics]bool = .{false} ** max_topics,
+    topic_name_lengths: [max_topics]u8 = @splat(0),
+    topic_subscriber_counts: [max_topics]u16 = @splat(0),
+    topic_heads: [max_topics]u16 = @splat(no_link),
+    topic_tails: [max_topics]u16 = @splat(no_link),
+    topic_active: [max_topics]bool = @splat(false),
     topic_free: [max_topics]u16 = undefined,
     topic_free_count: usize = 0,
     topic_high_water: usize = 0,
@@ -49,15 +49,15 @@ pub const PubSubEngine = struct {
 
     sub_sockets: [max_subscriptions]?*WebSocket = undefined,
     sub_topic_ids: [max_subscriptions]u16 = undefined,
-    sub_next: [max_subscriptions]u16 = .{no_link} ** max_subscriptions,
-    sub_prev: [max_subscriptions]u16 = .{no_link} ** max_subscriptions,
+    sub_next: [max_subscriptions]u16 = @splat(no_link),
+    sub_prev: [max_subscriptions]u16 = @splat(no_link),
     sub_count: usize = 0,
     retired_subscriptions: usize = 0,
 
-    topic_index: [topic_index_capacity]TopicIndexSlot = [_]TopicIndexSlot{.{}} ** topic_index_capacity,
+    topic_index: [topic_index_capacity]TopicIndexSlot = @as([topic_index_capacity]TopicIndexSlot, @splat(.{})),
     topic_index_live: usize = 0,
     topic_index_tombstones: usize = 0,
-    sub_index: [sub_index_capacity]SubIndexSlot = [_]SubIndexSlot{.{}} ** sub_index_capacity,
+    sub_index: [sub_index_capacity]SubIndexSlot = @as([sub_index_capacity]SubIndexSlot, @splat(.{})),
     sub_index_live: usize = 0,
     sub_index_tombstones: usize = 0,
 

@@ -301,9 +301,9 @@ fn create_app(
 
     const app = std.heap.page_allocator.create(CApp) catch return out_of_memory;
     app.threaded = .init(std.heap.c_allocator, .{});
-    app.routes = [_]CRoute{.{}} ** max_c_routes;
+    app.routes = @as([max_c_routes]CRoute, @splat(.{}));
     app.route_count = 0;
-    app.middleware = [_]CMiddlewareEntry{.{}} ** max_c_middleware;
+    app.middleware = @as([max_c_middleware]CMiddlewareEntry, @splat(.{}));
     app.middleware_count = 0;
 
     app.app = switch (mode) {
@@ -453,7 +453,7 @@ fn ws_message_handler(comptime index: usize) WsMessageSlot {
             const owner = owner_from_router(socket.conn.router);
             const route = &owner.routes[index];
             const callback = route.ws_message orelse return;
-            callback(socket, errors.make_slice(message), @intFromEnum(opcode), route.user_data);
+            callback(socket, errors.make_slice(message), @backingInt(opcode), route.user_data);
         }
     }.call;
 }

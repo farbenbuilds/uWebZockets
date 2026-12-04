@@ -51,13 +51,14 @@ pub const WebSocket = struct {
             reject_upgrade(res, self.conn, "500 Internal Server Error", "Invalid WebSocket limits", false);
             return;
         }
-        if (behavior.compression == .permessage_deflate and
-            (self.conn.ws_deflate == null or
+        if (behavior.compression == .permessage_deflate) {
+            if (self.conn.ws_deflate == null or
                 self.conn.ws_compression_buffer.len == 0 or
-                self.conn.ws_compression_output_buffer.len == 0))
-        {
-            reject_upgrade(res, self.conn, "500 Internal Server Error", "Compression unavailable", false);
-            return;
+                self.conn.ws_compression_output_buffer.len == 0)
+            {
+                reject_upgrade(res, self.conn, "500 Internal Server Error", "Compression unavailable", false);
+                return;
+            }
         }
 
         const client_key = handshake.validate_request(
@@ -84,6 +85,10 @@ pub const WebSocket = struct {
             .role = .server,
             .max_frame_len = behavior.max_frame_size,
             .max_message_len = behavior.max_message_size,
+            // The parser may see RSV1 only when this route enables
+            // permessage-deflate; the socket-level checks below remain
+            // authoritative for actual negotiation and the frame shape.
+            .allow_rsv1 = behavior.compression == .permessage_deflate,
         };
         self.z_conn = zslay.Conn.init(&self.tx_nodes, config) catch {
             reject_upgrade(res, self.conn, "500 Internal Server Error", "Invalid WebSocket limits", false);
@@ -202,8 +207,14 @@ pub const WebSocket = struct {
             }
         }
 
-        var node = try self.z_conn.prepare_frame(true, opcode, payload, false, null);
-        if (compressed) node.header_buf[0] |= 0x40;
+        const node = try self.z_conn.prepare_frame_with_options(
+            true,
+            opcode,
+            payload,
+            false,
+            null,
+            .{ .rsv1 = compressed },
+        );
         if (self.h2_stream_id) |stream_id| {
             const callbacks = self.conn.http2_callbacks();
             self.conn.h2.write_response_data(
@@ -292,7 +303,7 @@ pub const WebSocket = struct {
                         self.fail(1002, "Protocol error");
                         return;
                     };
-                    const opcode: zslay.Opcode = @enumFromInt(decoded.header.opcode);
+                    const opcode: zslay.Opcode = @fromBackingInt(@intCast(decoded.header.opcode));
                     if (!self.validate_frame_compression(opcode)) return;
                     const remaining = decoded.payload_len - self.z_conn.payload_bytes_processed;
                     const available: u64 = @intCast(data.len - offset);
@@ -360,10 +371,12 @@ pub const WebSocket = struct {
                         self.fail(1002, "Protocol error");
                         return;
                     };
-                    const opcode: zslay.Opcode = @enumFromInt(decoded.header.opcode);
+                    const opcode: zslay.Opcode = @fromBackingInt(@intCast(decoded.header.opcode));
                     if (!self.validate_frame_compression(opcode)) return;
                     if (!self.complete_empty_frame(decoded, opcode)) return;
                 },
+                // zslay 0.6.0 `advance_rx` returns only need_header,
+                // need_payload, or emit_frame, all handled above.
                 else => unreachable,
             }
         }
@@ -380,14 +393,13 @@ pub const WebSocket = struct {
             const payload_len: usize = @intCast(decoded.payload_len);
             const payload = self.control_buffer[0..payload_len];
             if (!self.handle_control(opcode, payload)) return false;
-            self.complete_frame();
+            if (!self.complete_frame()) return false;
             return !self.conn.closing and !self.conn.close_when_drained;
         }
 
         if (opcode != .continuation) self.current_opcode = opcode;
         if (!decoded.header.fin) {
-            self.complete_frame();
-            return true;
+            return self.complete_frame();
         }
 
         const message_opcode = self.current_opcode orelse {
@@ -407,7 +419,7 @@ pub const WebSocket = struct {
             if (!self.failed and !self.close_received) callback(self, message, message_opcode);
         }
         self.reset_message();
-        self.complete_frame();
+        if (!self.complete_frame()) return false;
         return !self.conn.closing and !self.conn.close_when_drained;
     }
 
@@ -418,7 +430,7 @@ pub const WebSocket = struct {
     ) bool {
         if (opcode.is_control()) {
             if (!self.handle_control(opcode, "")) return false;
-            self.complete_frame();
+            if (!self.complete_frame()) return false;
             return !self.conn.closing and !self.conn.close_when_drained;
         }
 
@@ -443,7 +455,7 @@ pub const WebSocket = struct {
             self.reset_message();
         }
 
-        self.complete_frame();
+        if (!self.complete_frame()) return false;
         return !self.conn.closing and !self.conn.close_when_drained;
     }
 
@@ -544,10 +556,14 @@ pub const WebSocket = struct {
         return true;
     }
 
-    fn complete_frame(self: *WebSocket) void {
-        self.z_conn.complete_frame();
+    fn complete_frame(self: *WebSocket) bool {
+        self.z_conn.complete_frame() catch {
+            self.fail(1002, "Protocol error");
+            return false;
+        };
         self.frame_rsv1 = false;
         self.frame_compression_checked = false;
+        return true;
     }
 
     fn reset_message(self: *WebSocket) void {
@@ -593,7 +609,7 @@ pub const WebSocket = struct {
                 }
                 // Complete the close frame so the parser cannot re-emit it,
                 // then finish the close exchange for this transport.
-                self.complete_frame();
+                if (!self.complete_frame()) return false;
                 self.notify_close();
                 if (h2_tunnel) {
                     self.terminate();

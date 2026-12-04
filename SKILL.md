@@ -19,7 +19,7 @@ fits the current step and never stack processes that do not apply.
 - **Ponytail Mode (`ponytail`)**: Embrace extreme laziness and simplicity. Ask "Do we even need this?" before writing any code. Prefer native Zig language features over dependencies. Keep solutions minimal.
 - **Caveman Mode (`caveman`)**: Keep communication dense and concise. High signal-to-noise ratio in documentation, commit messages, and PRs.
 
-## 2. Core Architecture (`zig-0.16`)
+## 2. Core Architecture (`zig-0-17`, `zig-tiger-style`)
 - **Zero-Allocation Hot Paths**: The request/response cycle must not allocate memory dynamically. Allocate contiguous fixed-capacity connection, message, and output storage during application startup and reuse it for every callback.
 - **Event Loop & Dependencies**: Track `farbenbuilds/libxev`,
   `farbenbuilds/lsquic`, and `farbenbuilds/h1spec` as the maintained
@@ -28,7 +28,8 @@ fits the current step and never stack processes that do not apply.
   deleted ([policy](docs/dependency_forks.md)).
 - **Parsing**: Leverage the pinned `farbenbuilds/zslay` 0.2.1 frame state
   machine and keep µWebZockets' handshake, message, and UTF-8 limits explicit.
-- **Zig 0.16 Primitives (`zig-0.16`)**: Strictly adhere to the latest `std.io` patterns and deprecations.
+- **Zig 0.17 Primitives (`zig-0-17`)**: Strictly adhere to the supported `std.Io` interfaces. The repository floor is Zig 0.17.1; the skill's 0.17.0 title covers the 0.17.x API family and its vendored file is never hand-edited.
+- **TigerStyle (`zig-tiger-style`)**: Safety > Performance > Developer Experience. Simple explicit control flow, split compound conditions and assertions, positive invariants, bounded loops and recursion, in-place initialization for large structs, and explicit capacity and bounds. `CODING_CONVENTION.md` section 9 records the alignment and the repository overrides that win: `snake_case` naming, no OOP, and functional purity.
 
 ## 3. Implementation & Build (`zig-best-practices`, `zig-comptime`, `zig-build-system`)
 - **Idiomatic Zig (`zig-best-practices`)**: Follow standard Zig naming, error handling (native error sets), and explicit memory management. Combine with our Linux-style coding conventions (early returns, minimal indentation, and strictly Linux file naming `snake_case`).
@@ -43,16 +44,17 @@ fits the current step and never stack processes that do not apply.
 
 ## 5. Debugging & QA (`zig-testing`, `zig-debugging`, `zig-compiler`)
 - **Zero-Leak Testing (`zig-testing`)**: Use `std.testing.allocator` whenever the code under test owns allocations. Exercise fixed-buffer paths with caller-owned storage, malformed-input corpora, Autobahn, and h1spec compliance tests.
-- **Compiler Optimization (`zig-compiler`)**: Distinguish between `ReleaseFast` and `ReleaseSafe`. Always ensure safe runtime checks during development, optimizing to `ReleaseFast` only for proven hot paths.
+- **Compiler Optimization (`zig-compiler`)**: Distinguish between `fast` and `safe`. Always ensure safe runtime checks during development, optimizing to `fast` only for proven hot paths.
 
 ## 6. Engineering Process (`using-agent-skills`, `interview-me`, `idea-refine`, `grill-me`, `grilling`, `improve-codebase-architecture`, `codebase-design`, `domain-modeling`, `spec-driven-development`, `planning-and-task-breakdown`, `incremental-implementation`, `test-driven-development`, `context-engineering`)
 - **Route first (`using-agent-skills`)**: Identify the phase before acting; a bug fix does not need a spec, a new protocol surface does.
+- **Test first (mandatory)**: Write tests before implementing anything. Write the failing test, confirm the failure, implement, then run the full gates. A behavior change without failing-test evidence is rejected, and behavior-preserving refactors add characterization coverage where feasible.
 - **Refine the ask (`interview-me`, `idea-refine`)**: When a requirement is underspecified, close the gap before designing anything.
 - **Grill the design (`grill-me`, `grilling`)**: When a plan is expensive or hard to reverse, walk the design tree in rounds until every branch is settled. Use plain `Q1`/`->` labels, not emojis.
 - **Deepen the architecture (`improve-codebase-architecture`, `codebase-design`, `domain-modeling`)**: Scan hot paths for shallow modules and propose deep-module seams; keep the report in the OS temp directory, speak the `codebase-design` vocabulary, and record only resolved terms in `GLOSSARY.md`.
 - **Spec the contract (`spec-driven-development`)**: For new surfaces write the observable contract first: capacities, error names, ownership, RFC clauses, platform matrix.
 - **Slice the work (`planning-and-task-breakdown`, `incremental-implementation`)**: Land thin, verifiable slices; never mix a refactor with a protocol change.
-- **Prove behavior (`test-driven-development`)**: New behavior starts as a failing test under `src/tests/`; bug fixes start as a failing reproduction. RED, then GREEN, then refactor, using the project's own commands.
+- **Prove behavior (`test-driven-development`)**: New behavior starts as a failing test under `tests/`; bug fixes start as a failing reproduction. RED, then GREEN, then refactor, using the project's own commands.
 - **Engineer context (`context-engineering`)**: Keep sessions scoped; reload `AGENTS.md`, `CODEBASE.md`, and the owning module before cross-cutting edits.
 
 ## 7. Quality, Security & Performance (`code-review-and-quality`, `thermo-nuclear-code-quality-review`, `doubt-driven-development`, `debugging-and-error-recovery`, `security-and-hardening`, `performance-optimization`, `observability-and-instrumentation`, `code-simplification`, `constraint-driven-development`)
@@ -76,14 +78,20 @@ fits the current step and never stack processes that do not apply.
 - **Ship (`shipping-and-launch`)**: releases follow the documented checklist, and rollback precedes announcement.
 - **Untangle (`untangle-codebase`)**: use the on-demand whole-codebase refactor pass for hidden links, needless links, surplus code, and special cases. Record its decision log outside the repository; behavior stays identical apart from fixed defects and every slice runs the project gates.
 
-## 9. Knowledge Graph (`graphify`, Codex and OpenCode)
+## 9. Knowledge Graph (`graphify`, every client)
 - Ask the graph first: for architecture, file-relationship, or "how does X work" questions, use the `graphify` MCP tools or `graphify query` against `graphify-out/graph.json` instead of re-scanning the tree.
-- Rebuild only on explicit request (`/graphify`); never regenerate the graph as a side effect of a scoped code change.
+- After modifying code, run `graphify update .` (AST-only, no API cost). A full semantic rebuild runs only on explicit request (`/graphify`).
 - `graphify-out/` is generated and git-ignored; do not commit it.
 - Treat graph answers as navigation hints and confirm behavior in the source.
+- The skill is vendored under `.opencode/skills/graphify/`, `.codex/skills/graphify/`, `.claude/skills/graphify/`, and `.agents/skills/graphify/`; the MCP entries live in `.opencode/opencode.json`, `.codex/config.toml`, and `.agents/mcp_config.json`. A missing graph never breaks a session: the plugins stay silent until `graphify update .` builds one.
 
-## 10. Vendored Skill Overrides
+## 10. Multi-Agent Work (`orca-cli`, `orchestration`)
+- Multi-agent work runs through Orca worktrees, Orca agent launches, and `orca orchestration` (`worker-start`, `send`, `task-update`, `worker_done`). There is no terminal-multiplexer assumption.
+- The 13-role roster lives in `.opencode/agents/`, `.codex/agents/`, `.claude/agents/`, and `.agents/agents/`; `AGENT_DIRECTORY.md` is the roster map and `AGENTS.md` owns the architect -> developer -> reviewer -> integrator sequence.
+
+## 11. Vendored Skill Overrides
 - **Project rules win**: `AGENTS.md` and `CODING_CONVENTION.md` outrank every vendored skill default.
+- **TigerStyle overrides**: `zig-tiger-style` supplies Safety > Performance > Developer Experience, but `snake_case` naming, no OOP, functional purity, and the pinned C/C++ toolchain win. See `CODING_CONVENTION.md` section 9.
 - **Manual-only passes**: `improve-codebase-architecture`, `grill-me`, `thermo-nuclear-code-quality-review`, and `untangle-codebase` are opt-in. Run them only when requested, by reading their `SKILL.md`; do not auto-load them for every task.
 - **No emojis**: the `grilling` template's emoji markers become plain `Q1` and `->` labels. Architecture report badges become `[strong]`, `[worth exploring]`, and `[speculative]`.
 - **Scratch artifacts**: architecture reports go to the OS temp directory and are never committed. `GLOSSARY.md` is created only when a domain term is actually resolved; until then `CODEBASE.md` is the vocabulary source.

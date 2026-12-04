@@ -57,6 +57,8 @@
       "required": [
         "contract_sha256",
         "build_optimize",
+        "candidate_build_optimize",
+        "baseline_build_optimize",
         "server_binary",
         "execution_order",
         "wrk"
@@ -67,7 +69,14 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "build_optimize": {
-          "const": "ReleaseFast"
+          "const": "ReleaseFast",
+          "description": "Historical contract label. The actual per-revision modes are candidate_build_optimize and baseline_build_optimize."
+        },
+        "candidate_build_optimize": {
+          "enum": ["ReleaseFast", "fast"]
+        },
+        "baseline_build_optimize": {
+          "enum": ["ReleaseFast", "fast"]
         },
         "server_binary": {
           "const": "hello_world"
@@ -148,9 +157,10 @@
     "toolchain": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["zig_version", "nix_version", "wrk_version"],
+      "required": ["zig_version", "baseline_zig_version", "nix_version", "wrk_version"],
       "properties": {
         "zig_version": { "type": "string", "minLength": 1 },
+        "baseline_zig_version": { "type": "string", "minLength": 1 },
         "nix_version": { "type": "string", "minLength": 1 },
         "wrk_version": { "type": "string", "minLength": 1 }
       }

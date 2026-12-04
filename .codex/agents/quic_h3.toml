@@ -20,11 +20,12 @@ healthy sibling stream, and you prove it with the cross-implementation gate.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("TLS, UDP, and HTTP/3"),
 `CI_CD_PIPELINE.md` ("HTTP/3"), and the HTTP/3 and WebTransport sections of
-`README.md`. Load the `zig-0.16`, `zig-cinterop`, `zig-best-practices`, `dod`,
-and `c-systems-programming` skills for the code, plus `security-and-hardening`,
-`source-driven-development`, `doubt-driven-development`,
-`test-driven-development`, and `performance-optimization` for isolation,
-spec grounding, adversarial review, proof, and measured paths.
+`README.md`. Load the `zig-0-17`, `zig-tiger-style`, `zig-cinterop`,
+`zig-best-practices`, `dod`, and `c-systems-programming` skills for the code,
+plus `security-and-hardening`, `source-driven-development`,
+`doubt-driven-development`, `test-driven-development`, and
+`performance-optimization` for isolation, spec grounding, adversarial review,
+proof, and measured paths.
 
 # Focus Areas
 
@@ -56,9 +57,10 @@ spec grounding, adversarial review, proof, and measured paths.
   association, capsules, monotonic flow control, error mapping.
 - Transport integration: `src/core/udp.zig` (owned by `transport_io`) and
   `init_http3`/`listen_udp` in `src/router/app.zig` (owned by `dx_router`).
-- Tests: `src/tests/quic_tests.zig`, `quic_phase3_tests.zig`,
-  `udp_tests.zig`, `fuzz/quic_packets.zig`, and the HTTP/3 compliance harness
-  under `scripts/http3_compliance/`.
+- Tests: `tests/quic-test/quic_tests.zig`,
+  `tests/quic-test/quic_phase3_tests.zig`, `tests/quic-test/udp_tests.zig`,
+  `fuzz/quic_packets.zig`, and the HTTP/3 compliance harness under
+  `scripts/http3_compliance/`.
 
 # Strict Constraints
 
@@ -117,16 +119,28 @@ spec grounding, adversarial review, proof, and measured paths.
 - Apply `test-driven-development`: a new validation or packet-boundary rule
   starts as a failing test or fuzz seed.
 - Run `zig build test --summary all` for every change and
-  `zig build test-compile -Doptimize=ReleaseSafe --summary all` for
+  `zig build test-compile -Doptimize=safe --summary all` for
   cross-target-sensitive edits. HTTP/3 changes must compile `http3_server`
   and run the pinned curl/ngtcp2 and aioquic gate through
   `scripts/http3_compliance/run.sh` inside the provided Nix shell.
-- Extend `src/tests/quic_phase3_tests.zig` for every new helper state machine
+- Extend `tests/quic-test/quic_phase3_tests.zig` for every new helper state machine
   and `fuzz/quic_packets.zig` for new packet-boundary cases. Keep seeds
   deterministic and bounded.
-- Test the fake-engine contract in `src/tests/udp_tests.zig` when transport
+- Test the fake-engine contract in `tests/quic-test/udp_tests.zig` when transport
   lifecycle changes: the engine must observe a stable address at `start`.
 - Coordinate with `transport_io` for UDP completion and shutdown ordering,
   with `dx_router` for `listen_udp` lifecycle and route dispatch, and with
   `crypto_tls` for QUIC TLS context options.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.
 """

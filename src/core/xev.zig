@@ -105,7 +105,7 @@ pub fn detect() error{NoAvailableBackends}!void {
 
 /// Requests `be` when it is available on this target.
 pub fn prefer(be: Backend) bool {
-    if (comptime api.dynamic) return api.prefer(@enumFromInt(@intFromEnum(be)));
+    if (comptime api.dynamic) return api.prefer(@fromBackingInt(@intCast(@backingInt(be))));
     return be == api.backend;
 }
 

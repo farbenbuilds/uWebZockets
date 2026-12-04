@@ -6,12 +6,13 @@ const vendor = @import("vendor/root.zig");
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
     zslay: *std.Build.Module,
     xev: *std.Build.Module,
     sql_config: sql.Config,
+    proto: *std.Build.Module,
 ) void {
     const test_support = b.createModule(.{
         .root_source_file = b.path("src/test_support.zig"),
@@ -24,7 +25,7 @@ pub fn inject(
     sql_config.attach(test_support);
 
     const legacy_module = b.createModule(.{
-        .root_source_file = b.path("src/tests/fuzz_main.zig"),
+        .root_source_file = b.path("tests/fuzz-test/fuzz_main.zig"),
         .target = target,
         .optimize = optimize,
         .sanitize_c = if (sanitizer.sanitize) .full else null,
@@ -34,16 +35,28 @@ pub fn inject(
     legacy_module.addImport("zslay", zslay);
     const legacy_tests = b.addTest(.{ .root_module = legacy_module });
     const run_legacy = sanitizers.add_run_artifact(b, legacy_tests, sanitizer.run);
-    const sql_tests = b.addTest(.{
-        .root_module = legacy_module,
-        .filters = &.{"fuzz: PostgreSQL frames and migration checksums preserve bounds"},
+
+    const sql_fuzz_module = b.createModule(.{
+        .root_source_file = b.path("tests/sql-test/sql_fuzz_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .sanitize_c = if (sanitizer.sanitize) .full else null,
+        .omit_frame_pointer = if (sanitizer.instrument_c) false else null,
     });
+    sql_fuzz_module.addImport("test_support", test_support);
+    const sql_tests = b.addTest(.{ .root_module = sql_fuzz_module });
     const run_sql = sanitizers.add_run_artifact(b, sql_tests, sanitizer.run);
     b.step("sql-fuzz", "Fuzz PostgreSQL framing, values, and migration checksums").dependOn(&run_sql.step);
-    const udp_tests = b.addTest(.{
-        .root_module = legacy_module,
-        .filters = &.{"fuzz: UDP ancillary decoding preserves datagram bounds"},
+
+    const udp_fuzz_module = b.createModule(.{
+        .root_source_file = b.path("tests/quic-test/udp_receive_fuzz_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .sanitize_c = if (sanitizer.sanitize) .full else null,
+        .omit_frame_pointer = if (sanitizer.instrument_c) false else null,
     });
+    udp_fuzz_module.addImport("test_support", test_support);
+    const udp_tests = b.addTest(.{ .root_module = udp_fuzz_module });
     const run_udp = sanitizers.add_run_artifact(b, udp_tests, sanitizer.run);
     b.step("udp-fuzz", "Fuzz ancillary metadata and bounded GRO datagrams").dependOn(&run_udp.step);
 
@@ -53,6 +66,12 @@ pub fn inject(
         .optimize = optimize,
     });
     fuzz_support.addImport("zslay", zslay);
+    fuzz_support.addImport("uz.proto", proto);
+    fuzz_support.addImport("grpc_frame", b.createModule(.{
+        .root_source_file = b.path("src/grpc/frame.zig"),
+        .target = target,
+        .optimize = optimize,
+    }));
 
     const targets = [_]Target{
         .{ .name = "http_framing", .source = "fuzz/http_framing.zig", .smoke = "fuzz/smoke_http.zig" },
@@ -62,6 +81,8 @@ pub fn inject(
         .{ .name = "cookie_parse", .source = "fuzz/cookie_parse.zig", .smoke = "fuzz/smoke_cookie.zig" },
         .{ .name = "multipart_streaming", .source = "fuzz/multipart_streaming.zig", .smoke = "fuzz/smoke_multipart.zig" },
         .{ .name = "sql_parse", .source = "fuzz/sql_parse.zig", .smoke = "fuzz/smoke_sql.zig" },
+        .{ .name = "proto_wire", .source = "fuzz/proto_wire.zig", .smoke = "fuzz/smoke_proto.zig" },
+        .{ .name = "grpc_frame", .source = "fuzz/grpc_frame.zig", .smoke = "fuzz/smoke_grpc.zig" },
     };
 
     const object_step = b.step("oss-fuzz-objects", "Build libFuzzer ABI objects with sanitizer coverage");
@@ -87,6 +108,8 @@ pub fn inject(
     oss_fuzz.dependOn(smoke_step);
     const fuzz = b.step("fuzz", "Run deterministic parser fuzz smoke inputs");
     fuzz.dependOn(&run_legacy.step);
+    fuzz.dependOn(&run_sql.step);
+    fuzz.dependOn(&run_udp.step);
     fuzz.dependOn(smoke_step);
 }
 
@@ -101,7 +124,7 @@ fn add_fuzz_object(
     name: []const u8,
     source: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     fuzz_support: *std.Build.Module,
 ) *std.Build.Step.Compile {
     const module = b.createModule(.{
@@ -125,7 +148,7 @@ fn add_smoke(
     name: []const u8,
     source: []const u8,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     fuzz_support: *std.Build.Module,
 ) *std.Build.Step.Compile {
     const module = b.createModule(.{

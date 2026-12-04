@@ -82,7 +82,7 @@ if rg_gate -n -g '*.zig' --pcre2 '(?:^\s*|[,(]\s*)[a-z][a-z0-9_]*[A-Z][A-Za-z0-9
     failed=1
 fi
 
-if rg_gate -n -g '*.zig' 'std\.debug\.print' src -g '!src/tests/**'; then
+if rg_gate -n -g '*.zig' 'std\.debug\.print' src; then
     printf '%s\n' "library code must use std.log.scoped instead of std.debug.print"
     failed=1
 fi

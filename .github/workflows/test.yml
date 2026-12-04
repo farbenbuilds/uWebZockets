@@ -35,8 +35,18 @@ jobs:
         with:
           cache-suffix: debug
 
+      - name: Verify the pinned Nix toolchain
+        run: test "$(nix develop "path:." -c zig version)" = 0.17.1
+
       - name: Run debug tests
         run: nix develop "path:." -c zig build test --summary all
+
+      - name: Verify gRPC loopback interoperability
+        run: |
+          nix develop "path:." -c zig build grpc-httparena -Dgrpc=true --summary all
+          nix shell --no-update-lock-file --inputs-from "path:." \
+            nixpkgs#grpcurl nixpkgs#curl nixpkgs#jq nixpkgs#openssl \
+            -c bash scripts/test_grpc.sh
 
   asan-ubsan:
     name: ASan and UBSan
@@ -60,7 +70,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe --summary all
 
   msan:
     name: MemorySanitizer
@@ -83,7 +93,7 @@ jobs:
       - name: Run MemorySanitizer tests
         env:
           MSAN_OPTIONS: halt_on_error=1:track_origins=2
-        run: nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
 
   release-compile:
     name: ReleaseSafe compile
@@ -104,7 +114,7 @@ jobs:
           cache-suffix: release
 
       - name: Compile ReleaseSafe tests
-        run: nix develop "path:." -c zig build test-compile -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:." -c zig build test-compile -Doptimize=safe --summary all
 
   consumer:
     name: Downstream consumer
@@ -127,10 +137,16 @@ jobs:
 
       - name: Compile downstream package consumer
         working-directory: tests/package_consumer
-        run: nix develop "path:../.." -c zig build check -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:../.." -c zig build check -Doptimize=safe --summary all
 
       - name: Compile a clean package consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh
+
+      - name: Verify optional protocol feature gates
+        run: nix develop "path:." -c sh scripts/check_protocol_feature_gates.sh
+
+      - name: Compile a clean standalone Protobuf consumer
+        run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
 
   fuzz:
     name: Fuzz smoke
@@ -153,10 +169,13 @@ jobs:
           cache-suffix: release
 
       - name: Fuzz bounded protocol parsers
-        run: nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=safe
 
       - name: Fuzz UDP ancillary metadata and GRO boundaries
-        run: nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=ReleaseSafe
+        run: nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=safe
+
+      - name: Fuzz Protobuf and gRPC message framing
+        run: nix develop "path:." -c zig build test-proto test-grpc --fuzz=100K -Doptimize=safe
 
   artifacts:
     name: Cross-target compile checks
@@ -177,13 +196,16 @@ jobs:
           cache-suffix: artifacts
 
       - name: Compile OSS-Fuzz ABI objects
-        run: nix develop "path:." -c zig build oss-fuzz-objects -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:." -c zig build oss-fuzz-objects -Doptimize=safe --summary all
 
       - name: Build ReleaseFast library
-        run: nix develop "path:." -c zig build lib -Doptimize=ReleaseFast --summary all
+        run: nix develop "path:." -c zig build lib -Doptimize=fast --summary all
+
+      - name: Cross-compile ARM64 macOS tests
+        run: nix develop "path:." -c zig build test-compile -Dtarget=aarch64-macos -Doptimize=safe --summary all
 
       - name: Build WASM and eBPF artifacts
-        run: nix develop "path:." -c zig build all-targets -Doptimize=ReleaseSafe --summary all
+        run: nix develop "path:." -c zig build all-targets -Doptimize=safe --summary all
 
   checks:
     name: Checks & Tests

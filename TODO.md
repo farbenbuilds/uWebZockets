@@ -2,7 +2,8 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Current release: 2.2.0 (2026-11-10). Open patch: 2.5.5 (Section 11.1).
+> The 2.5.0 release candidate is tracked in Section 11. The next planned
+> patch is 2.5.5 (Section 11.1).
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
 > target, to decide what is open.
@@ -61,7 +62,7 @@ dossier in the same PR.
 | --- | --- | --- |
 | Open patch | 2.5.5: XEV-006/XEV-007, scheduler fail-stop, macOS runtime, H2/TLS matrix, lsquic sync | Section 11.1 |
 | Release preflight | Install `caldoai/skills --skill untangle-codebase` and wire it into the agent roster before 2.5.5 work | Section 11.1.0 |
-| Toolchain | Zig 0.17: install `zig-0-17`, remove `zig-0.16`, update skill lock and agent prompts | Section 11, R-6.1 |
+| Toolchain | Finish the Zig 0.17 fork and release gates for the 2.5.0 candidate | Section 11, R-6 |
 | Module track | `uz.sql`, `uz.s3`, `uz.jobs`, `uz.memory_cache`, `uz.sessions`, `uz.jwt`, `uz.proto`, `uz.metrics`, `uz.trace` | Section 17 |
 | Agent surface | MCP server over Streamable HTTP, tools derived from OpenAPI/JSON-RPC | Section 18 |
 | Hardening | v3.0.0-v3.9.0 security boundary closure | Section 16 |
@@ -85,12 +86,12 @@ dossier in the same PR.
 | MCP integration | Section 18 | Section 18 plus P15 security rules |
 | Security closure | Section 16 | P18, P19, P20 |
 
-**Non-negotiables:** keep the `farbenbuilds/libxev` fork; Zig 0.16 now and
-0.17 later; zero request-path allocation; fixed capacity and explicit
-exhaustion; per-worker ownership; shared-nothing; C ABI core-only; optional
-modules; no new build-time Python/CMake/Ninja/Go/Perl; no weakened gate. Before
-the Zig 0.17 upgrade, install `zig-0-17` and remove `zig-0.16` exactly as
-section 11, R-6.1 requires.
+**Non-negotiables:** keep the `farbenbuilds/libxev` fork and use the Zig
+version pinned by the checkout. The 2.5.0 candidate uses Zig 0.17.1. Preserve
+zero request-path allocation, fixed capacity, explicit exhaustion, per-worker
+ownership, shared-nothing execution, the core-only C ABI, and optional
+modules. Keep the existing verification gates and avoid new build-time
+requirements on Python, CMake, Ninja, Go, or Perl.
 
 ---
 
@@ -146,9 +147,9 @@ Rules:
   Then update `skills-lock.json`, `.opencode/agents/*.md`,
   `.codex/agents/*.toml`, `AGENTS.md`, `CONTRIBUTE.md`, and every agent prompt
   that names the old skill. Verify with `npx skills list --json` and the
-  checks in section 11, R-6.1. Do not hand-edit a vendored `SKILL.md`. Do not
-  confuse the `zig-0.16` skill with the `uwz/zig-0.16` libxev integration
-  branch; the branch is renamed only when the 0.17 fork branch lands.
+  checks in section 11, R-6.1. Do not hand-edit a vendored `SKILL.md`. Keep
+  the protected `uwz/zig-0.16` libxev branch for earlier releases and publish
+  the port on the separately protected `uwz/zig-0.17` branch.
 - **2.5.5 release preflight.** Install the codebase-understanding skill before
   starting the patch:
   ```sh
@@ -171,15 +172,15 @@ Additional gates by touch point:
 
 | Touch point | Gate |
 | :--- | :--- |
-| Memory or transport | `zig build test -Dsanitize=true -Doptimize=ReleaseSafe` |
+| Memory or transport | `zig build test -Dsanitize=true -Doptimize=safe` |
 | Portability | `zig build test-compile -Dtarget=x86_64-windows-gnu` and `-Dtarget=aarch64-macos` |
-| Public API | `tests/package_consumer` `zig build check -Doptimize=ReleaseSafe` |
+| Public API | `tests/package_consumer` `zig build check -Doptimize=safe` |
 | WebSocket framing | Autobahn target |
 | HTTP/1.1 parsing/framing | h1spec target |
 | HTTP/2 or HPACK | Centralized malformed-frame, flow-control, Huffman, table-size, header-list tests |
 | HTTP/3 | `http3_server` build plus the pinned curl/ngtcp2 and aioquic gate |
 | Module (FS-0 through FS-10) | Feature-gate disabled build, unit/vector tests, mock or live integration, allocation test, secret-redaction test, fuzz where the module parses peer input |
-| Fuzzing | `zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe` and `oss-fuzz-smoke` |
+| Fuzzing | `zig build fuzz --fuzz=100K -Doptimize=safe` and `oss-fuzz-smoke` |
 
 ### 1.4 The evidence contract
 
@@ -266,7 +267,7 @@ timeline
 | **v2.2.0** | **Streaming & Static Assets** | Multipart streaming, chunked transfers, `sendfile`, 100 KiB TLS echo | HttpArena `8gbit` and `static-*` active |
 | **v2.3.0** | **SQL Module** | `uz.sql`: pure-Zig PostgreSQL wire client, optional SQLite backend, per-worker pools, typed rows, migrations | PostgreSQL and SQLite integration tests pass; `async-db`/`crud` active; no request-path allocation |
 | **v2.4.0** | **Comptime SSR Engine** | Comptime HTML parser, SIMD entity escaping, `/fortunes` renderer | Local `/fortunes` bytes and validator pass; upstream HttpArena adapter activation follows the 2.4.0 release |
-| **v2.5.0** | **Proto and gRPC** | `uz.proto` shared wire codec, protobuf framing, 5-byte length prefix, HTTP/2 trailers (`grpc-status`) | `unary-grpc` and `unary-grpc-tls` active; proto vectors pass |
+| **v2.5.0** | **Isolated Proto and gRPC** | Optional `uz.proto` wire codec, gRPC framing, 5-byte length prefix, HTTP/2 trailers (`grpc-status`) | `unary-grpc` and `unary-grpc-tls` active; proto vectors pass; core links without proto |
 | **v2.5.5** | **Follow-up Closure** | XEV-006 timer carry, XEV-007 queued cancellation, scheduler fail-stop, macOS runtime, H2/TLS matrix, lsquic sync | Open C-items fixed or re-declared; macOS/Windows evidence; patch release |
 | **v2.6.0** | **Real-Time Push (SSE)** | `text/event-stream`, HTTP/1.1 chunking, HTTP/2 DATA framing, `Last-Event-ID` | Sub-millisecond event broadcast, zero leaks |
 | **v2.7.0** | **Sessions, JWT, and Security** | `uz.sessions` sealed-cookie sessions, `uz.jwt` HS/RS/ES/EdDSA and JWKS, cookies, rate limiter, CORS | Session tamper/replay and JWT algorithm-confusion suites pass; HttpArena `production-stack` auth ready |
@@ -826,8 +827,8 @@ git push origin v1.9.0
 | Benchmark server | `examples/tls_cluster.zig` |
 | TLS cluster API | `src/router/app.zig`, `src/router/builder.zig`, `src/crypto/tls.zig` |
 | Backend selection and retry | `src/core/loop.zig`, `src/core/xev.zig` |
-| Cluster TLS tests | `src/tests/tls_tests.zig` |
-| Test and build plumbing | `builds/testing.zig`, `builds/sanitizers.zig`, `src/tests/main.zig` |
+| Cluster TLS tests | `tests/tls_tests.zig` |
+| Test and build plumbing | `builds/testing.zig`, `builds/sanitizers.zig`, `tests/main.zig` |
 | Windows listener and helpers | `src/core/tcp.zig` |
 | Docs | [tls](https://github.com/farbenbuilds/uWebZockets/wiki/tls), [api](https://github.com/farbenbuilds/uWebZockets/wiki/api), [architecture](https://github.com/farbenbuilds/uWebZockets/wiki/architecture), [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model), [deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment), [troubleshooting](https://github.com/farbenbuilds/uWebZockets/wiki/troubleshooting), [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap), `docs/adr/` |
 | Benchmarks and CI | `benchmarks/`, `.github/workflows/test.yml`, `.github/workflows/windows.yml`, `.github/workflows/benchmark.yml` |
@@ -867,7 +868,7 @@ without an application query execution engine.
   4. Append `Sec-WebSocket-Protocol: <selected>\r\n` to the 101 response when
      matched. In strict mode, reject unmatched protocols with
      `400 Bad Request`.
-  5. Tests in `src/tests/ws_tests.zig`: zero offers, matching offers, multiple
+  5. Tests in `tests/ws_tests.zig`: zero offers, matching offers, multiple
      offers, unknown offers, malformed header injection. Keep the Autobahn
      pass rate at 517/517.
 
@@ -1077,20 +1078,20 @@ exists.
 
 **Test matrix**
 
-- `src/tests/router_tests.zig`: `parse("TRACE")`/`name()`; `Router.trace` on
+- `tests/router_tests.zig`: `parse("TRACE")`/`name()`; `Router.trace` on
   exact and parameterized paths; 405 `Allow` behavior; `any` advertises TRACE.
   Update the expected `Allow` string to
   `GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS, TRACE, QUERY`.
-- `src/tests/http_tests.zig`: raw `TRACE /probe HTTP/1.1` parses and retains
+- `tests/http_tests.zig`: raw `TRACE /probe HTTP/1.1` parses and retains
   `req.method`.
-- `src/tests/client_tests.zig`: serialized head is
+- `tests/client_tests.zig`: serialized head is
   `TRACE /probe HTTP/1.1`.
-- `src/tests/framework_tests.zig`: OpenAPI contains `"trace"` for a TRACE
+- `tests/framework_tests.zig`: OpenAPI contains `"trace"` for a TRACE
   route.
-- `src/tests/http2_server_tests.zig`: `:method: TRACE` reaches the handler.
+- `tests/http2_server_tests.zig`: `:method: TRACE` reaches the handler.
 - HTTP/3 gate: a pinned curl/ngtcp2 `:method: TRACE` request reaches the
   handler. `scripts/http3_compliance/run.sh` performs the live request and
-  asserts `200` with the `trace` body; `src/tests/quic_phase3_tests.zig` keeps
+  asserts `200` with the `trace` body; `tests/quic_phase3_tests.zig` keeps
   the explicit `method_is_replay_safe("TRACE")` assertion.
 - `tests/c_api/smoke.c` and `tests/c_api/header_cpp.cc`:
   `UWZ_HTTP_TRACE == 9`; `uwz_app_route(..., UWZ_HTTP_TRACE, ...)` returns
@@ -1358,7 +1359,7 @@ exactly once and must not cause cross-topic delivery.
 - Preserve idempotent subscribe, `max_topics`, `max_subscriptions`,
   failed-subscriber isolation, and zero allocation in the message path.
 - State the memory delta and update `ServerConfig` slab accounting plus the
-  default-slab expectation in `src/tests/config_tests.zig`.
+  default-slab expectation in `tests/config_tests.zig`.
 - Do not add a global lock or per-worker mutex. Each engine remains
   event-loop-confined.
 
@@ -1816,20 +1817,66 @@ dynamic allocations.
 
 ---
 
-## 11. Version 2.5.0: `uz.proto` and Native gRPC over HTTP/2
+## 11. Version 2.5.0: Isolated `uz.proto` and Native gRPC over HTTP/2
 
 **Objective:** high-throughput Protobuf/gRPC service communication without C++
-library dependencies.
+library dependencies and without coupling protobuf to the server core.
 
 **Patch note:** the 2.1.6 follow-up closure is scheduled as 2.5.5 in section
-11.1. It is a carry-over track, not a prerequisite for the proto/gRPC work. `uz.proto` is a shared, bounded wire codec used by gRPC,
-OTLP tracing, and application messages. It is not a `.proto` generator and it
-does not require protoc.
+11.1. It is a carry-over track, not a prerequisite for the proto/gRPC work.
+
+The 2.5.0 candidate provides `uz.proto` as the shared, bounded wire codec for
+gRPC and application messages. An OTLP trace request golden payload exercises
+the same codec. The production OTLP/HTTP exporter will reuse it in 2.8.0.
+Applications declare schemas in Zig and build without `protoc`.
+[Task O-7](#task-o-7-otlphttp-exporter) ·
+[ADR 0025](docs/adr/0025-standalone-protobuf-and-grpc.md)
+
+**Isolation decision (2026-11-19):** `uz.proto` is an optional standalone
+module. The server core, HTTP transports, WebSocket path, and `src/root.zig`
+must not import it. gRPC is a separate protocol profile layered on HTTP/2 and
+`uz.proto`; protobuf round-trips alone do not establish gRPC compatibility.
+The codec may land independently, for example to carry OTLP tracing, but the
+v2.5.0 gRPC gate stays blocked until HTTP/2 trailers, gRPC status mapping, and
+`grpcurl` interop pass. The module is justified by external interop, not by
+internal RPC: do not replace JSON-RPC or add a schema layer to a WebSocket API
+that has no gRPC or OTLP peer. JSON-RPC remains the default application RPC
+surface. WebSocket payloads stay opaque bytes, and the library does not own
+application schemas.
+
+### Isolation contract
+
+1. **Dependency direction.** `uz.grpc` imports `uz.proto` and HTTP/2 downward.
+   Nothing in the core, transports, WebSocket, QUIC, router, JSON-RPC, or C ABI
+   imports either module. Do not keep a second protobuf decoder under
+   `src/grpc/`.
+2. **Explicit schema.** Message contracts are declared beside Zig struct
+   fields. There is no `.proto` parser or compiler, no `protoc` invocation, no
+   runtime schema registry, no descriptor pool, no reflection service, no
+   dynamic message, and no proto3 JSON in the first release.
+3. **No allocation.** Decode borrows the input slice; encode writes into
+   caller-owned storage. The codec takes no allocator and keeps no hidden
+   global state.
+4. **Bounded input.** Every field length, field count, map entry, oneof branch,
+   recursion depth, and total message size has a configured limit with a
+   stable error on exhaustion or malformed input.
+5. **Opt-in linking.** A build that does not enable the module must compile,
+   link, and ship without `uz.proto` or `uz.grpc` symbols. The modules follow
+   the FS-0 feature-gate mechanism; they do not add a build option scheme of
+   their own.
+6. **No new build tool.** No CMake, Ninja, Python, Perl, Go, or system protobuf
+   is required to build the codec, its vectors, or its examples.
+7. **Compatibility evidence.** The codec is accepted on canonical protobuf
+   vectors and round-trips for every supported type. The gRPC profile is
+   accepted only on live `grpcurl` unary and streaming exchanges over h2c and
+   h2, with trailers and status mapping asserted.
 
 ### Task R-0: `uz.proto` shared wire codec (`src/proto/`)
 
-- Public module `uz.proto`; gRPC imports it downward, and tracing uses it for
-  OTLP. Do not keep a second protobuf decoder under `src/grpc/`.
+- gRPC imports the public `uz.proto` module for its sole Protobuf decoder.
+- The conformance suite uses `uz.proto` to encode and decode the golden OTLP
+  `ExportTraceServiceRequest` payload. Task O-7 integrates the same codec into
+  the production exporter in 2.8.0. [Payload test](tests/proto_tests.zig)
 - Supported wire types: varint (int32/int64/uint32/uint64/bool/enum), zigzag
   sint32/sint64, fixed32/fixed64 (including float/double), and
   length-delimited bytes/string/embedded messages.
@@ -1846,6 +1893,17 @@ does not require protoc.
 - Provide a conformance suite against the canonical protobuf test vectors and
   round-trip tests for every supported type.
 - Document the mapping rules and the unsupported features in `docs/proto.md`.
+
+### Task R-0a: Isolation evidence
+
+- Add a build check that fails when a core, transport, WebSocket, QUIC, router,
+  JSON-RPC, or C ABI source imports `src/proto/` or `src/grpc/`.
+- Compile a package consumer with the modules disabled and prove the artifact
+  contains no `uz.proto` or `uz.grpc` symbols.
+- Compile a consumer that enables only `uz.proto` and prove it does not link
+  `uz.grpc`.
+- Record the dependency edges in `docs/proto.md` and keep the module inventory
+  in section 17.2 current.
 
 ### Task R-1: Protobuf wire decoder (`src/proto/decode.zig`)
 
@@ -1882,14 +1940,48 @@ does not require protoc.
 - Verify on `unary-grpc` (h2c) and `unary-grpc-tls` (h2).
 - Record the proto codec cost separately from the HTTP/2 transport cost.
 
+Local verification used candidate `66e8d6b7e1a49bfe8e2ee26bc5930b5e484db9e8`.
+
+- [x] Stock HttpArena discovery found the adapter and both gRPC profiles.
+- [x] The amd64 adapter passed both local profile validators. The ARM64
+      static musl cross-build passed all 18 steps.
+- [x] The standalone Protobuf benchmark measured a median of 19.5 ns per
+      decode, add, and encode operation across seven pinned-core samples.
+- [ ] Run both profiles on the designated HttpArena host and confirm their
+      upstream activation.
+
 ### Task R-6: Toolchain upgrade to Zig 0.17.0
+
+Local verification confirmed all eight source URLs across the four
+manifest views and all Zig package identifiers across ZON, JSON, and Nix.
+The zlib hash in JSON matched the compressed archive, and the Nix hash
+matched the unpacked tree. The locked development shell reported Zig
+0.17.0. The local HTTP throughput comparison reached 100.34% of the
+rebased main baseline, clearing the 90% threshold.
+
+Offline evaluation of the locked Nix flake passed for all four declared
+hosts. It verified four native package derivations, six compile checks,
+and six development shells, including both Linux musl targets.
+The Safe test binaries, including Protobuf and gRPC suites, compiled
+for ARM64 Linux GNU and musl and x86-64 Linux musl.
+
+Both C and C++ probes compiled, linked, and ran with Zig 0.17.0 against
+the six installed archives on x86-64 Linux. The C ABI retains its 40
+public symbols. The clean default and Protobuf-only downstream consumers
+also built with Zig 0.17.0. The 54 external CI action references inherited
+from the rebased main baseline retain their pinned revisions.
+
+Release acceptance still requires protected-fork verification, hosted CI
+including native Windows, and the stock Nix package build. The exact
+packaging stdenv and bootstrap source are absent from the local store.
+Wiki publication and public source-tag verification also remain open.
+Daybreak-dependent work remains [deferred](tasks/next_version.md).
 
 **Release notes:** <https://ziglang.org/download/0.17.0/release-notes.html>
 
-**Current state:** 1.9.0 pins Zig 0.16.0 in the Nix shell, the package
-manifest, CI workflows, agents, skills, and documentation. The 2.5.0 upgrade
-moves the whole repository to 0.17.0; it is a platform change, not part of the
-gRPC protocol work.
+The rebased 2.4.1 baseline at `4ed72d39bc350db83460429460b586aa3ef13317`
+pins Zig 0.16.0. The 2.5.0 candidate pins Zig 0.17.1. The toolchain change
+has its own commit alongside the protocol work.
 
 #### R-6.1 Skill refresh (mandatory before toolchain edits)
 
@@ -1922,10 +2014,10 @@ Rules:
   `CONTRIBUTE.md`, and any other active instruction file. The agent roster
   currently names `zig-0.16` in the transport, protocol, build, crypto, FFI,
   and verification instructions.
-- Do not confuse the `zig-0.16` **skill** with the `uwz/zig-0.16` **libxev
-  integration branch**. The branch remains until `uwz/zig-0.17` exists, all
-  four dependency views are repinned, and the dependency policy review is
-  complete.
+- Keep the protected `uwz/zig-0.16` libxev integration branch for earlier
+  releases. Publish the port on the separately protected `uwz/zig-0.17`
+  branch, complete the dependency policy review, and update all four
+  dependency views together.
 - Commit the skill refresh with the toolchain pin and agent-instruction
   updates. Do not mix it with protocol or feature commits.
 
@@ -1946,30 +2038,30 @@ load instruction. `npx skills list --json` must show `zig-0-17` and no
 
 Acceptance:
 
-- [ ] `zig-0-17` is installed and pinned in `skills-lock.json`.
-- [ ] `zig-0.16` is absent from `.agents/skills/`, `skills-lock.json`, and all
+- [x] `zig-0-17` is installed and pinned in `skills-lock.json`.
+- [x] `zig-0.16` is absent from `.agents/skills/`, `skills-lock.json`, and all
       agent prompts.
-- [ ] The skill update is committed with the Zig 0.17 toolchain pin.
-- [ ] Offline/CI restore uses `npx skills experimental_install
-      --frozen-lockfile` after the lock is committed.
-- [ ] No vendored `SKILL.md` was hand-edited.
+- [x] The skill update is committed with the Zig 0.17 toolchain pin.
+- [x] The committed lock passed a `npx skills experimental_install
+      --frozen-lockfile` restore.
+- [x] The Skills CLI managed the vendored `SKILL.md` updates.
 
 **Requirements:**
 
-- [ ] Complete R-6.1: install `zig-0-17`, remove `zig-0.16`, update
+- [x] Complete R-6.1: install `zig-0-17`, remove `zig-0.16`, update
       `skills-lock.json`, and update every agent prompt that names the skill.
-- [ ] Read the 0.17.0 release notes and inventory every breaking change that
-      affects this repository: `std.Io`, `@cImport`, build APIs, allocator
-      interfaces, threading, networking, and the C ABI shim.
+- [x] Review the Zig 0.17.0 release notes and record the affected I/O, C
+      translation, build, allocator, threading, networking, and ABI interfaces
+      in the [toolchain migration ADR](docs/adr/0015-zig-0-17-toolchain.md).
 - [ ] Land the upgrade as its own reviewable change before or after the gRPC
       work, never mixed with protocol implementation commits.
-- [ ] Update the toolchain pins and every derived view: `flake.nix`,
+- [x] Update the toolchain pins and every derived view: `flake.nix`,
       `flake.lock` (`zig-overlay`), `build.zig.zon`
       (`minimum_zig_version`), `build.zig.zon.nix`, and the `zig` package
       version used by the Nix shell.
-- [ ] Update CI toolchain installs in `.github/workflows/*` from 0.16.0 to
+- [x] Update CI toolchain installs in `.github/workflows/*` from 0.16.0 to
       0.17.0 and keep the pinned action SHAs unchanged.
-- [ ] Update the C ABI and package-consumer checks so they build with the same
+- [x] Update the C ABI and package-consumer checks so they build with the same
       compiler version as the library.
 - [ ] Migrate source, examples, tests, fuzz targets, and build scripts; do not
       leave compatibility shims for 0.16.0 unless they are required by a
@@ -1987,15 +2079,19 @@ Acceptance:
 
 **Acceptance:**
 
-- [ ] R-6.1 is green: `zig-0-17` is installed and pinned, `zig-0.16` is absent
+- [x] R-6.1 is green: `zig-0-17` is installed and pinned, `zig-0.16` is absent
       from the skill tree, lock file, and agent prompts.
-- [ ] `zig version` reports 0.17.0 in the pinned Nix shell and in CI.
+- [ ] `zig version` reports 0.17.1 in the pinned Nix shell and in CI.
 - [ ] Every gate in section 1.3 passes, plus the sanitizer, MSan,
       cross-target, package-consumer, fuzz, Windows runtime, Autobahn,
       h1spec, HTTP/3, and benchmark checks.
 - [ ] No active agent, skill, workflow, build file, or user-facing document
       still claims 0.16.0; historical release material is unchanged.
-- [ ] The upgrade commit can be reverted independently of the gRPC work.
+- [x] The upgrade commit can be reverted independently of the gRPC work.
+      A local Zig 0.16.0 rollback of `7e0fdba` retained the current protocol
+      changes after resolving overlapping follow-ups. The compile graph,
+      all 14 Protobuf tests, and the empty-stream gRPC regression passed.
+      The live h2c test still requires a runner with TCP socket access.
 
 ---
 
@@ -2150,7 +2246,7 @@ the effective tick shorter near a boundary and leaves `TimerContext` exposed.
   `src/backend/kqueue.zig`, `src/backend/epoll.zig`,
   `src/backend/io_uring.zig`, `src/backend/iocp.zig`,
   `src/backend/wasi_poll.zig`;
-- uWebZockets: `src/core/timer.zig`, `src/tests/core_tests.zig`,
+- uWebZockets: `src/core/timer.zig`, `tests/core_tests.zig`,
   `docs/dependency_forks.md`, [libxev_kqueue_findings](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings),
   `THIRD_PARTY_NOTICES.md`, `AGENTS.md`, `CONTRIBUTE.md`, `CODEBASE.md`,
   `build.zig.zon*`, `CHANGELOG.md`.
@@ -2463,15 +2559,15 @@ sh scripts/check_dependency_forks.sh --exact-mirrors
 zig build test --summary all
 
 # Sanitizers and portability
-nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Dtarget=aarch64-macos -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --summary all
+nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe --summary all
+nix develop "path:." -c zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
+zig build test-compile -Dtarget=aarch64-macos -Doptimize=safe --summary all
+zig build test-compile -Dtarget=x86_64-windows-gnu -Doptimize=safe --summary all
 
 # Fuzz and package
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
+zig build fuzz --fuzz=100K -Doptimize=safe
 sh scripts/check_package_paths.sh
-(cd tests/package_consumer && nix develop "path:../.." -c zig build check -Doptimize=ReleaseSafe --summary all)
+(cd tests/package_consumer && nix develop "path:../.." -c zig build check -Doptimize=safe --summary all)
 
 # Empty-cache rebuild
 cache=$(mktemp -d)
@@ -2481,10 +2577,10 @@ ZIG_GLOBAL_CACHE_DIR="$cache/global" ZIG_LOCAL_CACHE_DIR="$cache/local" \
 # libxev fork checks
 cd /path/to/farbenbuilds/libxev
 zig build test --summary all
-zig build test -Doptimize=ReleaseSafe --summary all
-zig build -Dtarget=aarch64-macos -Doptimize=ReleaseSafe --summary all
-zig build -Dtarget=x86_64-freebsd -Doptimize=ReleaseSafe --summary all
-zig build -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --summary all
+zig build test -Doptimize=safe --summary all
+zig build -Dtarget=aarch64-macos -Doptimize=safe --summary all
+zig build -Dtarget=x86_64-freebsd -Doptimize=safe --summary all
+zig build -Dtarget=x86_64-windows-gnu -Doptimize=safe --summary all
 ```
 
 ---
@@ -2493,9 +2589,9 @@ zig build -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --summary all
 
 | Area | Primary files | Owner |
 | :--- | :--- | :--- |
-| Scheduler/timer | `src/core/timer.zig`, `src/core/timer_wheel.zig`, `src/tests/core_tests.zig` | `transport_io` |
+| Scheduler/timer | `src/core/timer.zig`, `src/core/timer_wheel.zig`, `tests/core_tests.zig` | `transport_io` |
 | kqueue/libxev | fork `src/backend/kqueue.zig`, [libxev_kqueue_findings](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings), `docs/dependency_forks.md` | `transport_io`, `build_vendor` |
-| Socket options | `src/core/tcp.zig`, `src/tests/core_tests.zig` | `transport_io` |
+| Socket options | `src/core/tcp.zig`, `tests/core_tests.zig` | `transport_io` |
 | Shutdown/health | `src/router/app.zig`, [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle) | `transport_io`, `reviewer` |
 | Benchmarks | `scripts/benchmark_h2_tls.sh`, `scripts/benchmark_http.sh`, `benchmarks/` | `verification` |
 | macOS/Windows CI | `.github/workflows/`, [operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations), [deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) | `build_vendor`, `verification` |
@@ -2947,10 +3043,10 @@ sh scripts/check_release_version.sh
 sh scripts/check_docs.sh
 sh scripts/check_security_boundaries.sh
 zig build test
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe
-zig build test-compile -Doptimize=ReleaseSafe
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build oss-fuzz-smoke -Doptimize=ReleaseSafe
+zig build test -Dsanitize=true -Doptimize=safe
+zig build test-compile -Doptimize=safe
+zig build fuzz --fuzz=100K -Doptimize=safe
+zig build oss-fuzz-smoke -Doptimize=safe
 ```
 
 Additional gates by touch point:
@@ -3757,8 +3853,8 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This is the state at 2.1.6. Do not create a duplicate module where an existing
-one already owns the behavior.
+This inventory reflects the 2.5.0 candidate. Extend the existing module where
+it already owns the behavior.
 
 | Capability | Current state | Public name today | New module or change |
 | --- | --- | --- | --- |
@@ -3768,15 +3864,16 @@ one already owns the behavior.
 | Metrics | Fixed counters and Prometheus in `src/observability/metrics.zig` | `uz.metrics` | Expand in place |
 | JSON-RPC | `src/rpc/json_rpc.zig` | `uz.json_rpc` | Keep |
 | OpenAPI | `src/http/openapi.zig` | `uz.openapi` | Keep |
-| HTTP client | Bounded HTTP/1.1 in `src/client/` | `uz.client` | S3, JWKS, and OTLP exporter use it |
+| HTTP client | Bounded HTTP/1.1 in `src/client/` | `uz.client` | Reuse for S3, JWKS, and the OTLP exporter |
 | Web Crypto subset | AES-GCM/HMAC/SHA in `src/crypto/subtle.zig` | `uz.crypto_subtle` | Sessions/JWT use it |
-| SQL | Not present; planned in section 9 | none | `uz.sql` |
+| SQL | Worker-local PostgreSQL and SQLite in `src/sql/` | `uz.sql` (`-Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
 | S3 | Not present | none | `uz.s3` |
 | Jobs | Not present | none | `uz.jobs` |
 | In-process cache | Not present | none | `uz.memory_cache` |
 | Sessions | Not present as a module | none | `uz.sessions` |
 | JWT | Not present; planned in section 13 | none | `uz.jwt` |
-| Protobuf | Not present; planned in section 11 | none | `uz.proto` |
+| Protobuf | Standalone `src/proto/` codec | `uz.proto` (`-Dproto=true`) | Reuse for OTLP |
+| gRPC | Optional HTTP/2 profile in `src/grpc/` | `uz.grpc` (`-Dgrpc=true`) | See section 11 interop gates |
 | Tracing | Not present | none | `uz.trace` |
 
 **Naming decision:** `uz.cache` is already the HTTP ETag/conditional-GET helper.
@@ -4065,20 +4162,29 @@ rate-limit metadata, rendered fragments, and idempotency data. The existing
 **Depends on:** FS-0, `uz.crypto_subtle`/BoringSSL, optional `uz.client` for
 JWKS.
 
-### 17.10 FS-7: Protobuf and gRPC (`uz.proto`, `uz.grpc`)
+### 17.10 FS-7: Isolated Protobuf and gRPC (`uz.proto`, `uz.grpc`)
 
 **Release:** v2.5.0.
 
 **Canonical tasks:** Section 11, R-0 through R-5. Summary:
 
-- [ ] Shared `uz.proto` codec; no second decoder under `src/grpc/`.
-- [ ] Varint, zigzag, fixed32/64, length-delimited, repeated, maps, oneofs,
+- [x] Shared `uz.proto` codec; no second decoder under `src/grpc/`.
+- [x] Varint, zigzag, fixed32/64, length-delimited, repeated, maps, oneofs,
       unknown-field skipping, bounded recursion.
-- [ ] Zero allocation: decode borrows input; encode writes caller storage.
-- [ ] Canonical protobuf vectors and round-trip tests.
-- [ ] gRPC 5-byte framing, HTTP/2 trailers, cancellation, and status mapping.
+- [x] Zero allocation: decode borrows input; encode writes caller storage.
+- [x] Canonical protobuf vectors and round-trip tests.
+- [x] gRPC 5-byte framing, HTTP/2 trailers, cancellation, and status mapping.
 - [ ] OTLP tracing uses `uz.proto` for its payload.
-- [ ] Docs: `docs/proto.md`, `docs/grpc.md`.
+      The OTLP golden payload already passes through this codec. The exporter
+      remains part of O-7.
+- [x] No core import of `uz.proto` or `uz.grpc`; disabled builds, and consumers
+      enabling only the codec, link without the unused module.
+- [x] gRPC is claimed only after HTTP/2 trailers and `grpcurl` interop pass;
+      proto round-trips alone are not gRPC evidence.
+- [x] Non-goals enforced: no `.proto` compiler or descriptor parser, no
+      reflection or dynamic messages, no `Any`/`Struct`/`Value`, no proto3
+      JSON, and no schema ownership on the WebSocket payload path.
+- [x] Docs: `docs/proto.md`, `docs/grpc.md`.
 
 **Depends on:** FS-0, HTTP/2 server, metrics/trace optional.
 
@@ -4203,7 +4309,11 @@ change that lands the module.
 
 - No ORM, no query builder, no automatic schema reflection in the first SQL
   release.
-- No protobuf compiler or `.proto` file parser.
+- No protobuf compiler, `.proto` parser, descriptor pool, runtime schema
+  registry, reflection service, dynamic messages, `Any`/`Struct`/`Value`, or
+  proto3 JSON in the first proto release.
+- No protobuf dependency in the server core and no schema ownership on the
+  WebSocket payload path; applications choose their own encoding.
 - No full AWS SDK; `uz.s3` is an S3 subset with explicit limits.
 - No distributed cache, no Redis client in the first cache release.
 - No job broker; jobs use the SQL database you already have.
@@ -4548,15 +4658,16 @@ them.
 
 1. **Keep libxev.** The runtime stays on the maintained
    `farbenbuilds/libxev` fork pinned in `build.zig.zon`.
-   - Current pin: `c49f6dfb83038c146232472c063e4b2681d098d8`
-     (`uwz/zig-0.16`, XEV-001 through XEV-005).
+   - The [maintained-fork policy](docs/dependency_forks.md) records the
+     current pin, integration branch, and downstream patches.
    - Do not migrate to `std.Io.Evented`, `zio`, or a home-grown event loop as
      part of this work.
    - Do not push, open issues, or submit patches to `mitchellh/libxev`.
    - Follow `docs/dependency_forks.md`; pin full 40-hex commits only.
-2. **Zig 0.16 now, Zig 0.17 later.** Do not mix the upgrade into engine-seam or
-   memory work. The 0.17 upgrade is its own milestone and its own libxev
-   integration branch (`uwz/zig-0.17`, already anticipated by policy).
+2. **Use the toolchain pinned by the checkout.** The 2.5.0 toolchain
+   migration is independent of engine-seam and memory work and requires the
+   libxev integration branch `uwz/zig-0.17`. Use Zig 0.16.0 only when
+   reproducing results from older checkouts that pin it.
 3. **Keep the zero-allocation request path.** No request, parse, route, or write
    path may allocate in steady state. New features must either fit the startup
    slab, use caller-owned storage, or be explicitly opt-in with a documented
@@ -4624,10 +4735,10 @@ Any proposal that trades one of these away needs an ADR with measured evidence.
 | Release | 2.1.6 | `src/version.zig`, `CHANGELOG.md` |
 | Toolchain | Zig 0.16.0 | `build.zig.zon` |
 | libxev pin | `c49f6dfb83038c146232472c063e4b2681d098d8` | `build.zig.zon` |
-| Default slab for `ServerConfig{}` | `683_382_400` bytes for 1,024 connections | `src/tests/config_tests.zig` |
+| Default slab for `ServerConfig{}` | `683_382_400` bytes for 1,024 connections | `tests/config_tests.zig` |
 | Reserved per connection (before router subtraction) | about 651 KiB, lazily touched | derived from the slab total; not RSS |
 | HTTP/2 streams per connection | 8 | `src/core/tcp.zig`, `src/http2/server.zig` |
-| Test count | about 1,300 `test` declarations | `src/tests/` |
+| Test count | about 1,300 `test` declarations | `tests/` |
 | Windows runtime claim | compile plus CI job; official support gated on a green release run | `README.md`, [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) |
 | H1 throughput evidence | relative regression contract, not an absolute capacity claim | `benchmarks/http_throughput_guarantee.md` |
 | H2/TLS scaling evidence | 276,534.80 req/s at 1,024 connections/1 stream; 669,300.80 at 8 streams, 4 workers | `benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md` |
@@ -4765,7 +4876,7 @@ public shape. Today it leaks into nearly every layer:
   completion/cancel pattern.
 - `src/observability/file_watch.zig` embeds `*xev.Loop`, `xev.Timer`,
   `xev.Completion`, and `xev.File`.
-- Tests such as `src/tests/xev_tests.zig` and `src/tests/router_tests.zig`
+- Tests such as `tests/xev_tests.zig` and `tests/router_tests.zig`
   name xev directly.
 - `src/core/xev.zig` is a shim, but it re-exports libxev types rather than
   defining a contract. It is a compatibility layer, not an engine seam.
@@ -4790,7 +4901,7 @@ Definition of done:
 
 - Exactly one production source file imports `xev_impl` /
   `@import("xev")`: the libxev adapter.
-- `src/router/`, `src/client/`, `src/observability/`, and `src/tests/` contain
+- `src/router/`, `src/client/`, `src/observability/`, and `tests/` contain
   no `xev.` symbols and no `*xev.Loop`.
 - The adapter owns backend selection, fallback, cancellation semantics, and
   Windows/IOCP workarounds.
@@ -4871,7 +4982,7 @@ Why this shape:
   rg -n '@import\("xev"\)|@import\("xev_impl"\)' src \
     --glob '!src/core/engine/libxev.zig' && exit 1
   # Fail if app/router/client/observability/tests name xev symbols.
-  rg -n '\bxev\.' src/router src/client src/observability src/tests && exit 1
+  rg -n '\bxev\.' src/router src/client src/observability tests && exit 1
   exit 0
   ```
   Wire it into `zig build test` or the lint workflow.
@@ -4905,8 +5016,8 @@ Why this shape:
   zig fmt src builds examples tests fuzz
   sh scripts/check_conventions.sh
   zig build test
-  zig build test -Dsanitize=true -Doptimize=ReleaseSafe
-  zig build test-compile -Doptimize=ReleaseSafe
+  zig build test -Dsanitize=true -Doptimize=safe
+  zig build test-compile -Doptimize=safe
   ```
 - [ ] Run the HTTP throughput contract and compare against the baseline.
 - [ ] Run H2/TLS scaling and WebSocket smoke tests.
@@ -4914,7 +5025,7 @@ Why this shape:
 ### P5.5 Acceptance criteria
 
 - `rg -l '@import\("xev"\)' src` returns only the adapter.
-- `rg '\bxev\.' src/router src/client src/observability src/tests` returns
+- `rg '\bxev\.' src/router src/client src/observability tests` returns
   nothing.
 - No `get_xev_loop()` remains.
 - All tests, sanitizers, conformance suites, and benchmarks pass.
@@ -4942,7 +5053,7 @@ Why this shape:
 - `src/router/app.zig` (cluster wakeup, file watcher, listener setup)
 - `src/client/connection.zig`
 - `src/observability/file_watch.zig`
-- `src/tests/xev_tests.zig`, `src/tests/router_tests.zig`
+- `tests/xev_tests.zig`, `tests/router_tests.zig`
 - [architecture](https://github.com/farbenbuilds/uWebZockets/wiki/architecture)
 - `docs/dependency_forks.md`
 - nilo's Bulkhead design:
@@ -4969,7 +5080,7 @@ Evidence:
 
 - `ServerConfig{}` plans `683_382_400` bytes for the default 1,024
   connections. That is about 651 KiB reserved per configured connection before
-  subtracting the router region. See `src/tests/config_tests.zig` around the
+  subtracting the router region. See `tests/config_tests.zig` around the
   "default slab carries the router region at the end" test.
 - [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model) says the embedded eight-stream HTTP/2 session
   dominates the per-connection footprint.
@@ -5168,7 +5279,7 @@ Do not treat these as gates until the baseline is measured. They are direction.
 - `src/http2/server.zig` (`Capacities`, `Storage`, `storage_bytes`)
 - `src/core/tcp.zig` (`TcpConnection`, `h2`, `reset_protocol`)
 - [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model)
-- `src/tests/config_tests.zig` (default slab total, H2 storage tests)
+- `tests/config_tests.zig` (default slab total, H2 storage tests)
 - nilo memory design:
   <https://github.com/nevindra/nilo/blob/v0.8.0/docs/design/memory.md>
 - nilo ADR 062:
@@ -5507,7 +5618,7 @@ Notes:
 ### P9.4 Implementation steps
 
 - [ ] Write `docs/budget.md` and an ADR.
-- [ ] Add `src/tests/allocation_tests.zig` with a counting allocator around a
+- [ ] Add `tests/allocation_tests.zig` with a counting allocator around a
       full request path for HTTP/1.1, HTTP/2, and WebSocket.
 - [ ] Add `scripts/check_binary_size.sh` and a baseline JSON.
 - [ ] Add idle-memory records to the benchmark history.
@@ -5539,7 +5650,7 @@ Notes:
 - `benchmarks/h2_tls_scaling_guarantee.md`
 - `scripts/benchmark_http.sh`
 - `scripts/benchmark_h2_tls.sh`
-- `src/tests/config_tests.zig` (CountingAllocator)
+- `tests/config_tests.zig` (CountingAllocator)
 - nilo ADR 017:
   <https://github.com/nevindra/nilo/blob/v0.8.0/docs/adr/017-the-trade-budget-has-four-axes.md>
 - nilo design principles:
@@ -5570,7 +5681,7 @@ and the release notes link the run.
 Definition of done:
 
 - `windows.yml` runs `zig build test --summary all` and
-  `zig build test-compile -Doptimize=ReleaseSafe` successfully.
+  `zig build test-compile -Doptimize=safe` successfully.
 - No Windows test is skipped except a documented platform limitation.
 - The IOCP accept and queued-close regressions have tests.
 - README, roadmap, and ADR 0004 status are updated.
@@ -5624,10 +5735,9 @@ Definition of done:
 
 ### P11.1 Problem
 
-The project pins Zig 0.16.0. Dusty already supports 0.16 and 0.17. The Zig
-ecosystem will move; staying on 0.16 indefinitely narrows adoption and makes
-every dependency upgrade harder. The libxev fork policy already anticipates an
-`uwz/zig-0.17` branch.
+The 2.4.0 baseline pins Zig 0.16.0. The 2.5.0 migration updates the
+compiler to 0.17.0 so newer dependency releases can be reviewed. The libxev
+fork policy requires an `uwz/zig-0.17` integration branch.
 
 ### P11.2 Goal and definition of done
 
@@ -6528,9 +6638,9 @@ zig build test
 ### P18.2 Required for transport/runtime changes
 
 ```sh
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
 sh scripts/check_static_archive.sh
 ```
 
@@ -6696,8 +6806,8 @@ The program is complete when all of the following are true:
 - `src/crypto/subtle.zig`
 - `src/http2/server.zig`
 - `src/rpc/json_rpc.zig`
-- `src/tests/config_tests.zig`
-- `src/tests/xev_tests.zig`
+- `tests/config_tests.zig`
+- `tests/xev_tests.zig`
 - `benchmarks/http_throughput_guarantee.md`
 - `benchmarks/h2_tls_scaling_guarantee.md`
 
@@ -6784,8 +6894,8 @@ numbers drift.
 | `src/client/client.zig` | Client lifecycle | Engine-neutral client API |
 | `src/observability/file_watch.zig` | Poll watcher, timer, cancel | Engine-neutral file poll |
 | `src/router/app.zig` | Cluster wakeup, listener setup, file watcher | Engine-neutral app |
-| `src/tests/xev_tests.zig` | Backend selection and completion tests | Adapter tests |
-| `src/tests/router_tests.zig` | Some xev-named tests | Behavior tests |
+| `tests/xev_tests.zig` | Backend selection and completion tests | Adapter tests |
+| `tests/router_tests.zig` | Some xev-named tests | Behavior tests |
 
 Command to refresh the inventory:
 
@@ -6874,7 +6984,7 @@ above starts at 0008.
 
 ```sh
 rg -n 'xev\.|@import\("xev"\)|@import\("xev_impl"\)' src builds tests examples
-rg -n 'xev\.' src/router src/client src/observability src/tests
+rg -n 'xev\.' src/router src/client src/observability tests
 rg -n 'get_xev_loop|xev_loop' src
 ```
 
@@ -6882,9 +6992,9 @@ rg -n 'get_xev_loop|xev_loop' src
 
 ```sh
 zig build test --summary all
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
 ```
 
 ### Formatting and conventions
@@ -7174,14 +7284,26 @@ End of Part II.
 
 ### v2.5.0 checklist (`uz.proto` and gRPC)
 
-- [ ] `uz.proto` (R-0, R-1) passes canonical vectors with no allocation.
-- [ ] gRPC framing and trailers (R-2, R-3) conform to the specification.
-- [ ] Unary and streaming modes (R-4) map cancellation and status correctly.
-- [ ] `unary-grpc` and `unary-grpc-tls` (R-5) pass all iterations.
+- [x] `uz.proto` (R-0, R-1) passes canonical vectors with no allocation.
+- [x] gRPC framing and trailers (R-2, R-3) conform to the specification.
+- [x] Unary and streaming modes (R-4) map cancellation and status correctly.
+      Live grpcurl and H2 lifecycle tests cover both transports.
+- [x] `unary-grpc` and `unary-grpc-tls` (R-5) pass all iterations locally.
+      See the [validation and measurement record](benchmarks/results/grpc_httparena_v1/2026_12_02/README.md).
+- [ ] Activate both HttpArena profiles upstream with a published release pin.
+      The [adapter proposal](benchmarks/httparena_grpc_adapter.patch) is ready
+      for the external review and designated-host run.
 - [ ] `docs/proto.md` and `docs/grpc.md` are published.
-- [ ] R-6.1: `zig-0-17` installed, `zig-0.16` removed, `skills-lock.json` and
-      agent prompts updated.
-- [ ] R-6: Zig 0.17.0 toolchain pin and migration gates are green.
+      The [Protobuf](docs/proto.md) and [gRPC](docs/grpc.md) contracts are in
+      the repository.
+- [x] R-6.1: `zig-0-17` installed, `zig-0.16` removed, `skills-lock.json` and
+      agent prompts updated in the separate compiler migration. The pinned
+      replacement skill passed a fresh frozen-lock restore.
+- [ ] R-6: Zig 0.17.1 toolchain pin and migration gates are green.
+      The maintained-fork candidate is
+      `b2b9304825fc8fe3c42a32d5308a554633bc8abf`. Integrating the compiler pin
+      requires this commit on the protected `farbenbuilds/libxev` branch
+      `uwz/zig-0.17`, followed by online provenance and release CI checks.
 
 ### v2.5.5 checklist (Follow-up Closure)
 

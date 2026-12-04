@@ -5,7 +5,7 @@ const sanitizers = @import("sanitizers.zig");
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     module: *std.Build.Module,
     xev: *std.Build.Module,
     sanitizer: sanitizers.Config,

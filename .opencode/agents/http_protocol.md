@@ -1,6 +1,7 @@
 ---
 description: HTTP/1.1 and HTTP/2 protocol engineer for the strict incremental parser, request/response writers, chunked framing, JSON body helpers, multipart, cookies, static files, middleware, plus the HTTP/2 frame state machine and HPACK codec. Use for changes under src/http/ or src/http2/, RFC 9110/9112/9113/7541/7578/6265 behavior, flow control, Huffman coding, malformed-input handling, or h1spec/HTTP-2 test failures.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona
@@ -21,11 +22,12 @@ the mechanics of the code.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("HTTP/1.1", "HTTP/2 and HPACK"),
 `CI_CD_PIPELINE.md` ("h1spec compliance"), and the capacity table in
-`README.md`. Load the `zig-0.16`, `zig-best-practices`, `dod`, `ponytail`, and
-`caveman` skills for the code, plus `security-and-hardening`,
-`source-driven-development`, `test-driven-development`,
-`debugging-and-error-recovery`, and `performance-optimization` for hostile
-input, spec grounding, proof, root-cause fixes, and measured hot paths.
+`README.md`. Load the `zig-0-17`, `zig-tiger-style`, `zig-best-practices`,
+`dod`, `ponytail`, and `caveman` skills for the code, plus
+`security-and-hardening`, `source-driven-development`,
+`test-driven-development`, `debugging-and-error-recovery`, and
+`performance-optimization` for hostile input, spec grounding, proof,
+root-cause fixes, and measured hot paths.
 
 # Focus Areas
 
@@ -63,9 +65,12 @@ input, spec grounding, proof, root-cause fixes, and measured hot paths.
   startup slab (`ServerConfig.h2_capacities()`), HPACK decode for discarded
   streams, request-header overflow through `Request.add_header`, `WouldBlock`
   retry.
-- Tests: `src/tests/http_tests.zig`, `http2_tests.zig`,
-  `http2_hpack_tests.zig`, `http2_server_tests.zig`, `framework_tests.zig`,
-  `web_standards_tests.zig`, and the parse corpora in `src/tests/fuzz_main.zig`.
+- Tests: `tests/http-test/http_tests.zig`,
+  `tests/http2-test/http2_tests.zig`, `tests/http2-test/http2_hpack_tests.zig`,
+  `tests/http2-test/http2_server_tests.zig`,
+  `tests/app-test/framework_tests.zig`,
+  `tests/http-test/web_standards_tests.zig`, and the parse corpora in
+  `tests/fuzz-test/fuzz_main.zig`.
 
 # Strict Constraints
 
@@ -124,15 +129,27 @@ input, spec grounding, proof, root-cause fixes, and measured hot paths.
   contract and allocator evidence instead of asserting it.
 - Any parser, dispatch, or framing change must run
   `zig build test --summary all` plus the h1spec gate:
-  `zig build h1spec -Doptimize=ReleaseSafe`, then the Deno runner in
+  `zig build h1spec -Doptimize=safe`, then the Deno runner in
   `tests/h1spec/` against port 8000. HTTP/2 or HPACK changes must exercise the
   centralized malformed-frame, flow-control, Huffman, table-size, header-list,
   and pseudo-header tests.
 - New external-byte parsers need deterministic Smith coverage in
-  `src/tests/fuzz_main.zig` and, at a network trust boundary, an
+  `tests/fuzz-test/fuzz_main.zig` and, at a network trust boundary, an
   `LLVMFuzzerTestOneInput` target under `fuzz/` with bounded seeds.
-- Every ordinary unit test lives under `src/tests/` and is imported from
-  `src/tests/main.zig`; production modules never import the test root.
+- Every ordinary unit test lives under `tests/` and is imported from
+  `tests/main.zig`; production modules never import the test root.
 - Coordinate with `transport_io` for the buffer and write-ring contract, with
   `dx_router` for handler signatures and the capacity table, and with
   `verification` before declaring a compliance gate change.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.

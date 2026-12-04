@@ -32,6 +32,7 @@ const request_body = @import("../http/request_body.zig");
 const streaming_request_module = @import("../http/streaming_request.zig");
 const dev_log = @import("../observability/dev_log.zig");
 const metrics = @import("../observability/metrics.zig");
+const module_options = @import("module_options");
 const zslay = @import("zslay");
 
 const log = std.log.scoped(.tcp);
@@ -46,7 +47,7 @@ pub const request_buffer_capacity = http_parser.max_request_line_size +
 /// Default bounded pending-output capacity per TCP connection.
 pub const default_write_queue_capacity = 64 * 1024;
 /// Maximum simultaneous HTTP/2 request streams per TCP connection.
-pub const max_http2_streams = 8;
+pub const max_http2_streams = module_options.h2_max_streams;
 /// Kernel-streamed bytes one connection may push in a single loop tick.
 pub const file_tick_budget: usize = 4 * zero_copy.max_chunk;
 /// First delayed accept retry after a repeated listener failure.
@@ -131,21 +132,21 @@ pub const TcpConnection = struct {
     ws: WebSocket = .{},
     h2: Http2Session = .{},
     h2_async_states: [max_http2_streams]http_response.AsyncResponseState =
-        .{http_response.AsyncResponseState{}} ** max_http2_streams,
+        @splat(http_response.AsyncResponseState{}),
     h2_async_contexts: [max_http2_streams]Http2AsyncContext = undefined,
     // Drain-driven HTTP/2 bodies, parallel to the async slots. The producer
     // owns its stream until it reports done or the stream is reset.
     h2_stream_producers: [max_http2_streams]?http_response.StreamProducer =
-        .{null} ** max_http2_streams,
+        @splat(null),
     h2_stream_producer_contexts: [max_http2_streams]*anyopaque = undefined,
-    h2_stream_producer_close: [max_http2_streams]bool = .{false} ** max_http2_streams,
+    h2_stream_producer_close: [max_http2_streams]bool = @splat(false),
     // Status of the streaming response head committed per stream slot; zero
     // until `begin_response` succeeds. Completion logs read it before the
     // terminal frame releases the slot.
-    h2_response_status: [max_http2_streams]u16 = .{0} ** max_http2_streams,
-    h2_files: [max_http2_streams]file_transfer.FileTransfer = .{file_transfer.FileTransfer{}} ** max_http2_streams,
-    h2_file_stream_ids: [max_http2_streams]u32 = .{0} ** max_http2_streams,
-    h2_body_states: [max_http2_streams]H2BodyState = .{H2BodyState{}} ** max_http2_streams,
+    h2_response_status: [max_http2_streams]u16 = @splat(0),
+    h2_files: [max_http2_streams]file_transfer.FileTransfer = @splat(file_transfer.FileTransfer{}),
+    h2_file_stream_ids: [max_http2_streams]u32 = @splat(0),
+    h2_body_states: [max_http2_streams]H2BodyState = @splat(H2BodyState{}),
 
     // One wheel node per connection for keep-alive/header deadlines and the
     // parking slots used by deferred responses. All storage is in the pooled
@@ -154,7 +155,7 @@ pub const TcpConnection = struct {
     idle_timer: timer_wheel.TimerNode = .{},
     idle_timeout_ms: u64 = 0,
     header_timeout_ms: u64 = 0,
-    sleep_slots: [sleep_slot_capacity]parking.Slot = [_]parking.Slot{.{}} ** sleep_slot_capacity,
+    sleep_slots: [sleep_slot_capacity]parking.Slot = @as([sleep_slot_capacity]parking.Slot, @splat(.{})),
     /// Parked delayed responses. While non-zero, the connection idle deadline
     /// is suppressed so a long delay cannot be reaped mid-flight.
     parked_sleeps: u16 = 0,
@@ -517,6 +518,9 @@ pub const TcpConnection = struct {
     }
 
     pub fn http2_callbacks(self: *TcpConnection) http2_server.Callbacks {
+        const registration = if (self.h2.profile_runtime) |runtime| runtime.registration else null;
+        // Profiles cannot opt a request into TLS early-data replay.
+        const profile = if (registration != null and self.early_data_forbids(.post)) null else registration;
         return .{
             .context = self,
             .write_fn = write_http2_parts,
@@ -525,6 +529,7 @@ pub const TcpConnection = struct {
             .stream_closed_fn = close_http2_stream,
             .request_head_fn = begin_http2_body,
             .body_chunk_fn = h2_body_chunk,
+            .profile = profile,
             .max_frame_payload = http2_frame_payload_capacity(
                 self.write_queue.len,
                 self.ssl != null,
@@ -657,6 +662,7 @@ pub const TcpConnection = struct {
             response.request_body_complete = false;
             if (self.router.run_middleware(request, &response) == .stop) {
                 self.finish_http2_dispatch(&response) catch {
+                    // Best-effort reset; dispatch already failed, so the stream has no retry path.
                     self.h2.reset_stream(stream_id, .internal_error, self.http2_callbacks()) catch {};
                 };
                 return .closed;
@@ -671,6 +677,7 @@ pub const TcpConnection = struct {
             self.reject_http2_stream(stream_id, "503 Service Unavailable", "Upload admission limit reached");
             return .closed;
         }
+        const body_generation = state.state.generation;
         state.* = .{
             .conn = self,
             .index = index,
@@ -678,6 +685,7 @@ pub const TcpConnection = struct {
             .route = route,
             .request = streaming_request_module.StreamingRequest.from_request(request),
         };
+        state.state.generation = body_generation;
         const control = state.state.arm(.{
             .context = state,
             .resume_fn = h2_body_resume,
@@ -756,6 +764,7 @@ pub const TcpConnection = struct {
                 _ = state.state.finish_terminal();
                 state.active = false;
                 state.route = null;
+                // Best-effort reset after a sink failure; the failed stream has no retry path.
                 self.h2.reset_stream(stream_id, .internal_error, self.http2_callbacks()) catch {};
                 return error.SinkFailed;
             };
@@ -772,6 +781,7 @@ pub const TcpConnection = struct {
                 _ = state.state.finish_terminal();
                 state.active = false;
                 state.route = null;
+                // Best-effort reset after invalid upload state; the stream has no retry path.
                 self.h2.reset_stream(stream_id, .internal_error, self.http2_callbacks()) catch {};
                 return error.InvalidBody;
             };
@@ -785,6 +795,7 @@ pub const TcpConnection = struct {
                         switch (cancellation.reason) {
                             .body_too_large => self.reject_http2_stream(stream_id, "413 Payload Too Large", "Payload Too Large"),
                             .invalid_body, .sink_failure, .cancelled => self.reject_http2_stream(stream_id, "400 Bad Request", "Upload failed"),
+                            // Best-effort reset; the stream is terminal and cannot retry.
                             else => self.h2.reset_stream(stream_id, .cancel, self.http2_callbacks()) catch {},
                         }
                         return .{ .consumed = progress.consumed, .paused = false, .closed = true };
@@ -969,6 +980,7 @@ pub const TcpConnection = struct {
                         .role = .server,
                         .max_frame_len = ws_behavior.max_frame_size,
                         .max_message_len = ws_behavior.max_message_size,
+                        .allow_rsv1 = ws_behavior.compression == .permessage_deflate,
                     }) catch {
                         try response.end("500 Internal Server Error", "Invalid WebSocket limits");
                         return;
@@ -1240,6 +1252,14 @@ pub const TcpConnection = struct {
 
     /// Resumes every armed HTTP/2 producer after queued output drains.
     pub fn pump_http2_streams(self: *TcpConnection) void {
+        if (self.h2.profile_runtime != null and self.protocol_state == .http2 and
+            !self.closing and !self.close_when_drained)
+        {
+            self.h2.pump_profiles(self.http2_callbacks()) catch {
+                close_connection(self);
+                return;
+            };
+        }
         for (0..self.h2_stream_producers.len) |slot| {
             if (self.closing or self.close_when_drained) return;
             if (self.h2_stream_producers[slot] == null) continue;
@@ -1563,7 +1583,7 @@ pub const TcpConnection = struct {
             .content_length => |length| length,
             else => null,
         };
-        self.body_state = .{};
+        self.body_state.reset_for_reuse();
         const control = self.body_state.arm(.{
             .context = self,
             .resume_fn = resume_streaming_body,
@@ -1852,14 +1872,14 @@ pub const TcpConnection = struct {
         self.body_start = 0;
         self.body_len = 0;
         self.streaming_abort_reason = null;
-        self.body_state = .{};
+        self.body_state.reset_for_reuse();
     }
 
     fn close_streaming_connection(self: *TcpConnection, status: []const u8, body: []const u8) void {
         self.streaming_active = false;
         self.streaming_route = null;
         self.body_len = 0;
-        self.body_state = .{};
+        self.body_state.reset_for_reuse();
         self.dispatch_suspended = false;
         var response = Response{ .target = .{ .tcp = self } };
         response.end_with_headers(status, "Connection: close\r\n", body) catch {
@@ -2569,11 +2589,40 @@ pub const TcpConnection = struct {
     }
 };
 
+/// Asserts the ring-copy bounds before any byte is written.
+///
+/// An out-of-range tail or an aggregate larger than the ring underflows
+/// `buffer.len - tail` and writes outside the ring, so both helpers must
+/// reject those programmer errors before the copy loop. `skip` is the
+/// direct-send suffix offset for the suffix variant, or null for a full copy.
+fn assert_ring_copy_bounds(
+    buffer_len: usize,
+    initial_tail: usize,
+    parts: []const []const u8,
+    skip: ?usize,
+) void {
+    std.debug.assert(initial_tail < buffer_len);
+
+    var aggregate: usize = 0;
+    for (parts) |part| {
+        // A part wider than the ring wraps onto its own unread bytes.
+        std.debug.assert(part.len <= buffer_len);
+        // Saturate so the precondition itself cannot trap on hostile lengths.
+        aggregate +|= part.len;
+        std.debug.assert(aggregate <= buffer_len);
+    }
+
+    if (skip) |offset| std.debug.assert(offset <= aggregate);
+}
+
 /// Copies ordered parts into a caller-owned ring and returns the new tail.
 ///
 /// `initial_tail` must be in range and the aggregate parts must fit `buffer`.
 pub fn copy_parts_to_ring(buffer: []u8, initial_tail: usize, parts: []const []const u8) usize {
     std.debug.assert(buffer.len > 0);
+    if (std.debug.runtime_safety) {
+        assert_ring_copy_bounds(buffer.len, initial_tail, parts, null);
+    }
     var tail = initial_tail;
 
     for (parts) |part| {
@@ -2599,6 +2648,9 @@ pub fn copy_parts_suffix_to_ring(
     skip: usize,
 ) usize {
     std.debug.assert(buffer.len > 0);
+    if (std.debug.runtime_safety) {
+        assert_ring_copy_bounds(buffer.len, initial_tail, parts, skip);
+    }
     var tail = initial_tail;
     var to_skip = skip;
 
@@ -2827,6 +2879,7 @@ pub fn close_connection(conn: *TcpConnection) void {
     conn.protocol_probe_len = 0;
     conn.cancel_timers();
     conn.async_response_state.cancel();
+    conn.h2.close_profiles();
     for (&conn.h2_async_states) |*state| state.cancel();
     for (0..max_http2_streams) |index| {
         conn.cancel_http2_body(@intCast(index), .shutdown);
@@ -3011,7 +3064,7 @@ pub fn release_closed_connection(conn: *TcpConnection) void {
     conn.streaming_abort_reason = null;
     conn.body_start = 0;
     conn.body_len = 0;
-    conn.body_state = .{};
+    conn.body_state.reset_for_reuse();
     conn.on_close_cb = null;
     conn.pool_ptr = null;
     callback(pool, conn);

@@ -59,7 +59,7 @@ const Slot = struct {
 
 /// Per-worker timing wheel. Not thread-safe: one wheel belongs to one loop.
 pub const Wheel = struct {
-    slots: [slot_count]Slot = [_]Slot{.{}} ** slot_count,
+    slots: [slot_count]Slot = @as([slot_count]Slot, @splat(.{})),
     /// Slot lists currently being dispatched. Nodes removed here are skipped.
     processing_head: ?*TimerNode = null,
     processing_tail: ?*TimerNode = null,
@@ -86,6 +86,10 @@ pub const Wheel = struct {
         callback: TimerCallback,
         ctx: *anyopaque,
     ) void {
+        // A node owned by another wheel is still linked into that wheel's
+        // lists; remove() cannot unlink it here, so overwriting the owner
+        // would corrupt both wheels and leak the foreign links.
+        std.debug.assert(node.owner == null or node.owner == self);
         _ = self.remove(node);
         node.deadline_ms = deadline_ms;
         node.callback = callback;
@@ -264,6 +268,8 @@ pub const Wheel = struct {
     fn expire_slot(self: *Wheel, level: u3, index: u8) void {
         const slot = &self.slots[level_offsets[level] + index];
         const head = slot.head orelse return;
+        // `insert` and `unlink_slot` update head and tail together, so a slot
+        // with a head cannot have a null tail.
         const tail = slot.tail orelse unreachable;
         slot.head = null;
         slot.tail = null;
@@ -362,7 +368,7 @@ fn test_callback(ctx: *anyopaque) void {
 
 test "timer wheel: deadlines map to the expected levels" {
     var wheel = Wheel.init(1000);
-    var nodes: [6]TimerNode = [_]TimerNode{.{}} ** 6;
+    var nodes: [6]TimerNode = @as([6]TimerNode, @splat(.{}));
     var counter: u32 = 0;
 
     wheel.insert(&nodes[0], 1200, test_callback, &counter); // level 0
@@ -381,7 +387,7 @@ test "timer wheel: deadlines map to the expected levels" {
 
 test "timer wheel: advance fires only elapsed deadlines" {
     var wheel = Wheel.init(0);
-    var nodes: [3]TimerNode = [_]TimerNode{.{}} ** 3;
+    var nodes: [3]TimerNode = @as([3]TimerNode, @splat(.{}));
     var counter: u32 = 0;
 
     wheel.insert(&nodes[0], 1, test_callback, &counter);

@@ -321,6 +321,8 @@ fn append_source_control(
 }
 
 fn winsock_errno(wsa_error: c_int) std.c.E {
+    // The only caller is the Windows error path inside a `builtin.os.tag`
+    // branch, so a non-Windows build can never reach this line.
     if (builtin.os.tag != .windows) unreachable;
     return switch (wsa_error) {
         c.WSAEWOULDBLOCK, c.WSAENOBUFS => .AGAIN,
@@ -339,5 +341,5 @@ fn fail_with_errno(err: std.c.E) c_int {
 }
 
 fn set_errno(err: std.c.E) void {
-    std.c._errno().* = @intFromEnum(err);
+    std.c._errno().* = @backingInt(err);
 }

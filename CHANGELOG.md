@@ -3,6 +3,56 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.5.0] - 2026-12-04
+
+### Added
+
+- Optional `uz.proto` with explicit Zig schemas, bounded field decoding, and
+  allocation-free encoding into caller storage.
+- Optional `uz.grpc` with unary, client-streaming, server-streaming, and
+  bidirectional calls over cleartext or TLS HTTP/2.
+- Generic `uz.http2_profile` stream profiles with bounded DATA and trailer
+  writes, backpressure, and generation-checked cancellation.
+- `-Dh2-max-streams` (8 to 128) and `App.set_http2_profile` for opt-in profile
+  storage and stream capacity.
+- HttpArena `BenchmarkService/GetSum` implementation, a standalone Protobuf
+  codec benchmark, and Protobuf/gRPC fuzz targets.
+
+### Changed
+
+- Migrated the build and required compiler to Zig 0.17.1. Update the compiler
+  before repinning this release and use `-Doptimize=safe` or
+  `-Doptimize=fast` in place of the previous release-mode spellings. The
+  `uwz/zig-0.17` libxev integration pin carries the Windows and kqueue fixes
+  forward. Existing Zig 0.16 consumers can keep their previous release pin.
+- Moved every repository test suite from `src/tests/` into the categorized
+  `tests/<area>-test/` tree. The fetched package now ships only library
+  sources, headers, licenses, and documentation.
+- Updated the lsquic integration pin with LSQ-023 through LSQ-028 security
+  backports while retaining LSQ-001 and LSQ-002.
+- Dependency: zslay 0.2.1 to 0.6.0 (`farbenbuilds/zslay`). The parser permits
+  RSV1 only when the route negotiated permessage-deflate, and outgoing
+  compressed frames use the new `FrameOptions` path instead of patching the
+  strict header after preparation. The socket keeps its existing
+  message-position and compression-availability checks. zslay's own C ABI
+  moves to 2 because `Conn` grew; µWebZockets consumes the Zig module and keeps
+  its public C ABI unchanged.
+- Pass the original aligned allocation to `App.init_from_slab`, or preserve
+  its aligned slice type through fields and helpers. Zig 0.17 checks that
+  teardown uses the allocator's original size and alignment.
+- HTTP/2 SETTINGS ACK applies the advertised initial receive window, and a
+  rejected stream DATA frame restores the connection credit it consumed.
+- HTTP/2 profiles can write DATA and trailers while a request is streaming,
+  with bounded backpressure and stream cancellation callbacks.
+
+### Security
+
+- Protobuf and gRPC enforce configured wire, message, and storage limits.
+  The package build checks that the core links independently of both modules.
+- Request-body and HTTP/2 profile generation counters survive pooled HTTP/1,
+  HTTP/2, HTTP/3, and application-slot reuse. A retained control from an ended
+  request is rejected instead of acting on the next client's request.
+
 ## [2.4.1] - 2026-12-02
 
 Patch release that completes the Autobahn compliance migration. No runtime,

@@ -151,7 +151,7 @@ still perform workload-specific QUIC load testing.
 
 Cross-platform support covers Linux and macOS on `x86_64` and `aarch64`.
 Windows (`x86_64-windows-gnu` / MinGW ABI) has a native job that compiles the
-complete ReleaseSafe test/ABI graph, builds the static libraries, and runs the
+complete Zig 0.17.1 safe-mode test/ABI graph, builds the static libraries, and runs the
 test suite; official support follows a green runtime job for the release
 commit. No Windows binaries are published. FreeBSD, NetBSD, OpenBSD, and
 DragonFlyBSD share the build graph but are not officially supported and have

@@ -1,6 +1,6 @@
 # OSS-Fuzz-compatible integration
 
-The integration builds six independent libFuzzer entrypoints:
+The integration builds nine independent libFuzzer entrypoints:
 
 - `http_framing` exercises fragmented HTTP/1 framing and parser bounds.
 - `multipart_streaming` exercises arbitrary input splits, payload acknowledgement,
@@ -9,13 +9,16 @@ The integration builds six independent libFuzzer entrypoints:
 - `quic_packets` exercises QUIC varints plus WebTransport stream, datagram, and capsule boundaries.
 - `query_parse` exercises query slicing, percent/form decoding, and `Accept` negotiation, and asserts every borrowed slice stays inside the parsed input.
 - `cookie_parse` exercises Cookie-field slicing, asserts borrowed slices stay inside the parsed input, and cross-checks the vectorized jar against the scalar iterator.
+- `sql_parse` exercises PostgreSQL framing and bounded field decoding.
+- `proto_wire` checks bounded Protobuf field scans and borrowed byte ranges.
+- `grpc_frame` checks split gRPC envelopes and bounded message reassembly.
 
 Compile the sanitizer-coverage objects and run deterministic smoke inputs
 inside the repository Nix environment:
 
 ```sh
-nix develop -c zig build oss-fuzz-objects -Doptimize=ReleaseSafe
-nix develop -c zig build oss-fuzz-smoke -Doptimize=ReleaseSafe
+nix develop -c zig build oss-fuzz-objects -Doptimize=safe
+nix develop -c zig build oss-fuzz-smoke -Doptimize=safe
 ```
 
 `build.sh` follows the Google OSS-Fuzz builder contract. It links each Zig
@@ -28,12 +31,12 @@ checked-out revision under test must be used.
 
 The repository is not assumed to be enrolled in the hosted OSS-Fuzz service.
 `.clusterfuzzlite/` uses the same builder against the exact checked-out revision
-in CI. ClusterFuzzLite's bad-build check verifies that all six targets link
+in CI. ClusterFuzzLite's bad-build check verifies that all nine targets link
 and start in the OSS-Fuzz runner, then a bounded batch run exercises each
 target.
 
-The target metadata advertises AddressSanitizer compatibility only. Zig 0.16
-emits sanitizer coverage for these objects and `ReleaseSafe` retains Zig safety
+The target metadata advertises AddressSanitizer compatibility only. Zig 0.17
+emits sanitizer coverage for these objects and `safe` retains Zig safety
 checks, but Clang's sanitizer flags do not instrument Zig-generated loads and
 stores. The separate library test matrix instruments the C/C++ dependency
 graph with ASan/UBSan and, on x86_64 Linux, MSan. These fuzz targets therefore

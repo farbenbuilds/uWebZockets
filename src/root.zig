@@ -4,6 +4,8 @@
 pub const sql = if (@import("module_options").sql) @import("sql/root.zig") else struct {};
 /// Explicit lifecycle hooks for worker-owned optional modules.
 pub const modules = @import("modules/service.zig");
+/// Bounded stream lifecycle and output for optional HTTP/2 profiles.
+pub const http2_profile = @import("http2/profile.zig");
 
 /// Returns the default bounded application type for `max_connections` peers.
 pub const App = @import("router/app.zig").app;

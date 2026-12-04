@@ -30,8 +30,8 @@ pub const Waiter = struct {
 
 /// Fixed-capacity single-worker pool; never copied after requests are queued.
 pub const Pool = struct {
-    slots: [max_connections]Slot = [_]Slot{.{}} ** max_connections,
-    waiters: [max_waiters]Waiter = [_]Waiter{.{}} ** max_waiters,
+    slots: [max_connections]Slot = @as([max_connections]Slot, @splat(.{})),
+    waiters: [max_waiters]Waiter = @as([max_waiters]Waiter, @splat(.{})),
     worker_index: usize,
     connection_count: usize,
     wait_capacity: usize,

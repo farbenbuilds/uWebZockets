@@ -1,9 +1,9 @@
-# µWebZockets 2.4.1 Examples
+# µWebZockets 2.5.0 Examples
 
-Build the supported examples with Zig 0.16.0:
+Build the supported examples with Zig 0.17.1:
 
 ```sh
-zig build -Doptimize=ReleaseSafe
+zig build -Doptimize=safe
 ```
 
 The default install contains `hello_world`, `https_server`, `chat_server`,
@@ -84,7 +84,7 @@ The expected result is `HTTP/1.1 200 OK` and the body `Hello from
 The equivalent build-and-run step is:
 
 ```sh
-zig build hello_world -Doptimize=ReleaseSafe
+zig build hello_world -Doptimize=safe
 ```
 
 ## HTTPS server
@@ -93,7 +93,7 @@ zig build hello_world -Doptimize=ReleaseSafe
 it needs no certificate files and no `openssl` step:
 
 ```sh
-zig build https_server -Doptimize=ReleaseSafe
+zig build https_server -Doptimize=safe
 ```
 
 In another terminal, disable verification because the generated certificate is
@@ -134,7 +134,7 @@ application-owned bounded storage if work must outlive that callback.
 The equivalent build-and-run step is:
 
 ```sh
-zig build chat_server -Doptimize=ReleaseSafe
+zig build chat_server -Doptimize=safe
 ```
 
 ## JSON-RPC server
@@ -158,7 +158,7 @@ The expected response is
 build-and-run step is:
 
 ```sh
-zig build rpc_server -Doptimize=ReleaseSafe
+zig build rpc_server -Doptimize=safe
 ```
 
 ## Terminal development log
@@ -167,7 +167,7 @@ Every example shows the development log by default when run in a terminal.
 Start the hello-world server:
 
 ```sh
-zig build hello_world -Doptimize=ReleaseSafe
+zig build hello_world -Doptimize=safe
 ```
 
 ```sh
@@ -175,7 +175,7 @@ curl -i http://127.0.0.1:3000/
 ```
 
 The server prints the `µWEBZOCKETS` wordmark and a Vite-style ready summary
-(`µWebZockets v2.4.1  ready in 0.6 ms`, then the `→ Local:` line, with the
+(`µWebZockets v2.5.0  ready in 0.6 ms`, then the `→ Local:` line, with the
 elapsed time scaled from nanoseconds up) before the first accepting listener;
 a one-line `µWebZockets` mark fits narrow terminals. Each request then logs
 Vite-style as `HH:MM:SS | [METHOD] /path : STATUS` with a dim clock, cyan
@@ -193,7 +193,7 @@ not a terminal, which keeps redirected runs and benchmarks fast;
 Start the microservice preset server on port 3000:
 
 ```sh
-zig build basic_microservice -Doptimize=ReleaseSafe
+zig build basic_microservice -Doptimize=safe
 ```
 
 ```sh
@@ -206,7 +206,7 @@ connection inside one contiguous startup slab, prints the slab size, and
 answers a body above the configured limit with a structured `413` document:
 
 ```sh
-zig build custom_builder -Doptimize=ReleaseSafe
+zig build custom_builder -Doptimize=safe
 head -c 52428801 /dev/zero | curl -i -X POST http://127.0.0.1:3001/upload --data-binary @-
 ```
 
@@ -216,7 +216,7 @@ Start four workers that share one port through `SO_REUSEPORT`, each with its
 own event loop, slabs, and pinned core where the platform allows it:
 
 ```sh
-zig build shared_nothing_cluster -Doptimize=ReleaseSafe
+zig build shared_nothing_cluster -Doptimize=safe
 ```
 
 ```sh
@@ -234,7 +234,7 @@ details.
 self-signed certificate generated at startup:
 
 ```sh
-zig build tls_cluster -Doptimize=ReleaseSafe
+zig build tls_cluster -Doptimize=safe
 ```
 
 In another terminal:
@@ -286,7 +286,7 @@ are applied consistently.
 `init_http3_ephemeral`, so it also runs with no certificate files:
 
 ```sh
-zig build http3_server -Doptimize=ReleaseSafe
+zig build http3_server -Doptimize=safe
 ./zig-out/bin/http3_server
 ```
 

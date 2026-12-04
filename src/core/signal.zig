@@ -309,7 +309,7 @@ const ConsoleHandler = struct {
 
 /// Windows handler recording the request and waking the owning loop.
 fn handle_console_control(control_type: windows.DWORD) callconv(.winapi) windows.BOOL {
-    switch (@as(ConsoleControl, @enumFromInt(control_type))) {
+    switch (@as(ConsoleControl, @fromBackingInt(@intCast(control_type)))) {
         .ctrl_c, .ctrl_break, .ctrl_close, .ctrl_logoff, .ctrl_shutdown => {},
         _ => return windows.BOOL.FALSE,
     }
@@ -390,6 +390,7 @@ pub const WindowsWatcher = struct {
         self.stopping = true;
         ConsoleHandler.wakeup.store(null, .release);
         if (!self.active) return;
+        // Best-effort wake during shutdown; a failed post means the loop is already tearing down.
         self.wakeup.notify() catch {};
     }
 

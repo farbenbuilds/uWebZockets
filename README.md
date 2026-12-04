@@ -4,7 +4,7 @@
 
 # µWebZockets
 
-A zero-allocation, shared-nothing server framework for Zig 0.16.0. One type-safe
+A zero-allocation, shared-nothing server framework for Zig 0.17.1. One type-safe
 `Request`/`Response` API serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket, and
 JSON-RPC from bounded slabs that are allocated once at startup, owned by one
 thread each, and reused without locking.
@@ -16,10 +16,10 @@ thread each, and reused without locking.
   compile-time capacities that make exhaustion explicit.
 - **Readable types:** named callback, event, and override types instead of
   inline anonymous structs, reflection-driven shapes, or type gymnastics.
-- **Cross-platform:** Linux and macOS (x86_64 and aarch64) are supported and
-  tested. Windows (`x86_64-windows-gnu`) has a native compile and runtime job;
-  official support is claimed only after that job is green for the release
-  commit.
+- **Cross-platform:** Linux and macOS support `x86_64` and `aarch64`. Hosted CI
+  runs Linux tests and cross-compiles the ARM64 macOS test graph. Windows
+  (`x86_64-windows-gnu`) has a native compile and runtime job. Official support
+  is claimed only after that job is green for the release commit.
 
 [Getting started](https://github.com/farbenbuilds/uWebZockets/wiki/getting_started) | [API guide](https://github.com/farbenbuilds/uWebZockets/wiki/api) |
 [TLS](https://github.com/farbenbuilds/uWebZockets/wiki/tls) | [Architecture](https://github.com/farbenbuilds/uWebZockets/wiki/architecture) |
@@ -29,6 +29,11 @@ thread each, and reused without locking.
 
 Optional worker-local database access is available through [SQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql)
 with `-Dsql=true`; [module hooks](https://github.com/farbenbuilds/uWebZockets/wiki/modules) define startup and shutdown.
+
+Enable the standalone Protobuf codec with `-Dproto=true` and import `uz.proto`
+from the package. Enable the native HTTP/2 gRPC profile with `-Dgrpc=true` and
+import `uz.grpc`. The gRPC option also enables the codec.
+[Protobuf contract](docs/proto.md) · [gRPC contract](docs/grpc.md) · [gRPC application guide](https://github.com/farbenbuilds/uWebZockets/wiki/grpc)
 
 The optional SQLite backend additionally requires `-Dsqlite=true` and uses
 the documented SQL-ALLOC-001 exception for upstream C allocations. The SQL
@@ -52,7 +57,7 @@ With Nix installed, the shortest path to a running server is:
 git clone https://github.com/farbenbuilds/uWebZockets.git
 cd uWebZockets
 nix develop
-zig build hello_world -Doptimize=ReleaseSafe
+zig build hello_world -Doptimize=safe
 ```
 
 In another terminal:
@@ -119,7 +124,7 @@ barrier, and `listen_udp` plus `init_http3` for HTTP/3.
 
 Pin a tag or full commit rather than a moving branch so dependency resolution
 stays reproducible, and use the minimum Zig release the package declares
-(0.16.0). The `tests/package_consumer` fixture compiles this exact snippet in
+(0.17.1). The `tests/package_consumer` fixture compiles this exact snippet in
 CI, and `scripts/check_package_paths.sh` repeats it from a clean `zig fetch` of
 the package. [Operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations#use-as-a-zig-dependency) covers
 path dependencies, archive linking, and the C ABI contract.
@@ -221,7 +226,7 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
-`zig build tls_cluster -Doptimize=ReleaseSafe` starts the equivalent example
+`zig build tls_cluster -Doptimize=safe` starts the equivalent example
 with the platform CPU count by default (override with
 `UWEBZOCKETS_WORKERS`) and per-worker ephemeral certificates on
 `https://127.0.0.1:8443/`. [tls](https://github.com/farbenbuilds/uWebZockets/wiki/tls#tls-enabled-clusters)
@@ -345,7 +350,7 @@ normal shutdown path; clusters use `Cluster.catch_shutdown_signals()`.
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.4.1  ready in
+summary before the first accepting listener: `µWebZockets v2.5.0  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
@@ -470,7 +475,7 @@ timeouts, capacities, and failure kinds, is in
 | `zig build rpc_server` | Typed JSON-RPC procedures |
 | `zig build http3_server` | HTTP/3 over QUIC with an in-memory certificate |
 
-Every step appends `-Doptimize=ReleaseSafe` for production builds. Sources live
+Every step appends `-Doptimize=safe` for production builds. Sources live
 in [`examples/`](examples/), with walkthroughs in
 [`examples/readme_examples_test.md`](examples/readme_examples_test.md).
 
@@ -512,10 +517,10 @@ in the repository so offline checkouts and gates retain the contract.
 
 ## Platform support
 
-- Supported: Linux and macOS on `x86_64` and `aarch64`. Linux runs the hosted
-  runtime and sanitizer matrix; the macOS test graph cross-compiles on demand,
-  but no hosted macOS runner executes kqueue. Runtime coverage is tracked in
-  the roadmap.
+- Supported: Linux and macOS on `x86_64` and `aarch64`. Hosted CI runs the Linux
+  runtime and sanitizer matrix and cross-compiles the ARM64 macOS test graph in
+  branch and matching release-tag checks. Intel macOS cross-compiles on demand.
+  The roadmap tracks macOS runtime coverage.
 - Native Windows coverage: `x86_64-windows-gnu` now has compile gates plus a
   `windows-2025` runtime job. The 1.9.0 accept and queued-close fixes are
   recorded in
@@ -545,8 +550,8 @@ release closes and which boundaries are deliberate or blocked upstream.
 [![h1spec Compliance](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml)
 [![Benchmark](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml)
 
-BoringSSL provides TLS, libxev drives non-blocking I/O, zslay 0.2.1 provides the
-WebSocket frame state machine, and lsquic provides QUIC. Zig compiles BoringSSL,
+BoringSSL provides TLS, libxev drives non-blocking I/O, zslay 0.6.0 provides the
+WebSocket frame state machine, including negotiated RSV1 parsing, and lsquic provides QUIC. Zig compiles BoringSSL,
 lsquic (with ls-qpack and ls-hpack), libdeflate, and zlib from pinned packages,
 so the build needs only Zig. libxev, lsquic, and h1spec come from maintained
 downstream forks pinned by full commit. Use a released tag or pin an exact

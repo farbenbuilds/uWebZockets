@@ -28,7 +28,7 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Ensure ripgrep
         shell: bash
@@ -38,11 +38,17 @@ jobs:
             sudo apt-get install -y -qq ripgrep
           fi
 
+      - name: Verify the Zig toolchain
+        run: test "$(zig version)" = 0.17.1
+
       - name: Run Zig fmt
         run: zig fmt --check build.zig build.zig.zon builds src examples tests fuzz
 
       - name: Check repository conventions
         run: sh scripts/check_conventions.sh
+
+      - name: Check optional protocol imports
+        run: sh scripts/check_protocol_imports.sh
 
       - name: Check dependency forks
         run: sh scripts/check_dependency_forks.sh

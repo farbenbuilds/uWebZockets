@@ -113,10 +113,10 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
         // set this stream presents; empty when request fields stay inline.
         header_extra_names: [][]const u8 = &.{},
         header_extra_values: [][]const u8 = &.{},
-        response_name_offsets: [capacities.response_header_count]u16 = .{0} ** capacities.response_header_count,
-        response_name_lengths: [capacities.response_header_count]u16 = .{0} ** capacities.response_header_count,
-        response_value_offsets: [capacities.response_header_count]u16 = .{0} ** capacities.response_header_count,
-        response_value_lengths: [capacities.response_header_count]u16 = .{0} ** capacities.response_header_count,
+        response_name_offsets: [capacities.response_header_count]u16 = @splat(0),
+        response_name_lengths: [capacities.response_header_count]u16 = @splat(0),
+        response_value_offsets: [capacities.response_header_count]u16 = @splat(0),
+        response_value_lengths: [capacities.response_header_count]u16 = @splat(0),
         response_status: [10]u8 = undefined,
         /// Numeric status of the prepared response, recorded on completion.
         response_status_code: u16 = 0,
@@ -165,6 +165,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
             self.clear_stream_producer();
             var next_generation = self.async_response_state.generation +% 1;
             if (next_generation == 0) next_generation = 1;
+            const body_generation = self.body_state.generation;
             self.* = .{
                 .owner = owner,
                 .release_fn = release_fn,
@@ -178,6 +179,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
                 .header_extra_names = header_extra_names,
                 .header_extra_values = header_extra_values,
             };
+            self.body_state.generation = body_generation;
             self.async_response_state.generation = next_generation;
             self.async_response_state.state = .cancelled;
         }

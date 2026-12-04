@@ -49,7 +49,7 @@ ownership is checked against the child process before loading it.
 
 ## Reproduction
 
-Install Zig 0.16.0, wrk, curl, Python 3, and normal Linux process tools. These
+Install Zig 0.17.1, wrk, curl, Python 3, and normal Linux process tools. These
 are benchmark tools; no new tool is required to build the SQL library.
 Supply a seeded PostgreSQL database using [`../examples/sql/world.sql`](../examples/sql/world.sql).
 Set `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, and `PGPASSWORD` through the
@@ -73,8 +73,8 @@ sh scripts/benchmark_sql.sh /tmp/sql_eight_workers 8 db
 sh scripts/benchmark_sql.sh /tmp/sql_twelve_workers 12 db
 ```
 
-Each output directory must start empty. The harness builds ReleaseFast
-artifacts, records their hashes, checks server startup and shutdown, retains
+Each output directory must start empty. The harness builds artifacts with
+`-Doptimize=fast`, records their hashes, checks server startup and shutdown, retains
 raw wrk/probe/resource output, and writes `summary.json` without hand edits.
 It captures the commit, tracked binary patch, untracked-file checksums, and a
 source archive containing the native benchmark's build inputs. Build-input

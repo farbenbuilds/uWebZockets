@@ -19,7 +19,7 @@ cd uWebZockets
 nix develop
 ```
 
-The flake pins Nixpkgs 26.05 and provides Zig 0.16.0 plus development tooling.
+The flake pins Nixpkgs 26.05 and provides Zig 0.17.1 plus development tooling.
 Every C and C++ dependency is fetched and compiled by Zig, so no CMake, Ninja,
 Go, Perl, Python, `patch`, or zlib installation is required.
 
@@ -29,27 +29,41 @@ roots for `src/c.h`, the lsquic shim, and the C ABI tests.
 
 ## Coding agent integrations
 
-Codex and OpenCode use a repository-local Graphify integration. Install the CLI
-with MCP support and build the ignored graph before querying it:
+Codex, OpenCode, Claude Code, and Google Antigravity use a repository-local
+Graphify integration. Install the CLI with MCP support and build the ignored
+graph before querying it:
 
 ```sh
 uv tool install "graphifyy[mcp]"
 graphify extract . --code-only
 ```
 
-Both assistants load the checked-in skills under `.codex/skills/graphify/` and
-`.opencode/skills/graphify/`. The MCP entries in `.codex/config.toml` and
-`.opencode/opencode.json` read `graphify-out/graph.json` relative to the
-workspace root, so start the assistant from the repository root. After
-upgrading the CLI, refresh both registrations:
+Every client loads a checked-in skill copy: `.codex/skills/graphify/`,
+`.opencode/skills/graphify/`, `.claude/skills/graphify/`, and
+`.agents/skills/graphify/`, plus the Antigravity rule and workflow in
+`.agents/rules/graphify.md` and `.agents/workflows/graphify.md`. The local MCP
+entries in `.codex/config.toml` and `.opencode/opencode.json` run
+`uvx --from "graphifyy[mcp]==0.9.126" graphify-mcp graphify-out/graph.json`
+relative to the workspace root, so start the assistant from the repository
+root. Antigravity uses the hosted server in `.agents/mcp_config.json`. A missing
+`graphify-out/graph.json` never breaks a session; the plugins stay silent until
+the graph exists. After upgrading the CLI, refresh all four registrations:
 
 ```sh
 graphify install --project --platform codex
 graphify install --project --platform opencode
+graphify install --project --platform claude
+graphify install --project --platform antigravity
 ```
 
 Codex loads the project `.codex/` layer only for trusted projects. Trust the
 checkout once, then use `/hooks` to review the no-op Graphify hook.
+
+The 13-role agent roster lives in `.opencode/agents/`, `.codex/agents/`,
+`.claude/agents/`, and `.agents/agents/`. `AGENT_DIRECTORY.md` is the roster
+map and `AGENTS.md` is the canonical rule set. Multi-agent work runs through
+Orca worktrees, Orca agent launches, and `orca orchestration`; load the
+`orca-cli` and `orchestration` skills.
 
 Project skills live under `.agents/skills/` and are pinned by
 `skills-lock.json`. Install or refresh them with `npx skills add ...`; do not
@@ -63,7 +77,9 @@ npx skills add caldoai/skills --skill untangle-codebase
 
 Its decision log stays outside the repository, and every behavior-preserving
 slice still runs the project gates. `AGENTS.md` project overrides take
-precedence over vendored defaults.
+precedence over vendored defaults. Write tests before implementing anything:
+the failing test lands first, its failure is confirmed, then the implementation
+and the full gate run follow.
 
 ## Engineering requirements
 
@@ -91,10 +107,10 @@ precedence over vendored defaults.
   identifiers only at the FFI boundary.
 - Keep comments concise and explain constraints or non-obvious tradeoffs.
 - Do not add emoji characters anywhere in the repository.
-- Put every ordinary Zig unit test under `src/tests/` and import it from
-  `src/tests/main.zig`. Production modules must not import the centralized test
-  root. The `src/tests/fuzz_main.zig` Smith corpus runs once in the ordinary
-  suite and for the requested iteration count under `zig build fuzz`.
+- Put every ordinary Zig unit test under `tests/` and import it from
+  `tests/main.zig`. Production modules must not import the centralized test
+  root. The `tests/fuzz-test/fuzz_main.zig` Smith corpus runs once in the
+  ordinary suite and for the requested iteration count under `zig build fuzz`.
 - Support cross-platform targets cleanly across Linux, macOS, Windows
   (`x86_64-windows-gnu` / MinGW ABI), FreeBSD, NetBSD, OpenBSD, and
   DragonFlyBSD. Ensure platform-specific I/O branches remain isolated to
@@ -115,12 +131,12 @@ sh scripts/check_dependency_forks.sh
 sh scripts/check_release_version.sh
 sh scripts/check_package_paths.sh
 zig build test --summary all
-zig build test -Dsanitize=true -Doptimize=ReleaseSafe --summary all
-zig build msan -Dmemory-sanitize=true -Doptimize=ReleaseSafe --summary all
-zig build test-compile -Doptimize=ReleaseSafe --summary all
-zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe
-zig build oss-fuzz -Doptimize=ReleaseSafe --summary all
-zig build lib -Doptimize=ReleaseFast --summary all
+zig build test -Dsanitize=true -Doptimize=safe --summary all
+zig build msan -Dmemory-sanitize=true -Doptimize=safe --summary all
+zig build test-compile -Doptimize=safe --summary all
+zig build fuzz --fuzz=100K -Doptimize=safe
+zig build oss-fuzz -Doptimize=safe --summary all
+zig build lib -Doptimize=fast --summary all
 ```
 
 Sanitizer commands require native Linux; MemorySanitizer additionally requires
@@ -131,7 +147,7 @@ pass `-Dsanitizer-lib-dir=/path/to/compiler/runtime/lib`. When that runtime
 uses a different glibc than the host, also pass matching
 `-Dsanitizer-libc-dir` and `-Dsanitizer-dynamic-linker` paths.
 
-On Windows, compile the ReleaseSafe test graph plus the ReleaseFast library
+On Windows, compile the safe test graph plus the fast library
 build with `-Dtarget=x86_64-windows-gnu`; the bundled zlib package supplies the
 MinGW static library.
 
@@ -171,6 +187,13 @@ malformed and capacity-exhaustion cases.
 - Keep commits concise and follow
   [.github/COMMIT_CONVENTION.md](.github/COMMIT_CONVENTION.md).
 
+Restore the project skills from the checked-in lock if the local copies are
+missing:
+
+```sh
+npx --yes skills@1.9.1 experimental_install --frozen-lockfile
+```
+
 ## Dependency updates
 
 For Zig dependencies, update all generated package views together:
@@ -193,11 +216,8 @@ libxev, lsquic, and h1spec are maintained at
 `litespeedtech/lsquic`, and `uNetworking/h1spec` are fetch-only: do not push,
 open issues or pull requests, comment, or send patches there.
 
-| Dependency | Integration branch | Current pin | Downstream ledger |
-| --- | --- | --- | --- |
-| libxev | `uwz/zig-0.16` | `c49f6dfb83038c146232472c063e4b2681d098d8` | XEV-001 through XEV-005 |
-| lsquic | `uwz/main` | `85bd081c9103c077a7cc98271d09334d0f1043d4` | LSQ-001, LSQ-002 |
-| h1spec | `uwz/main` | `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` | H1S-001 |
+The current integration branches, full commit pins, and downstream patch
+ledger are recorded in the [maintained-fork policy](docs/dependency_forks.md).
 
 For every maintained dependency:
 
@@ -221,8 +241,8 @@ For every maintained dependency:
 5. Rebuild from an empty cache, run the owning gates, and update notices and
    provenance. Never rewrite a pinned commit; add a revert or follow-up commit.
 
-For libxev, keep `uwz/zig-0.16` on the newest upstream commit compatible with
-Zig 0.16.0 and run the native Windows runtime job. For lsquic, keep
+For libxev, keep `uwz/zig-0.17` on the newest upstream commit compatible with
+Zig 0.17.1 and run the native Windows runtime job. For lsquic, keep
 `lsquic_versions_to_string.c` committed in the fork, run the HTTP/3
 cross-implementation gate, and update the generated table with LSQ-002 when
 the upstream version enum changes. For h1spec, run the compliance job from the

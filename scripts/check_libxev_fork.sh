@@ -17,6 +17,17 @@ fail()
     exit 1
 }
 
+manifest_entry()
+{
+    # Use the generated indentation to keep fields within their package entry.
+    awk -v header="$1" -v closing="$2" '
+        $0 == header { entries++; inside = 1; next }
+        inside && index($0, closing) == 1 { inside = 0; next }
+        inside { print }
+        END { if (entries != 1 || inside) exit 1 }
+    ' "$3"
+}
+
 offline=0
 exact_mirrors=0
 for arg in "$@"; do
@@ -36,12 +47,12 @@ fi
 
 . "$script_dir/dependency_mirrors.env"
 
-zon_url=$(sed -n \
-    's|^[[:space:]]*\.url = "\(git+https://github.com/farbenbuilds/libxev#[0-9a-f]*\)",$|\1|p' \
-    build.zig.zon)
-zon_hash=$(sed -n \
-    's|^[[:space:]]*\.hash = "\(libxev-[^"]*\)",$|\1|p' \
-    build.zig.zon)
+zon_entry=$(manifest_entry '        .libxev = .{' '        }' build.zig.zon) ||
+    fail "build.zig.zon must contain one libxev entry"
+zon_url=$(printf '%s\n' "$zon_entry" | sed -n \
+    's|^[[:space:]]*\.url = "\(git+https://github.com/farbenbuilds/libxev#[0-9a-f]*\)",$|\1|p')
+zon_hash=$(printf '%s\n' "$zon_entry" | sed -n \
+    's|^[[:space:]]*\.hash = "\(libxev-[^"]*\)",$|\1|p')
 [ -n "$zon_url" ] || fail "build.zig.zon does not pin farbenbuilds/libxev"
 [ -n "$zon_hash" ] || fail "build.zig.zon has no libxev package hash"
 
@@ -51,39 +62,24 @@ case "$rev" in
 esac
 [ "${#rev}" -eq 40 ] || fail "libxev revision must be a full 40-hex commit"
 
-# The mirror branch is never a valid pin.
-case "$zon_url" in
-    (*'#main'|*'#uwz/zig-0.16') fail "libxev must pin a commit, not a branch" ;;
-esac
-
-json_url=$(sed -n \
-    's|^[[:space:]]*"url": "\(git+https://github.com/farbenbuilds/libxev#[0-9a-f]*\)",$|\1|p' \
-    build.zig.zon.json)
-json_hash=$(awk -v key="\"$zon_hash\"" '
-    $0 ~ ("^  " key ": \\{") { seen = 1 }
-    seen && /"hash": "sha256-/ {
-        sub(/^[[:space:]]*"hash": "/, "")
-        sub(/",?$/, "")
-        print
-        exit
-    }
-' build.zig.zon.json)
+json_entry=$(manifest_entry "  \"$zon_hash\": {" '  }' build.zig.zon.json) ||
+    fail "build.zig.zon.json must contain one entry for the pinned libxev Zig hash"
+json_url=$(printf '%s\n' "$json_entry" | sed -n 's/^[[:space:]]*"url": "\([^"]*\)",\{0,1\}$/\1/p')
+json_hash=$(printf '%s\n' "$json_entry" | sed -n 's/^[[:space:]]*"hash": "\(sha256-[^"]*\)",\{0,1\}$/\1/p')
 [ "$json_url" = "$zon_url" ] || fail "build.zig.zon.json URL disagrees with build.zig.zon"
-grep -Fq "\"$zon_hash\"" build.zig.zon.json ||
-    fail "build.zig.zon.json is missing the pinned libxev Zig hash"
-nix_hash=$(awk -v rev="$rev" '
-    $0 ~ ("rev = \"" rev "\";") { seen = 1 }
-    seen && /hash = "sha256-/ {
-        sub(/^[[:space:]]*hash = "/, "")
-        sub(/";$/, "")
-        print
-        exit
-    }
-' build.zig.zon.nix)
-[ -n "$nix_hash" ] || fail "build.zig.zon.nix is missing the pinned libxev revision"
+
+nix_entry=$(manifest_entry "    \"$zon_hash\" = fetchZigGit {" '    };' build.zig.zon.nix) ||
+    fail "build.zig.zon.nix must contain one Git entry for the pinned libxev Zig hash"
+nix_url=$(printf '%s\n' "$nix_entry" | sed -n 's/^[[:space:]]*url = "\([^"]*\)";$/\1/p')
+nix_rev=$(printf '%s\n' "$nix_entry" | sed -n 's/^[[:space:]]*rev = "\([^"]*\)";$/\1/p')
+nix_hash=$(printf '%s\n' "$nix_entry" | sed -n 's/^[[:space:]]*hash = "\(sha256-[^"]*\)";$/\1/p')
+repo_url=${zon_url#git+}
+[ "$nix_url" = "${repo_url%#*}" ] || fail "build.zig.zon.nix URL disagrees with build.zig.zon"
+[ "$nix_rev" = "$rev" ] || fail "build.zig.zon.nix revision disagrees with build.zig.zon"
+[ -n "$nix_hash" ] || fail "build.zig.zon.nix is missing the pinned libxev content hash"
 [ "$json_hash" = "$nix_hash" ] || fail "build.zig.zon.json and .nix hashes disagree"
-grep -Fq "$zon_url" build.zig.zon.txt ||
-    fail "build.zig.zon.txt is missing the pinned libxev URL"
+[ "$(sed -n '/\/libxev#/p' build.zig.zon.txt)" = "$zon_url" ] ||
+    fail "build.zig.zon.txt libxev URL disagrees with build.zig.zon"
 
 if [ "$offline" -eq 0 ]; then
     tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/uwebzockets-xev.XXXXXX")
@@ -96,16 +92,16 @@ if [ "$offline" -eq 0 ]; then
     git -C "$tmp_dir/repo" cat-file -e "$rev^{commit}" ||
         fail "pinned libxev revision is not a commit on farbenbuilds/libxev"
 
-    branch_tip=$(git ls-remote --exit-code https://github.com/farbenbuilds/libxev refs/heads/uwz/zig-0.16 2>/dev/null | sed -n '1s/[[:space:]].*//p') ||
-        fail "unable to resolve the uwz/zig-0.16 integration branch"
-    [ -n "$branch_tip" ] || fail "uwz/zig-0.16 has no tip"
+    branch_tip=$(git ls-remote --exit-code https://github.com/farbenbuilds/libxev "refs/heads/$libxev_integration_branch" 2>/dev/null | sed -n '1s/[[:space:]].*//p') ||
+        fail "unable to resolve the $libxev_integration_branch integration branch"
+    [ -n "$branch_tip" ] || fail "$libxev_integration_branch has no tip"
     if [ "$branch_tip" != "$rev" ]; then
         git -C "$tmp_dir/repo" fetch --quiet \
             https://github.com/farbenbuilds/libxev \
-            refs/heads/uwz/zig-0.16:refs/heads/uwz 2>/dev/null ||
-            fail "unable to fetch the uwz/zig-0.16 history"
+            "refs/heads/$libxev_integration_branch:refs/heads/uwz" 2>/dev/null ||
+            fail "unable to fetch the $libxev_integration_branch history"
         git -C "$tmp_dir/repo" merge-base --is-ancestor "$rev" refs/heads/uwz ||
-            fail "pinned libxev revision is not on uwz/zig-0.16"
+            fail "pinned libxev revision is not on $libxev_integration_branch"
     fi
 
     sh "$script_dir/check_mirror_state.sh" \

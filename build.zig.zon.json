@@ -9,10 +9,10 @@
     "url": "git+https://github.com/ebiggers/libdeflate#92e6a0db9fa848d742f9eb286c92afc60f2c3dda",
     "hash": "sha256-QVF2XL8Qu3mTszKKtx+8BExkTGkpMANXjkAe3XXPUJQ="
   },
-  "libxev-0.0.0-86vtcxpPFAA24HJL5_3vLiEzmdArsxVM5YtX91O6hGPt": {
+  "libxev-0.0.0-86vtc6VOFABwZi_Ea4unIF6d1y6aFMKSFhRWq1WoaHwW": {
     "name": "libxev",
-    "url": "git+https://github.com/farbenbuilds/libxev#c49f6dfb83038c146232472c063e4b2681d098d8",
-    "hash": "sha256-goSp0qOTXStZtXdP/h1lczEMIGif5RKV+5ViDG2/D5c="
+    "url": "git+https://github.com/farbenbuilds/libxev#b2b9304825fc8fe3c42a32d5308a554633bc8abf",
+    "hash": "sha256-m0X69FfQKd69qo9WH488TG1icCR9G0K8JRCdCpCWC/4="
   },
   "N-V-__8AABdJVQA4Si44bpY_UYIuBqJm--4p63YluoS15TT-": {
     "name": "lshpack",
@@ -24,19 +24,19 @@
     "url": "git+https://github.com/litespeedtech/ls-qpack#91567706c41c0d97ab8dc576873ecd472d7869fa",
     "hash": "sha256-kbwtvlEmWBA+qUUwYhpZuh5rvNxBum30d6RQDbAF5AM="
   },
-  "N-V-__8AAHTbZwBjupXTEP40_CyE44mVS7bxW8RVOJfVt5eC": {
+  "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ": {
     "name": "lsquic",
-    "url": "git+https://github.com/farbenbuilds/lsquic#85bd081c9103c077a7cc98271d09334d0f1043d4",
-    "hash": "sha256-ixhRWOc33LNTNa+G7agEmlr4vy50q7Vd7d+M/FVH4j8="
+    "url": "git+https://github.com/farbenbuilds/lsquic#e09014948172e96666c9f7a450bfcdfde834d7bb",
+    "hash": "sha256-zCravW7kJR6jpuwYKeKh+6wc9PnvZL6x8VgjEjtHf28="
   },
   "N-V-__8AAJ2cNgAgfBtAw33Bxfu1IWISDeKKSr3DAqoAysIJ": {
     "name": "zlib",
     "url": "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz",
     "hash": "sha256-uzKaCizQJ00FUZ1hxmfAYuBpkNcuEl7i36jeZPARnRY="
   },
-  "zslay-0.2.1-OB-IfBl0AQCHCIVUH0AbAjErcCG_LNkaLp8Gz1BUXnoy": {
+  "zslay-0.6.0-OB-IfP4mBAB_l82D5YPdIT-5yMMFbKz4JlCYXFyFLzL5": {
     "name": "zslay",
-    "url": "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.2.1.tar.gz",
-    "hash": "sha256-ogoYdgzWM0nD/Q8rUE37UzH1tXCPEWHs7Fm60nqbU54="
+    "url": "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.6.0.tar.gz",
+    "hash": "sha256-WfMPdWjscdPhC33CpQ9fiQSBy3Wj2jOIbGMErQk8zCQ="
   }
 }

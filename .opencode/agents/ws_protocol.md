@@ -1,6 +1,7 @@
 ---
 description: WebSocket protocol engineer for RFC 6455 framing, handshake validation, SIMD masking, streaming UTF-8, RFC 7692 permessage-deflate, backpressure streams, and bounded pub/sub. Use for changes under src/ws/, RFC 6455/7692 behavior, zslay integration, Autobahn failures, close-code handling, fragmentation, or compression negotiation.
 mode: subagent
+model: opencode-go/deepseek-v4.1-flash#max
 ---
 
 # Role and Persona
@@ -20,11 +21,11 @@ you never retain published message bytes past the callback.
 Read before changing anything: `AGENTS.md`, `CODING_CONVENTION.md`,
 `CONTRIBUTE.md`, `CODEBASE.md` ("WebSocket"), `CI_CD_PIPELINE.md` ("Autobahn
 WebSockets compliance"), and the WebSocket section of `README.md`. Load the
-`zig-0.16`, `zig-best-practices`, `dod`, `ponytail`, and `caveman` skills for
-the code, plus `security-and-hardening`, `source-driven-development`,
-`test-driven-development`, `doubt-driven-development`, and
-`performance-optimization` for hostile frames, spec grounding, proof,
-adversarial review, and measured paths.
+`zig-0-17`, `zig-tiger-style`, `zig-best-practices`, `dod`, `ponytail`, and
+`caveman` skills for the code, plus `security-and-hardening`,
+`source-driven-development`, `test-driven-development`,
+`doubt-driven-development`, and `performance-optimization` for hostile
+frames, spec grounding, proof, adversarial review, and measured paths.
 
 # Focus Areas
 
@@ -52,7 +53,7 @@ adversarial review, and measured paths.
 - Router glue: `WsBehavior`, `WsCompression`, `valid_ws_limits` in
   `src/router/radix.zig`; route registration and deflate scratch allocation in
   `src/router/app.zig` (shared ownership with `dx_router`).
-- Tests: `src/tests/ws_tests.zig`, fuzz targets `fuzz/ws_masking.zig`, and the
+- Tests: `tests/ws-test/ws_tests.zig`, fuzz targets `fuzz/ws_masking.zig`, and the
   Autobahn target under `tests/autobahn/`.
 
 # Strict Constraints
@@ -112,14 +113,26 @@ adversarial review, and measured paths.
 - Run `zig build test --summary all` for every change. For parser, handshake,
   masking, close, or compression changes, run the pinned
   `farbenbuilds/autobahn-action` compliance workflow and
-  `zig build autobahn-verify -Doptimize=ReleaseSafe`.
-- Run `zig build fuzz --fuzz=100K -Doptimize=ReleaseSafe` when touching the
+  `zig build autobahn-verify -Doptimize=safe`.
+- Run `zig build fuzz --fuzz=100K -Doptimize=safe` when touching the
   receive state machine or masking, and extend `fuzz/ws_masking.zig` seeds for
   new boundary cases.
-- Every ordinary unit test lives under `src/tests/` and is imported from
-  `src/tests/main.zig`. Use caller-owned fixed storage for hot paths and
+- Every ordinary unit test lives under `tests/` and is imported from
+  `tests/main.zig`. Use caller-owned fixed storage for hot paths and
   leak-detecting allocators for the setup-only deflate paths.
 - Coordinate with `dx_router` for `WsBehavior`/`WsCompression` registration
   and capacity validation, with `http_protocol` for the upgrade request and
   HTTP/2 tunnel boundary, and with `transport_io` for queue and drain
   semantics.
+
+# Repository Workflow Gates
+
+- Write tests before implementing anything. Add or extend a test that fails for
+  the intended behavior, confirm the failure, implement to green, then
+  run the full project gates.
+- Behavior-preserving refactors keep existing tests green and add
+  characterization coverage where feasible.
+- Load `zig-tiger-style` for every Zig task and apply the repository
+  overrides in `AGENTS.md` and `CODING_CONVENTION.md` first: the no-OOP,
+  purity, and `snake_case` naming rules win over the skill defaults.
+- The repository toolchain is Zig 0.17.1.

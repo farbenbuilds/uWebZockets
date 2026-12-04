@@ -1,7 +1,7 @@
 //! Custom builder: fluent overrides with automatic slab math.
 //!
 //! Build and run:
-//!   zig build custom_builder -Doptimize=ReleaseSafe
+//!   zig build custom_builder -Doptimize=safe
 //!   curl -s -X POST http://127.0.0.1:3001/upload --data-binary @large.json
 //!
 //! The body limit below reserves a 50 MiB request buffer per connection, so
