@@ -25,8 +25,9 @@ uses Semantic Versioning.
   `-Doptimize=fast` in place of the previous release-mode spellings. The
   `uwz/zig-0.17` libxev integration pin carries the Windows and kqueue fixes
   forward. Existing Zig 0.16 consumers can keep their previous release pin.
-- Moved every repository test suite from `src/tests/` to `tests/`. The fetched
-  package now ships only library sources, headers, licenses, and documentation.
+- Moved every repository test suite from `src/tests/` into the categorized
+  `tests/<area>-test/` tree. The fetched package now ships only library
+  sources, headers, licenses, and documentation.
 - Updated the lsquic integration pin with LSQ-023 through LSQ-028 security
   backports while retaining LSQ-001 and LSQ-002.
 - Dependency: zslay 0.2.1 to 0.6.0 (`farbenbuilds/zslay`). The parser permits
