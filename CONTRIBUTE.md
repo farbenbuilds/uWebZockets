@@ -107,9 +107,9 @@ and the full gate run follow.
   identifiers only at the FFI boundary.
 - Keep comments concise and explain constraints or non-obvious tradeoffs.
 - Do not add emoji characters anywhere in the repository.
-- Put every ordinary Zig unit test under `src/tests/` and import it from
-  `src/tests/main.zig`. Production modules must not import the centralized test
-  root. The `src/tests/fuzz_main.zig` Smith corpus runs once in the ordinary
+- Put every ordinary Zig unit test under `tests/` and import it from
+  `tests/main.zig`. Production modules must not import the centralized test
+  root. The `tests/fuzz_main.zig` Smith corpus runs once in the ordinary
   suite and for the requested iteration count under `zig build fuzz`.
 - Support cross-platform targets cleanly across Linux, macOS, Windows
   (`x86_64-windows-gnu` / MinGW ABI), FreeBSD, NetBSD, OpenBSD, and

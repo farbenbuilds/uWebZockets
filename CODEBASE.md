@@ -485,7 +485,7 @@ edge that orders vendor builds without nesting dependency archives. The fixture
 catches package-root and exported-name drift.
 The build rejects any non-object member in the µWebZockets static archive.
 
-Unit tests live under `src/tests/`. `zig build test` runs the core suite from
+Unit tests live under `tests/`. `zig build test` runs the core suite from
 `main.zig` and the independent Protobuf and gRPC test roots. The core suite's
 `fuzz_main.zig` Smith corpus also serves as the root for extended
 `zig build fuzz` runs. Nine

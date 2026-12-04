@@ -827,8 +827,8 @@ git push origin v1.9.0
 | Benchmark server | `examples/tls_cluster.zig` |
 | TLS cluster API | `src/router/app.zig`, `src/router/builder.zig`, `src/crypto/tls.zig` |
 | Backend selection and retry | `src/core/loop.zig`, `src/core/xev.zig` |
-| Cluster TLS tests | `src/tests/tls_tests.zig` |
-| Test and build plumbing | `builds/testing.zig`, `builds/sanitizers.zig`, `src/tests/main.zig` |
+| Cluster TLS tests | `tests/tls_tests.zig` |
+| Test and build plumbing | `builds/testing.zig`, `builds/sanitizers.zig`, `tests/main.zig` |
 | Windows listener and helpers | `src/core/tcp.zig` |
 | Docs | [tls](https://github.com/farbenbuilds/uWebZockets/wiki/tls), [api](https://github.com/farbenbuilds/uWebZockets/wiki/api), [architecture](https://github.com/farbenbuilds/uWebZockets/wiki/architecture), [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model), [deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment), [troubleshooting](https://github.com/farbenbuilds/uWebZockets/wiki/troubleshooting), [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap), `docs/adr/` |
 | Benchmarks and CI | `benchmarks/`, `.github/workflows/test.yml`, `.github/workflows/windows.yml`, `.github/workflows/benchmark.yml` |
@@ -868,7 +868,7 @@ without an application query execution engine.
   4. Append `Sec-WebSocket-Protocol: <selected>\r\n` to the 101 response when
      matched. In strict mode, reject unmatched protocols with
      `400 Bad Request`.
-  5. Tests in `src/tests/ws_tests.zig`: zero offers, matching offers, multiple
+  5. Tests in `tests/ws_tests.zig`: zero offers, matching offers, multiple
      offers, unknown offers, malformed header injection. Keep the Autobahn
      pass rate at 517/517.
 
@@ -1078,20 +1078,20 @@ exists.
 
 **Test matrix**
 
-- `src/tests/router_tests.zig`: `parse("TRACE")`/`name()`; `Router.trace` on
+- `tests/router_tests.zig`: `parse("TRACE")`/`name()`; `Router.trace` on
   exact and parameterized paths; 405 `Allow` behavior; `any` advertises TRACE.
   Update the expected `Allow` string to
   `GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS, TRACE, QUERY`.
-- `src/tests/http_tests.zig`: raw `TRACE /probe HTTP/1.1` parses and retains
+- `tests/http_tests.zig`: raw `TRACE /probe HTTP/1.1` parses and retains
   `req.method`.
-- `src/tests/client_tests.zig`: serialized head is
+- `tests/client_tests.zig`: serialized head is
   `TRACE /probe HTTP/1.1`.
-- `src/tests/framework_tests.zig`: OpenAPI contains `"trace"` for a TRACE
+- `tests/framework_tests.zig`: OpenAPI contains `"trace"` for a TRACE
   route.
-- `src/tests/http2_server_tests.zig`: `:method: TRACE` reaches the handler.
+- `tests/http2_server_tests.zig`: `:method: TRACE` reaches the handler.
 - HTTP/3 gate: a pinned curl/ngtcp2 `:method: TRACE` request reaches the
   handler. `scripts/http3_compliance/run.sh` performs the live request and
-  asserts `200` with the `trace` body; `src/tests/quic_phase3_tests.zig` keeps
+  asserts `200` with the `trace` body; `tests/quic_phase3_tests.zig` keeps
   the explicit `method_is_replay_safe("TRACE")` assertion.
 - `tests/c_api/smoke.c` and `tests/c_api/header_cpp.cc`:
   `UWZ_HTTP_TRACE == 9`; `uwz_app_route(..., UWZ_HTTP_TRACE, ...)` returns
@@ -1359,7 +1359,7 @@ exactly once and must not cause cross-topic delivery.
 - Preserve idempotent subscribe, `max_topics`, `max_subscriptions`,
   failed-subscriber isolation, and zero allocation in the message path.
 - State the memory delta and update `ServerConfig` slab accounting plus the
-  default-slab expectation in `src/tests/config_tests.zig`.
+  default-slab expectation in `tests/config_tests.zig`.
 - Do not add a global lock or per-worker mutex. Each engine remains
   event-loop-confined.
 
@@ -1876,7 +1876,7 @@ application schemas.
 - gRPC imports the public `uz.proto` module for its sole Protobuf decoder.
 - The conformance suite uses `uz.proto` to encode and decode the golden OTLP
   `ExportTraceServiceRequest` payload. Task O-7 integrates the same codec into
-  the production exporter in 2.8.0. [Payload test](src/tests/proto_tests.zig)
+  the production exporter in 2.8.0. [Payload test](tests/proto_tests.zig)
 - Supported wire types: varint (int32/int64/uint32/uint64/bool/enum), zigzag
   sint32/sint64, fixed32/fixed64 (including float/double), and
   length-delimited bytes/string/embedded messages.
@@ -2246,7 +2246,7 @@ the effective tick shorter near a boundary and leaves `TimerContext` exposed.
   `src/backend/kqueue.zig`, `src/backend/epoll.zig`,
   `src/backend/io_uring.zig`, `src/backend/iocp.zig`,
   `src/backend/wasi_poll.zig`;
-- uWebZockets: `src/core/timer.zig`, `src/tests/core_tests.zig`,
+- uWebZockets: `src/core/timer.zig`, `tests/core_tests.zig`,
   `docs/dependency_forks.md`, [libxev_kqueue_findings](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings),
   `THIRD_PARTY_NOTICES.md`, `AGENTS.md`, `CONTRIBUTE.md`, `CODEBASE.md`,
   `build.zig.zon*`, `CHANGELOG.md`.
@@ -2589,9 +2589,9 @@ zig build -Dtarget=x86_64-windows-gnu -Doptimize=safe --summary all
 
 | Area | Primary files | Owner |
 | :--- | :--- | :--- |
-| Scheduler/timer | `src/core/timer.zig`, `src/core/timer_wheel.zig`, `src/tests/core_tests.zig` | `transport_io` |
+| Scheduler/timer | `src/core/timer.zig`, `src/core/timer_wheel.zig`, `tests/core_tests.zig` | `transport_io` |
 | kqueue/libxev | fork `src/backend/kqueue.zig`, [libxev_kqueue_findings](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings), `docs/dependency_forks.md` | `transport_io`, `build_vendor` |
-| Socket options | `src/core/tcp.zig`, `src/tests/core_tests.zig` | `transport_io` |
+| Socket options | `src/core/tcp.zig`, `tests/core_tests.zig` | `transport_io` |
 | Shutdown/health | `src/router/app.zig`, [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle) | `transport_io`, `reviewer` |
 | Benchmarks | `scripts/benchmark_h2_tls.sh`, `scripts/benchmark_http.sh`, `benchmarks/` | `verification` |
 | macOS/Windows CI | `.github/workflows/`, [operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations), [deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) | `build_vendor`, `verification` |
@@ -4735,10 +4735,10 @@ Any proposal that trades one of these away needs an ADR with measured evidence.
 | Release | 2.1.6 | `src/version.zig`, `CHANGELOG.md` |
 | Toolchain | Zig 0.16.0 | `build.zig.zon` |
 | libxev pin | `c49f6dfb83038c146232472c063e4b2681d098d8` | `build.zig.zon` |
-| Default slab for `ServerConfig{}` | `683_382_400` bytes for 1,024 connections | `src/tests/config_tests.zig` |
+| Default slab for `ServerConfig{}` | `683_382_400` bytes for 1,024 connections | `tests/config_tests.zig` |
 | Reserved per connection (before router subtraction) | about 651 KiB, lazily touched | derived from the slab total; not RSS |
 | HTTP/2 streams per connection | 8 | `src/core/tcp.zig`, `src/http2/server.zig` |
-| Test count | about 1,300 `test` declarations | `src/tests/` |
+| Test count | about 1,300 `test` declarations | `tests/` |
 | Windows runtime claim | compile plus CI job; official support gated on a green release run | `README.md`, [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) |
 | H1 throughput evidence | relative regression contract, not an absolute capacity claim | `benchmarks/http_throughput_guarantee.md` |
 | H2/TLS scaling evidence | 276,534.80 req/s at 1,024 connections/1 stream; 669,300.80 at 8 streams, 4 workers | `benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md` |
@@ -4876,7 +4876,7 @@ public shape. Today it leaks into nearly every layer:
   completion/cancel pattern.
 - `src/observability/file_watch.zig` embeds `*xev.Loop`, `xev.Timer`,
   `xev.Completion`, and `xev.File`.
-- Tests such as `src/tests/xev_tests.zig` and `src/tests/router_tests.zig`
+- Tests such as `tests/xev_tests.zig` and `tests/router_tests.zig`
   name xev directly.
 - `src/core/xev.zig` is a shim, but it re-exports libxev types rather than
   defining a contract. It is a compatibility layer, not an engine seam.
@@ -4901,7 +4901,7 @@ Definition of done:
 
 - Exactly one production source file imports `xev_impl` /
   `@import("xev")`: the libxev adapter.
-- `src/router/`, `src/client/`, `src/observability/`, and `src/tests/` contain
+- `src/router/`, `src/client/`, `src/observability/`, and `tests/` contain
   no `xev.` symbols and no `*xev.Loop`.
 - The adapter owns backend selection, fallback, cancellation semantics, and
   Windows/IOCP workarounds.
@@ -4982,7 +4982,7 @@ Why this shape:
   rg -n '@import\("xev"\)|@import\("xev_impl"\)' src \
     --glob '!src/core/engine/libxev.zig' && exit 1
   # Fail if app/router/client/observability/tests name xev symbols.
-  rg -n '\bxev\.' src/router src/client src/observability src/tests && exit 1
+  rg -n '\bxev\.' src/router src/client src/observability tests && exit 1
   exit 0
   ```
   Wire it into `zig build test` or the lint workflow.
@@ -5025,7 +5025,7 @@ Why this shape:
 ### P5.5 Acceptance criteria
 
 - `rg -l '@import\("xev"\)' src` returns only the adapter.
-- `rg '\bxev\.' src/router src/client src/observability src/tests` returns
+- `rg '\bxev\.' src/router src/client src/observability tests` returns
   nothing.
 - No `get_xev_loop()` remains.
 - All tests, sanitizers, conformance suites, and benchmarks pass.
@@ -5053,7 +5053,7 @@ Why this shape:
 - `src/router/app.zig` (cluster wakeup, file watcher, listener setup)
 - `src/client/connection.zig`
 - `src/observability/file_watch.zig`
-- `src/tests/xev_tests.zig`, `src/tests/router_tests.zig`
+- `tests/xev_tests.zig`, `tests/router_tests.zig`
 - [architecture](https://github.com/farbenbuilds/uWebZockets/wiki/architecture)
 - `docs/dependency_forks.md`
 - nilo's Bulkhead design:
@@ -5080,7 +5080,7 @@ Evidence:
 
 - `ServerConfig{}` plans `683_382_400` bytes for the default 1,024
   connections. That is about 651 KiB reserved per configured connection before
-  subtracting the router region. See `src/tests/config_tests.zig` around the
+  subtracting the router region. See `tests/config_tests.zig` around the
   "default slab carries the router region at the end" test.
 - [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model) says the embedded eight-stream HTTP/2 session
   dominates the per-connection footprint.
@@ -5279,7 +5279,7 @@ Do not treat these as gates until the baseline is measured. They are direction.
 - `src/http2/server.zig` (`Capacities`, `Storage`, `storage_bytes`)
 - `src/core/tcp.zig` (`TcpConnection`, `h2`, `reset_protocol`)
 - [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model)
-- `src/tests/config_tests.zig` (default slab total, H2 storage tests)
+- `tests/config_tests.zig` (default slab total, H2 storage tests)
 - nilo memory design:
   <https://github.com/nevindra/nilo/blob/v0.8.0/docs/design/memory.md>
 - nilo ADR 062:
@@ -5618,7 +5618,7 @@ Notes:
 ### P9.4 Implementation steps
 
 - [ ] Write `docs/budget.md` and an ADR.
-- [ ] Add `src/tests/allocation_tests.zig` with a counting allocator around a
+- [ ] Add `tests/allocation_tests.zig` with a counting allocator around a
       full request path for HTTP/1.1, HTTP/2, and WebSocket.
 - [ ] Add `scripts/check_binary_size.sh` and a baseline JSON.
 - [ ] Add idle-memory records to the benchmark history.
@@ -5650,7 +5650,7 @@ Notes:
 - `benchmarks/h2_tls_scaling_guarantee.md`
 - `scripts/benchmark_http.sh`
 - `scripts/benchmark_h2_tls.sh`
-- `src/tests/config_tests.zig` (CountingAllocator)
+- `tests/config_tests.zig` (CountingAllocator)
 - nilo ADR 017:
   <https://github.com/nevindra/nilo/blob/v0.8.0/docs/adr/017-the-trade-budget-has-four-axes.md>
 - nilo design principles:
@@ -6806,8 +6806,8 @@ The program is complete when all of the following are true:
 - `src/crypto/subtle.zig`
 - `src/http2/server.zig`
 - `src/rpc/json_rpc.zig`
-- `src/tests/config_tests.zig`
-- `src/tests/xev_tests.zig`
+- `tests/config_tests.zig`
+- `tests/xev_tests.zig`
 - `benchmarks/http_throughput_guarantee.md`
 - `benchmarks/h2_tls_scaling_guarantee.md`
 
@@ -6894,8 +6894,8 @@ numbers drift.
 | `src/client/client.zig` | Client lifecycle | Engine-neutral client API |
 | `src/observability/file_watch.zig` | Poll watcher, timer, cancel | Engine-neutral file poll |
 | `src/router/app.zig` | Cluster wakeup, listener setup, file watcher | Engine-neutral app |
-| `src/tests/xev_tests.zig` | Backend selection and completion tests | Adapter tests |
-| `src/tests/router_tests.zig` | Some xev-named tests | Behavior tests |
+| `tests/xev_tests.zig` | Backend selection and completion tests | Adapter tests |
+| `tests/router_tests.zig` | Some xev-named tests | Behavior tests |
 
 Command to refresh the inventory:
 
@@ -6984,7 +6984,7 @@ above starts at 0008.
 
 ```sh
 rg -n 'xev\.|@import\("xev"\)|@import\("xev_impl"\)' src builds tests examples
-rg -n 'xev\.' src/router src/client src/observability src/tests
+rg -n 'xev\.' src/router src/client src/observability tests
 rg -n 'get_xev_loop|xev_loop' src
 ```
 

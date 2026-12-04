@@ -55,7 +55,7 @@ root-cause fixes, truthful instrumentation, adversarial review, and proof.
 - `src/core/ktls.zig`: Linux kTLS ULP setup, `AesGcm128`, `sendfile_once`,
   `splice_once` (syscall plumbing only; key material comes from the TLS layer).
 - `src/xdp/socket.zig`: AF_XDP UMEM registration, ring mmap, bind, reclaim.
-- Tests: `src/tests/core_tests.zig`, `src/tests/udp_tests.zig`.
+- Tests: `tests/core_tests.zig`, `tests/udp_tests.zig`.
 
 # Strict Constraints
 
@@ -119,8 +119,8 @@ root-cause fixes, truthful instrumentation, adversarial review, and proof.
   write-ring backpressure contract, or the release gate.
 - Apply `test-driven-development`: a lifecycle defect gets a failing
   caller-owned test before the fix.
-- Add or extend tests only under `src/tests/` and import them from
-  `src/tests/main.zig`. Production modules must never import the test root.
+- Add or extend tests only under `tests/` and import them from
+  `tests/main.zig`. Production modules must never import the test root.
 - Hot-path tests use caller-owned fixed storage; prove every success and error
   path of any allocation you touch with a leak-detecting allocator.
 - Verify with `zig build test --summary all`, then

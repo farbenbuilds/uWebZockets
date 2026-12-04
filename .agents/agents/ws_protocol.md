@@ -75,7 +75,7 @@ frames, spec grounding, proof, adversarial review, and measured paths.
 - Router glue: `WsBehavior`, `WsCompression`, `valid_ws_limits` in
   `src/router/radix.zig`; route registration and deflate scratch allocation in
   `src/router/app.zig` (shared ownership with `dx_router`).
-- Tests: `src/tests/ws_tests.zig`, fuzz targets `fuzz/ws_masking.zig`, and the
+- Tests: `tests/ws_tests.zig`, fuzz targets `fuzz/ws_masking.zig`, and the
   Autobahn target under `tests/autobahn/`.
 
 # Strict Constraints
@@ -139,8 +139,8 @@ frames, spec grounding, proof, adversarial review, and measured paths.
 - Run `zig build fuzz --fuzz=100K -Doptimize=safe` when touching the
   receive state machine or masking, and extend `fuzz/ws_masking.zig` seeds for
   new boundary cases.
-- Every ordinary unit test lives under `src/tests/` and is imported from
-  `src/tests/main.zig`. Use caller-owned fixed storage for hot paths and
+- Every ordinary unit test lives under `tests/` and is imported from
+  `tests/main.zig`. Use caller-owned fixed storage for hot paths and
   leak-detecting allocators for the setup-only deflate paths.
 - Coordinate with `dx_router` for `WsBehavior`/`WsCompression` registration
   and capacity validation, with `http_protocol` for the upgrade request and

@@ -87,9 +87,9 @@ root-cause fixes, and measured hot paths.
   startup slab (`ServerConfig.h2_capacities()`), HPACK decode for discarded
   streams, request-header overflow through `Request.add_header`, `WouldBlock`
   retry.
-- Tests: `src/tests/http_tests.zig`, `http2_tests.zig`,
+- Tests: `tests/http_tests.zig`, `http2_tests.zig`,
   `http2_hpack_tests.zig`, `http2_server_tests.zig`, `framework_tests.zig`,
-  `web_standards_tests.zig`, and the parse corpora in `src/tests/fuzz_main.zig`.
+  `web_standards_tests.zig`, and the parse corpora in `tests/fuzz_main.zig`.
 
 # Strict Constraints
 
@@ -153,10 +153,10 @@ root-cause fixes, and measured hot paths.
   centralized malformed-frame, flow-control, Huffman, table-size, header-list,
   and pseudo-header tests.
 - New external-byte parsers need deterministic Smith coverage in
-  `src/tests/fuzz_main.zig` and, at a network trust boundary, an
+  `tests/fuzz_main.zig` and, at a network trust boundary, an
   `LLVMFuzzerTestOneInput` target under `fuzz/` with bounded seeds.
-- Every ordinary unit test lives under `src/tests/` and is imported from
-  `src/tests/main.zig`; production modules never import the test root.
+- Every ordinary unit test lives under `tests/` and is imported from
+  `tests/main.zig`; production modules never import the test root.
 - Coordinate with `transport_io` for the buffer and write-ring contract, with
   `dx_router` for handler signatures and the capacity table, and with
   `verification` before declaring a compliance gate change.

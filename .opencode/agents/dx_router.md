@@ -54,7 +54,7 @@ decisions.
 - `examples/`: `hello_world.zig`, `chat_server.zig`, `rpc_server.zig`,
   `http3_server.zig`, and `examples/readme_examples_test.md` (kept in sync by
   the release version check).
-- Tests: `src/tests/router_tests.zig`, `rpc_tests.zig`,
+- Tests: `tests/router_tests.zig`, `rpc_tests.zig`,
   `framework_tests.zig`, `bleeding_edge_tests.zig`, and
   `tests/package_consumer`.
 

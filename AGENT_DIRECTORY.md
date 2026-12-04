@@ -39,7 +39,7 @@ no role pins a model.
 | `http_protocol` | `src/http/` and `src/http2/`: incremental parser, request/response writers, chunked framing, JSON body helpers, multipart, cookies, static files, middleware, HTTP/2 frame state machine, HPACK codec. | `workspace-write` |
 | `quic_h3` | `src/quic/`: lsquic engine, stream header sets, packet-boundary inspection, RFC 9114 validation, RFC 9220 extended CONNECT, WebTransport draft-16 wire helpers, QPACK policy, `listen_udp`/`init_http3` integration. | `workspace-write` |
 | `transport_io` | `src/core/` and `src/xdp/`: libxev event loop, connection pools, timers, TCP/TLS connection state machine, UDP/QUIC transport, SIMD byte-scan primitives, kTLS syscalls, AF_XDP, completion ordering, shutdown draining, write-ring backpressure. | `workspace-write` |
-| `verification` | `src/tests/`, `fuzz/`, `oss-fuzz/`, `.clusterfuzzlite/`, `tests/autobahn/`, `tests/h1spec/`, `tests/sanitizers/`, `tests/c_api/`, `tests/package_consumer/`, `benchmarks/`, sanitizer matrices, HTTP/3 interop, and the gate reports. Owns the harness and the report, never the production fix. | `workspace-write` |
+| `verification` | `tests/`, `fuzz/`, `oss-fuzz/`, `.clusterfuzzlite/`, `tests/autobahn/`, `tests/h1spec/`, `tests/sanitizers/`, `tests/c_api/`, `tests/package_consumer/`, `benchmarks/`, sanitizer matrices, HTTP/3 interop, and the gate reports. Owns the harness and the report, never the production fix. | `workspace-write` |
 | `ws_protocol` | `src/ws/`: RFC 6455 framing, handshake validation, SIMD masking, streaming UTF-8, RFC 7692 permessage-deflate, backpressure streams, bounded pub/sub, Autobahn failures, close-code handling. | `workspace-write` |
 
 ## Shared rules for every role

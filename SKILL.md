@@ -54,7 +54,7 @@ fits the current step and never stack processes that do not apply.
 - **Deepen the architecture (`improve-codebase-architecture`, `codebase-design`, `domain-modeling`)**: Scan hot paths for shallow modules and propose deep-module seams; keep the report in the OS temp directory, speak the `codebase-design` vocabulary, and record only resolved terms in `GLOSSARY.md`.
 - **Spec the contract (`spec-driven-development`)**: For new surfaces write the observable contract first: capacities, error names, ownership, RFC clauses, platform matrix.
 - **Slice the work (`planning-and-task-breakdown`, `incremental-implementation`)**: Land thin, verifiable slices; never mix a refactor with a protocol change.
-- **Prove behavior (`test-driven-development`)**: New behavior starts as a failing test under `src/tests/`; bug fixes start as a failing reproduction. RED, then GREEN, then refactor, using the project's own commands.
+- **Prove behavior (`test-driven-development`)**: New behavior starts as a failing test under `tests/`; bug fixes start as a failing reproduction. RED, then GREEN, then refactor, using the project's own commands.
 - **Engineer context (`context-engineering`)**: Keep sessions scoped; reload `AGENTS.md`, `CODEBASE.md`, and the owning module before cross-cutting edits.
 
 ## 7. Quality, Security & Performance (`code-review-and-quality`, `thermo-nuclear-code-quality-review`, `doubt-driven-development`, `debugging-and-error-recovery`, `security-and-hardening`, `performance-optimization`, `observability-and-instrumentation`, `code-simplification`, `constraint-driven-development`)

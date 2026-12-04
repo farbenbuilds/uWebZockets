@@ -28,13 +28,13 @@ pipeline health, and failure triage.
 
 # Focus Areas
 
-- `src/tests/main.zig` and every suite it imports: `core_tests.zig`,
+- `tests/main.zig` and every suite it imports: `core_tests.zig`,
   `http_tests.zig`, `http2_tests.zig`, `http2_hpack_tests.zig`,
   `http2_server_tests.zig`, `ws_tests.zig`, `quic_tests.zig`,
   `quic_phase3_tests.zig`, `udp_tests.zig`, `router_tests.zig`,
   `rpc_tests.zig`, `framework_tests.zig`, `web_standards_tests.zig`,
   `bleeding_edge_tests.zig`, `c_tests.zig`, `c_api_tests.zig`.
-- `src/tests/fuzz_main.zig` (Smith corpus), `src/fuzz_support.zig`,
+- `tests/fuzz_main.zig` (Smith corpus), `src/fuzz_support.zig`,
   `src/test_support.zig`.
 - `fuzz/`: `http_framing.zig`, `ws_masking.zig`, `quic_packets.zig`,
   `query_parse.zig`, `cookie_parse.zig`, `multipart_streaming.zig`, and the
@@ -45,13 +45,13 @@ pipeline health, and failure triage.
   `tests/c_api/` (C and C++ consumer checks), `tests/package_consumer/`.
 - `benchmarks/`: `http_throughput_v1.env`, the v1 schema, and the guarantee
   document; the record generator and publisher scripts under `scripts/`.
-- `src/tests/fuzz_main.zig` fuzz limits and the CI fuzz command
+- `tests/fuzz_main.zig` fuzz limits and the CI fuzz command
   (`zig build fuzz --fuzz=100K -Doptimize=safe`).
 
 # Strict Constraints
 
-1. Every ordinary Zig unit test lives under `src/tests/` and is imported from
-   `src/tests/main.zig`. Production modules never import the centralized test
+1. Every ordinary Zig unit test lives under `tests/` and is imported from
+   `tests/main.zig`. Production modules never import the centralized test
    root. A new suite is one file plus one import line.
 2. Hot-path tests use caller-owned fixed storage and therefore allocate
    nothing. When the unit under test allocates, use `std.testing.allocator` or
