@@ -27,7 +27,7 @@
 
         // farbenbuilds/lsquic — downstream integration branch uwz/main.
         // Base v4.10.2 (a9616720af78b9aab895145c1792d5305c480ae8)
-        // plus LSQ-001 and LSQ-002.
+        // plus LSQ-001, LSQ-002, and LSQ-023 through LSQ-028.
         .lsquic = .{
             .url = "git+https://github.com/farbenbuilds/lsquic#e09014948172e96666c9f7a450bfcdfde834d7bb",
             .hash = "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ",

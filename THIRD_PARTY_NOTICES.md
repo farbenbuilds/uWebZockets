@@ -54,8 +54,9 @@ The libxev integration branch is based directly on the read-only mirror commit
   count hardening. XEV-009 declares a Zig 0.17.0 minimum in the dependency
   manifest, which the release toolchain Zig 0.17.1 satisfies.
 - lsquic carries LSQ-001, which keeps positive header-callback results and
-  ambiguous content lengths stream-scoped, and LSQ-002, which commits the
-  generated version table so the build runs no Perl.
+  ambiguous content lengths stream-scoped, LSQ-002, which commits the generated
+  version table so the build runs no Perl, and the LSQ-023 through LSQ-028
+  security backports recorded in [docs/dependency_forks.md](docs/dependency_forks.md).
 - h1spec carries H1S-001, which closes and unreferences completed test
   connections so the Deno runner exits cleanly.
 

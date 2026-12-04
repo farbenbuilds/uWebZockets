@@ -15,11 +15,17 @@ candidate_median_rps >= baseline_median_rps * 0.90
 ```
 
 Each revision uses the performance mode of the compiler pinned by its Nix
-flake. The results preserve the benchmark's `ReleaseFast` contract label and
-record the actual compiler and optimization flag for each revision. Both
-binaries run sequentially on the same GitHub-hosted runner. Each median is
-the middle of three `wrk` samples using two threads, 64 connections, a
-10-second duration, and `http://127.0.0.1:3000/`.
+flake. The results preserve the benchmark's historical `ReleaseFast` contract
+label in `methodology.build_optimize` and record the actual compiler and
+optimization flag for each revision in
+`methodology.candidate_build_optimize`, `methodology.baseline_build_optimize`,
+and `toolchain.baseline_zig_version`. The 2.4.1 baseline uses Zig 0.16.0 with
+`ReleaseFast`; the 2.5.0 candidate uses Zig 0.17.1 with `fast`. This is a
+cross-compiler comparison, so the 90 percent threshold guards against a real
+regression in the same runner cohort; it is not an absolute compiler-version
+claim. Both binaries run sequentially on the same GitHub-hosted runner. Each
+median is the middle of three `wrk` samples using two threads, 64 connections,
+a 10-second duration, and `http://127.0.0.1:3000/`.
 
 The guarantee is relative, not an absolute capacity claim. Shared-runner
 hardware and scheduling vary over time. Every durable record therefore stores

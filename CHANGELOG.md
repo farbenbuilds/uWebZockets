@@ -3,7 +3,7 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
-## [2.5.0] - 2026-12-02
+## [2.5.0] - 2026-12-04
 
 ### Added
 
@@ -11,19 +11,29 @@ uses Semantic Versioning.
   allocation-free encoding into caller storage.
 - Optional `uz.grpc` with unary, client-streaming, server-streaming, and
   bidirectional calls over cleartext or TLS HTTP/2.
-- HttpArena `BenchmarkService/GetSum` implementation and a standalone
-  Protobuf codec benchmark.
+- Generic `uz.http2_profile` stream profiles with bounded DATA and trailer
+  writes, backpressure, and generation-checked cancellation.
+- `-Dh2-max-streams` (8 to 128) and `App.set_http2_profile` for opt-in profile
+  storage and stream capacity.
+- HttpArena `BenchmarkService/GetSum` implementation, a standalone Protobuf
+  codec benchmark, and Protobuf/gRPC fuzz targets.
 
 ### Changed
 
-- Migrated the build and required compiler to Zig 0.17.0. Update the compiler
+- Migrated the build and required compiler to Zig 0.17.1. Update the compiler
   before repinning this release and use `-Doptimize=safe` or
   `-Doptimize=fast` in place of the previous release-mode spellings. The
   `uwz/zig-0.17` libxev integration pin carries the Windows and kqueue fixes
   forward. Existing Zig 0.16 consumers can keep their previous release pin.
+- Moved every repository test suite from `src/tests/` to `tests/`. The fetched
+  package now ships only library sources, headers, licenses, and documentation.
+- Updated the lsquic integration pin with LSQ-023 through LSQ-028 security
+  backports while retaining LSQ-001 and LSQ-002.
 - Pass the original aligned allocation to `App.init_from_slab`, or preserve
   its aligned slice type through fields and helpers. Zig 0.17 checks that
   teardown uses the allocator's original size and alignment.
+- HTTP/2 SETTINGS ACK applies the advertised initial receive window, and a
+  rejected stream DATA frame restores the connection credit it consumed.
 - HTTP/2 profiles can write DATA and trailers while a request is streaming,
   with bounded backpressure and stream cancellation callbacks.
 

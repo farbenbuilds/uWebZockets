@@ -1,6 +1,7 @@
 # 0015. Zig 0.17 toolchain and libxev integration branch
 
-- Status: Proposed
+- Status: Accepted
+- Date: 2026-12-04
 - Release: 2.5.0
 - Related: [libxev fork policy](0005-libxev-fork.md),
   [maintained dependency forks](0006-dependency-forks.md)
