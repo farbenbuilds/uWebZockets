@@ -6,7 +6,7 @@ const hpack = support.http2_hpack;
 const Request = support.http_request.Request;
 const Response = support.http_response.Response;
 const radix = support.radix;
-const stream_pattern = @import("stream_pattern.zig");
+const stream_pattern = @import("../support/stream_pattern.zig");
 
 const TestSession = http2_server.server_session(4);
 const SingleStreamSession = http2_server.server_session(1);

@@ -28,13 +28,19 @@ pipeline health, and failure triage.
 
 # Focus Areas
 
-- `tests/main.zig` and every suite it imports: `core_tests.zig`,
-  `http_tests.zig`, `http2_tests.zig`, `http2_hpack_tests.zig`,
-  `http2_server_tests.zig`, `ws_tests.zig`, `quic_tests.zig`,
-  `quic_phase3_tests.zig`, `udp_tests.zig`, `router_tests.zig`,
-  `rpc_tests.zig`, `framework_tests.zig`, `web_standards_tests.zig`,
-  `bleeding_edge_tests.zig`, `c_tests.zig`, `c_api_tests.zig`.
-- `tests/fuzz_main.zig` (Smith corpus), `src/fuzz_support.zig`,
+- `tests/main.zig` and every suite it imports:
+  `tests/core-test/core_tests.zig`, `tests/http-test/http_tests.zig`,
+  `tests/http2-test/http2_tests.zig`,
+  `tests/http2-test/http2_hpack_tests.zig`,
+  `tests/http2-test/http2_server_tests.zig`, `tests/ws-test/ws_tests.zig`,
+  `tests/quic-test/quic_tests.zig`,
+  `tests/quic-test/quic_phase3_tests.zig`,
+  `tests/quic-test/udp_tests.zig`, `tests/app-test/router_tests.zig`,
+  `tests/app-test/rpc_tests.zig`, `tests/app-test/framework_tests.zig`,
+  `tests/http-test/web_standards_tests.zig`,
+  `tests/ws-test/bleeding_edge_tests.zig`, `tests/ffi-test/c_tests.zig`,
+  `tests/ffi-test/c_api_tests.zig`.
+- `tests/fuzz-test/fuzz_main.zig` (Smith corpus), `src/fuzz_support.zig`,
   `src/test_support.zig`.
 - `fuzz/`: `http_framing.zig`, `ws_masking.zig`, `quic_packets.zig`,
   `query_parse.zig`, `cookie_parse.zig`, `multipart_streaming.zig`, and the
@@ -45,7 +51,7 @@ pipeline health, and failure triage.
   `tests/c_api/` (C and C++ consumer checks), `tests/package_consumer/`.
 - `benchmarks/`: `http_throughput_v1.env`, the v1 schema, and the guarantee
   document; the record generator and publisher scripts under `scripts/`.
-- `tests/fuzz_main.zig` fuzz limits and the CI fuzz command
+- `tests/fuzz-test/fuzz_main.zig` fuzz limits and the CI fuzz command
   (`zig build fuzz --fuzz=100K -Doptimize=safe`).
 
 # Strict Constraints

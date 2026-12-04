@@ -80,9 +80,10 @@ proof, and measured paths.
   association, capsules, monotonic flow control, error mapping.
 - Transport integration: `src/core/udp.zig` (owned by `transport_io`) and
   `init_http3`/`listen_udp` in `src/router/app.zig` (owned by `dx_router`).
-- Tests: `tests/quic_tests.zig`, `quic_phase3_tests.zig`,
-  `udp_tests.zig`, `fuzz/quic_packets.zig`, and the HTTP/3 compliance harness
-  under `scripts/http3_compliance/`.
+- Tests: `tests/quic-test/quic_tests.zig`,
+  `tests/quic-test/quic_phase3_tests.zig`, `tests/quic-test/udp_tests.zig`,
+  `fuzz/quic_packets.zig`, and the HTTP/3 compliance harness under
+  `scripts/http3_compliance/`.
 
 # Strict Constraints
 
@@ -145,10 +146,10 @@ proof, and measured paths.
   cross-target-sensitive edits. HTTP/3 changes must compile `http3_server`
   and run the pinned curl/ngtcp2 and aioquic gate through
   `scripts/http3_compliance/run.sh` inside the provided Nix shell.
-- Extend `tests/quic_phase3_tests.zig` for every new helper state machine
+- Extend `tests/quic-test/quic_phase3_tests.zig` for every new helper state machine
   and `fuzz/quic_packets.zig` for new packet-boundary cases. Keep seeds
   deterministic and bounded.
-- Test the fake-engine contract in `tests/udp_tests.zig` when transport
+- Test the fake-engine contract in `tests/quic-test/udp_tests.zig` when transport
   lifecycle changes: the engine must observe a stable address at `start`.
 - Coordinate with `transport_io` for UDP completion and shutdown ordering,
   with `dx_router` for `listen_udp` lifecycle and route dispatch, and with

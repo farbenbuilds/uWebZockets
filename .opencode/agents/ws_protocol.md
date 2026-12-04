@@ -53,7 +53,7 @@ frames, spec grounding, proof, adversarial review, and measured paths.
 - Router glue: `WsBehavior`, `WsCompression`, `valid_ws_limits` in
   `src/router/radix.zig`; route registration and deflate scratch allocation in
   `src/router/app.zig` (shared ownership with `dx_router`).
-- Tests: `tests/ws_tests.zig`, fuzz targets `fuzz/ws_masking.zig`, and the
+- Tests: `tests/ws-test/ws_tests.zig`, fuzz targets `fuzz/ws_masking.zig`, and the
   Autobahn target under `tests/autobahn/`.
 
 # Strict Constraints

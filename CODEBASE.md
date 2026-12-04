@@ -138,6 +138,20 @@ uWebZockets/
 ├── fuzz/                     # libFuzzer ABI targets and local smoke drivers
 ├── oss-fuzz/                 # Google OSS-Fuzz build and corpus metadata
 ├── tests/
+│   ├── main.zig              # aggregation root for `zig build test`
+│   ├── core-test/            # loop, xev backend, signals, helpers, parking
+│   ├── http-test/            # HTTP/1.1, request bodies, templates, static files
+│   ├── http2-test/           # frames, HPACK, HTTP/2 server and file streaming
+│   ├── ws-test/              # RFC 6455 framing and integration suites
+│   ├── quic-test/            # QUIC, UDP, HTTP/3, and WebTransport suites
+│   ├── sql-test/             # PostgreSQL, SQLite, wire codecs, migrations
+│   ├── observability-test/   # metrics, terminal dev log, watchers
+│   ├── app-test/             # framework, router, RPC, config, module services
+│   ├── transport-test/       # client, TLS, and TLS echo suites
+│   ├── ffi-test/             # C ABI and C consumer suites
+│   ├── protocol-test/        # optional Protobuf and gRPC suites
+│   ├── fuzz-test/            # Smith corpus harness and fuzz-step root
+│   ├── support/              # shared suite helpers
 │   ├── autobahn/             # RFC 6455 target, baseline, and Zig report verifier
 │   └── h1spec/               # HTTP/1.1 compliance target
 ├── examples/                 # HTTP, HTTPS, WebSocket, JSON-RPC, builder, and cluster examples
@@ -485,10 +499,11 @@ edge that orders vendor builds without nesting dependency archives. The fixture
 catches package-root and exported-name drift.
 The build rejects any non-object member in the µWebZockets static archive.
 
-Unit tests live under `tests/`. `zig build test` runs the core suite from
-`main.zig` and the independent Protobuf and gRPC test roots. The core suite's
-`fuzz_main.zig` Smith corpus also serves as the root for extended
-`zig build fuzz` runs. Nine
+Unit tests live under `tests/`, grouped by subsystem in `*-test/` directories.
+`zig build test` runs the core suite from `main.zig` and the independent
+Protobuf and gRPC test roots. The core suite's
+`tests/fuzz-test/fuzz_main.zig` Smith corpus also serves as the root for
+extended `zig build fuzz` runs. Nine
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
 QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
 incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,

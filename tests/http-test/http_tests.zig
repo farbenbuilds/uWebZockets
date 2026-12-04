@@ -3,7 +3,7 @@ const support = @import("test_support");
 const parser = support.http_parser;
 const Request = support.http_request.Request;
 const response = support.http_response;
-const stream_pattern = @import("stream_pattern.zig");
+const stream_pattern = @import("../support/stream_pattern.zig");
 
 const AsyncCapture = struct {
     completion_count: usize = 0,

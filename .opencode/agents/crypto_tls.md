@@ -46,8 +46,8 @@ model, adversarial review, source checking, and proof.
 - Vendor: pinned BoringSSL revision `d3bf4795`, compiled through
   `builds/vendor/boringssl.zig` from the package's generated source lists. Do not
   change the pin without the release-metadata procedure in `CONTRIBUTE.md`.
-- Tests: `tests/bleeding_edge_tests.zig` (crypto, kTLS size), C ABI TLS
-  cases in `tests/c_api_tests.zig`.
+- Tests: `tests/ws-test/bleeding_edge_tests.zig` (crypto, kTLS size), C ABI TLS
+  cases in `tests/ffi-test/c_api_tests.zig`.
 
 # Strict Constraints
 

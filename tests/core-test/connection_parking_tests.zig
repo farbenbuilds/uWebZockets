@@ -3,7 +3,7 @@ const support = @import("test_support");
 const parking = support.connection_parking;
 const tcp = support.tcp;
 const response = support.http_response;
-const NativeConnection = @import("file_stream_tests.zig").TestConnection;
+const NativeConnection = @import("../http-test/file_stream_tests.zig").TestConnection;
 
 fn increment(context: *anyopaque) void {
     const count: *usize = @ptrCast(@alignCast(context));

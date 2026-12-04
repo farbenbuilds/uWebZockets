@@ -12,7 +12,7 @@ const Request = support.http_request.Request;
 const Response = support.http_response.Response;
 const h3_radix = support.radix;
 const StreamStatus = support.http_response.StreamStatus;
-const stream_pattern = @import("stream_pattern.zig");
+const stream_pattern = @import("../support/stream_pattern.zig");
 
 test "quic: packet inspector parses v1 and v2 long headers" {
     const v1_initial =

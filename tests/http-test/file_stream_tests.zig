@@ -3,7 +3,7 @@ const xev = @import("xev");
 const c = @import("c");
 const support = @import("test_support");
 const response = support.http_response;
-const tls_helpers = @import("tls_tests.zig");
+const tls_helpers = @import("../transport-test/tls_tests.zig");
 const net = std.Io.net;
 
 /// Counts only file effects while preserving the real positional I/O backend.

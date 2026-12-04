@@ -104,8 +104,8 @@ pub fn add_tests(
     // Socket helpers and gRPC must share the same core module in the test.
     const grpc = add_grpc(b, target, optimize, test_support, proto, false);
     const cases = [_]Suite{
-        .{ .name = "proto", .root = "tests/proto_tests.zig", .module = proto },
-        .{ .name = "grpc", .root = "tests/grpc_tests.zig", .module = grpc },
+        .{ .name = "proto", .root = "tests/protocol-test/proto_tests.zig", .module = proto },
+        .{ .name = "grpc", .root = "tests/protocol-test/grpc_tests.zig", .module = grpc },
     };
     for (cases) |suite| {
         const root = b.createModule(.{

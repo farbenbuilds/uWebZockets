@@ -54,7 +54,7 @@ root-cause fixes, truthful instrumentation, adversarial review, and proof.
 - `src/core/ktls.zig`: Linux kTLS ULP setup, `AesGcm128`, `sendfile_once`,
   `splice_once` (syscall plumbing only; key material comes from the TLS layer).
 - `src/xdp/socket.zig`: AF_XDP UMEM registration, ring mmap, bind, reclaim.
-- Tests: `tests/core_tests.zig`, `tests/udp_tests.zig`.
+- Tests: `tests/core-test/core_tests.zig`, `tests/quic-test/udp_tests.zig`.
 
 # Strict Constraints
 

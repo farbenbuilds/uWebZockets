@@ -198,7 +198,7 @@ fn add_template_rejections(
         const options = b.addOptions();
         options.addOption([]const u8, "source", case.source);
         const fixture = b.createModule(.{
-            .root_source_file = b.path("tests/template_rejection.zig"),
+            .root_source_file = b.path("tests/http-test/template_rejection.zig"),
             .target = target,
             .optimize = optimize,
         });

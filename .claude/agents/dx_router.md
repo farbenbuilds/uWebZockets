@@ -56,8 +56,8 @@ decisions.
 - `examples/`: `hello_world.zig`, `chat_server.zig`, `rpc_server.zig`,
   `http3_server.zig`, and `examples/readme_examples_test.md` (kept in sync by
   the release version check).
-- Tests: `tests/router_tests.zig`, `rpc_tests.zig`,
-  `framework_tests.zig`, `bleeding_edge_tests.zig`, and
+- Tests: `tests/app-test/router_tests.zig`, `tests/app-test/rpc_tests.zig`,
+  `tests/app-test/framework_tests.zig`, `tests/ws-test/bleeding_edge_tests.zig`, and
   `tests/package_consumer`.
 
 # Strict Constraints

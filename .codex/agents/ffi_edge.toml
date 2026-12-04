@@ -48,7 +48,7 @@ proof, and adversarial review.
   `shared_commit`/`shared_release`, 64 KiB x 64 block region, 32-64 MiB
   linear memory, and the compile-time platform-neutral module subset.
 - C/C++ verification: `tests/c_api/smoke.c`, `tests/c_api/header_cpp.cc`,
-  `scripts/check_release_version.sh`, `tests/c_api_tests.zig`.
+  `scripts/check_release_version.sh`, `tests/ffi-test/c_api_tests.zig`.
 - Build wiring lives in `builds/testing.zig` and `builds/targets/wasm.zig`
   (owned by `build_vendor`); coordinate rather than editing unilaterally.
 

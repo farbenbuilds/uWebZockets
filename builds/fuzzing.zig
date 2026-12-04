@@ -25,7 +25,7 @@ pub fn inject(
     sql_config.attach(test_support);
 
     const legacy_module = b.createModule(.{
-        .root_source_file = b.path("tests/fuzz_main.zig"),
+        .root_source_file = b.path("tests/fuzz-test/fuzz_main.zig"),
         .target = target,
         .optimize = optimize,
         .sanitize_c = if (sanitizer.sanitize) .full else null,
@@ -35,16 +35,28 @@ pub fn inject(
     legacy_module.addImport("zslay", zslay);
     const legacy_tests = b.addTest(.{ .root_module = legacy_module });
     const run_legacy = sanitizers.add_run_artifact(b, legacy_tests, sanitizer.run);
-    const sql_tests = b.addTest(.{
-        .root_module = legacy_module,
-        .filters = &.{"fuzz: PostgreSQL frames and migration checksums preserve bounds"},
+
+    const sql_fuzz_module = b.createModule(.{
+        .root_source_file = b.path("tests/sql-test/sql_fuzz_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .sanitize_c = if (sanitizer.sanitize) .full else null,
+        .omit_frame_pointer = if (sanitizer.instrument_c) false else null,
     });
+    sql_fuzz_module.addImport("test_support", test_support);
+    const sql_tests = b.addTest(.{ .root_module = sql_fuzz_module });
     const run_sql = sanitizers.add_run_artifact(b, sql_tests, sanitizer.run);
     b.step("sql-fuzz", "Fuzz PostgreSQL framing, values, and migration checksums").dependOn(&run_sql.step);
-    const udp_tests = b.addTest(.{
-        .root_module = legacy_module,
-        .filters = &.{"fuzz: UDP ancillary decoding preserves datagram bounds"},
+
+    const udp_fuzz_module = b.createModule(.{
+        .root_source_file = b.path("tests/quic-test/udp_receive_fuzz_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .sanitize_c = if (sanitizer.sanitize) .full else null,
+        .omit_frame_pointer = if (sanitizer.instrument_c) false else null,
     });
+    udp_fuzz_module.addImport("test_support", test_support);
+    const udp_tests = b.addTest(.{ .root_module = udp_fuzz_module });
     const run_udp = sanitizers.add_run_artifact(b, udp_tests, sanitizer.run);
     b.step("udp-fuzz", "Fuzz ancillary metadata and bounded GRO datagrams").dependOn(&run_udp.step);
 
@@ -96,6 +108,8 @@ pub fn inject(
     oss_fuzz.dependOn(smoke_step);
     const fuzz = b.step("fuzz", "Run deterministic parser fuzz smoke inputs");
     fuzz.dependOn(&run_legacy.step);
+    fuzz.dependOn(&run_sql.step);
+    fuzz.dependOn(&run_udp.step);
     fuzz.dependOn(smoke_step);
 }
 

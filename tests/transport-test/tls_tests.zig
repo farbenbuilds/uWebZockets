@@ -7,7 +7,7 @@ const tls = support.tls;
 const http2 = support.http2;
 const tcp = support.tcp;
 const net = std.Io.net;
-const stream_pattern = @import("stream_pattern.zig");
+const stream_pattern = @import("../support/stream_pattern.zig");
 
 test "tls: client-auth modes disable early data" {
     try std.testing.expect(tls.early_data_enabled(.none));
