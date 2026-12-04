@@ -48,6 +48,9 @@ uses Semantic Versioning.
 
 - Protobuf and gRPC enforce configured wire, message, and storage limits.
   The package build checks that the core links independently of both modules.
+- Request-body and HTTP/2 profile generation counters survive pooled HTTP/1,
+  HTTP/2, HTTP/3, and application-slot reuse. A retained control from an ended
+  request is rejected instead of acting on the next client's request.
 
 ## [2.4.1] - 2026-12-02
 
