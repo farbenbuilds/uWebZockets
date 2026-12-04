@@ -86,6 +86,10 @@ pub const Wheel = struct {
         callback: TimerCallback,
         ctx: *anyopaque,
     ) void {
+        // A node owned by another wheel is still linked into that wheel's
+        // lists; remove() cannot unlink it here, so overwriting the owner
+        // would corrupt both wheels and leak the foreign links.
+        std.debug.assert(node.owner == null or node.owner == self);
         _ = self.remove(node);
         node.deadline_ms = deadline_ms;
         node.callback = callback;
@@ -264,6 +268,8 @@ pub const Wheel = struct {
     fn expire_slot(self: *Wheel, level: u3, index: u8) void {
         const slot = &self.slots[level_offsets[level] + index];
         const head = slot.head orelse return;
+        // `insert` and `unlink_slot` update head and tail together, so a slot
+        // with a head cannot have a null tail.
         const tail = slot.tail orelse unreachable;
         slot.head = null;
         slot.tail = null;

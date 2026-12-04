@@ -355,6 +355,9 @@ test "http: static conditional requests use strong list and star validators" {
         "\"abc\"",
         "Wed, 21 Oct 2015 07:28:00 GMT",
     ));
+
+    // An empty entity tag cannot match If-None-Match and falls through.
+    try std.testing.expect(!support.static_files.not_modified(&request, "", ""));
 }
 
 test "http: static If-Range selects ranges only for matching validators" {

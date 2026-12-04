@@ -662,6 +662,7 @@ pub const TcpConnection = struct {
             response.request_body_complete = false;
             if (self.router.run_middleware(request, &response) == .stop) {
                 self.finish_http2_dispatch(&response) catch {
+                    // Best-effort reset; dispatch already failed, so the stream has no retry path.
                     self.h2.reset_stream(stream_id, .internal_error, self.http2_callbacks()) catch {};
                 };
                 return .closed;
@@ -763,6 +764,7 @@ pub const TcpConnection = struct {
                 _ = state.state.finish_terminal();
                 state.active = false;
                 state.route = null;
+                // Best-effort reset after a sink failure; the failed stream has no retry path.
                 self.h2.reset_stream(stream_id, .internal_error, self.http2_callbacks()) catch {};
                 return error.SinkFailed;
             };
@@ -779,6 +781,7 @@ pub const TcpConnection = struct {
                 _ = state.state.finish_terminal();
                 state.active = false;
                 state.route = null;
+                // Best-effort reset after invalid upload state; the stream has no retry path.
                 self.h2.reset_stream(stream_id, .internal_error, self.http2_callbacks()) catch {};
                 return error.InvalidBody;
             };
@@ -792,6 +795,7 @@ pub const TcpConnection = struct {
                         switch (cancellation.reason) {
                             .body_too_large => self.reject_http2_stream(stream_id, "413 Payload Too Large", "Payload Too Large"),
                             .invalid_body, .sink_failure, .cancelled => self.reject_http2_stream(stream_id, "400 Bad Request", "Upload failed"),
+                            // Best-effort reset; the stream is terminal and cannot retry.
                             else => self.h2.reset_stream(stream_id, .cancel, self.http2_callbacks()) catch {},
                         }
                         return .{ .consumed = progress.consumed, .paused = false, .closed = true };
@@ -2585,11 +2589,40 @@ pub const TcpConnection = struct {
     }
 };
 
+/// Asserts the ring-copy bounds before any byte is written.
+///
+/// An out-of-range tail or an aggregate larger than the ring underflows
+/// `buffer.len - tail` and writes outside the ring, so both helpers must
+/// reject those programmer errors before the copy loop. `skip` is the
+/// direct-send suffix offset for the suffix variant, or null for a full copy.
+fn assert_ring_copy_bounds(
+    buffer_len: usize,
+    initial_tail: usize,
+    parts: []const []const u8,
+    skip: ?usize,
+) void {
+    std.debug.assert(initial_tail < buffer_len);
+
+    var aggregate: usize = 0;
+    for (parts) |part| {
+        // A part wider than the ring wraps onto its own unread bytes.
+        std.debug.assert(part.len <= buffer_len);
+        // Saturate so the precondition itself cannot trap on hostile lengths.
+        aggregate +|= part.len;
+        std.debug.assert(aggregate <= buffer_len);
+    }
+
+    if (skip) |offset| std.debug.assert(offset <= aggregate);
+}
+
 /// Copies ordered parts into a caller-owned ring and returns the new tail.
 ///
 /// `initial_tail` must be in range and the aggregate parts must fit `buffer`.
 pub fn copy_parts_to_ring(buffer: []u8, initial_tail: usize, parts: []const []const u8) usize {
     std.debug.assert(buffer.len > 0);
+    if (std.debug.runtime_safety) {
+        assert_ring_copy_bounds(buffer.len, initial_tail, parts, null);
+    }
     var tail = initial_tail;
 
     for (parts) |part| {
@@ -2615,6 +2648,9 @@ pub fn copy_parts_suffix_to_ring(
     skip: usize,
 ) usize {
     std.debug.assert(buffer.len > 0);
+    if (std.debug.runtime_safety) {
+        assert_ring_copy_bounds(buffer.len, initial_tail, parts, skip);
+    }
     var tail = initial_tail;
     var to_skip = skip;
 

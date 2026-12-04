@@ -426,6 +426,8 @@ pub fn quic_engine(
                     .out_of_memory => error.OutOfMemory,
                     .unsupported => error.Unsupported,
                     .invalid => error.ControlFailed,
+                    // The enclosing branch excludes `.ok`, so only the error
+                    // results above can be selected here.
                     .ok => unreachable,
                 };
             }

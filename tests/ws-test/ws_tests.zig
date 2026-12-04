@@ -128,6 +128,46 @@ test "ws: upgrade reads handshake fields past the inline header slots" {
     );
 }
 
+test "ws: upgrade rejects compression when its buffers are unavailable" {
+    var write_queue = @as([4096]u8, @splat(0));
+    var message_buffer = @as([64]u8, @splat(0));
+    var tcp_conn = TcpConnection{
+        .socket = undefined,
+        .write_queue = &write_queue,
+        .ws_message_buffer = &message_buffer,
+        .is_writing = true,
+    };
+    var req = Request{};
+    req.method = "GET";
+    req.header_names[0] = "Host";
+    req.header_values[0] = "example.test";
+    req.header_names[1] = "Connection";
+    req.header_values[1] = "Upgrade";
+    req.header_names[2] = "Upgrade";
+    req.header_values[2] = "websocket";
+    req.header_names[3] = "Sec-WebSocket-Version";
+    req.header_values[3] = "13";
+    req.header_names[4] = "Sec-WebSocket-Key";
+    req.header_values[4] = "dGhlIHNhbXBsZSBub25jZQ==";
+    req.header_count = 5;
+
+    var res = Response{ .target = .{ .tcp = &tcp_conn } };
+    var ws = WebSocket{ .conn = &tcp_conn };
+    ws.upgrade(&req, &res, .{
+        .compression = .permessage_deflate,
+        .max_frame_size = 64,
+        .max_message_size = 64,
+    });
+
+    try std.testing.expect(!ws.initialized);
+    try std.testing.expect(
+        std.mem.indexOf(u8, &write_queue, "500 Internal Server Error") != null,
+    );
+    try std.testing.expect(
+        std.mem.indexOf(u8, &write_queue, "Compression unavailable") != null,
+    );
+}
+
 test "ws: zslay server rejects unmasked client frames" {
     var nodes: [2]zslay.FrameNode = undefined;
     var conn = try zslay.Conn.init(&nodes, .{

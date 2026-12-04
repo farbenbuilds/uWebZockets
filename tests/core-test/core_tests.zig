@@ -341,6 +341,34 @@ test "tcp: multipart ring writes preserve order across wrap" {
     try std.testing.expectEqualStrings("ab", buffer[6..8]);
 }
 
+test "tcp: ring copy preserves bytes at every valid tail position" {
+    const parts = [_][]const u8{ "", "ab", "", "cde", "" };
+    for (0..8) |initial_tail| {
+        var buffer = @as([8]u8, @splat(0));
+        const tail = tcp.copy_parts_to_ring(&buffer, initial_tail, &parts);
+
+        var expected = @as([8]u8, @splat(0));
+        var cursor: usize = initial_tail;
+        for (parts) |part| {
+            for (part) |byte| {
+                expected[cursor] = byte;
+                cursor = (cursor + 1) % expected.len;
+            }
+        }
+        try std.testing.expectEqual(cursor, tail);
+        try std.testing.expectEqualSlices(u8, &expected, &buffer);
+    }
+}
+
+test "tcp: ring copy wraps a part that fills the ring" {
+    var buffer = @as([8]u8, @splat(0));
+    const tail = tcp.copy_parts_to_ring(&buffer, 3, &.{"abcdefgh"});
+
+    try std.testing.expectEqual(@as(usize, 3), tail);
+    try std.testing.expectEqualStrings("abcde", buffer[3..8]);
+    try std.testing.expectEqualStrings("fgh", buffer[0..3]);
+}
+
 test "tcp: HTTP/2 frame capacity reserves plaintext and TLS overhead" {
     try std.testing.expectEqual(@as(usize, 0), tcp.http2_frame_payload_capacity(9, false));
     try std.testing.expectEqual(@as(usize, 1), tcp.http2_frame_payload_capacity(10, false));
@@ -372,6 +400,33 @@ test "tcp: suffix ring copy skips bytes a direct send accepted" {
 
     try std.testing.expectEqual(@as(usize, 0), tail);
     try std.testing.expectEqualStrings("de", buffer[6..8]);
+}
+
+test "tcp: suffix ring copy resumes at every skip offset" {
+    const parts = [_][]const u8{ "", "ab", "", "cde", "" };
+    const aggregate = 5;
+    for (0..aggregate + 1) |skip| {
+        var buffer = @as([8]u8, @splat(0));
+        const initial_tail = 6;
+        const tail = tcp.copy_parts_suffix_to_ring(&buffer, initial_tail, &parts, skip);
+
+        var expected = @as([8]u8, @splat(0));
+        var cursor: usize = initial_tail;
+        var to_skip: usize = skip;
+        for (parts) |part| {
+            for (part) |byte| {
+                if (to_skip != 0) {
+                    to_skip -= 1;
+                    continue;
+                }
+                expected[cursor] = byte;
+                cursor = (cursor + 1) % expected.len;
+            }
+        }
+        try std.testing.expectEqual(@as(usize, 0), to_skip);
+        try std.testing.expectEqual(cursor, tail);
+        try std.testing.expectEqualSlices(u8, &expected, &buffer);
+    }
 }
 
 test "tcp: empty-ring write takes the direct sendmsg path" {

@@ -42,6 +42,15 @@ pub const AllocationSnapshot = struct {
     peak_blocks: i64,
 };
 
+/// Applies one compile-time SQLite limit category.
+///
+/// `sqlite3_limit` returns the prior limit, or -1 only for an invalid limit
+/// category. Every call site passes a SQLITE_LIMIT_* compile-time constant, so
+/// a negative result is a programmer error rather than a runtime failure.
+fn set_limit(db: *c.sqlite3, category: c_int, value: usize) void {
+    std.debug.assert(c.sqlite3_limit(db, category, @intCast(value)) >= 0);
+}
+
 /// A connection, its prepared cache, and the currently borrowed result lease.
 /// Keep this value at a stable address once query results have been borrowed.
 pub const Db = struct {
@@ -72,10 +81,10 @@ pub const Db = struct {
         try check(c.sqlite3_db_config(db, c.SQLITE_DBCONFIG_DEFENSIVE, @as(c_int, 1), @as(?*c_int, null)));
         try check(c.sqlite3_db_config(db, c.SQLITE_DBCONFIG_TRUSTED_SCHEMA, @as(c_int, 0), @as(?*c_int, null)));
         try check(c.sqlite3_busy_timeout(db, @intCast(options.busy_timeout_ms)));
-        _ = c.sqlite3_limit(db, c.SQLITE_LIMIT_LENGTH, @intCast(options.limits.max_field_bytes));
-        _ = c.sqlite3_limit(db, c.SQLITE_LIMIT_SQL_LENGTH, @intCast(options.limits.max_statement_bytes));
-        _ = c.sqlite3_limit(db, c.SQLITE_LIMIT_COLUMN, @intCast(options.limits.max_columns));
-        _ = c.sqlite3_limit(db, c.SQLITE_LIMIT_VARIABLE_NUMBER, @intCast(options.limits.max_parameters));
+        set_limit(db, c.SQLITE_LIMIT_LENGTH, options.limits.max_field_bytes);
+        set_limit(db, c.SQLITE_LIMIT_SQL_LENGTH, options.limits.max_statement_bytes);
+        set_limit(db, c.SQLITE_LIMIT_COLUMN, options.limits.max_columns);
+        set_limit(db, c.SQLITE_LIMIT_VARIABLE_NUMBER, options.limits.max_parameters);
         if (options.wal) try enable_wal(db);
         for (statements) |*statement| statement.* = .{};
         return .{ .handle = db, .statements = statements, .limits = options.limits, .max_vm_steps = options.max_vm_steps };

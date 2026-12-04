@@ -650,6 +650,8 @@ pub fn connection(comptime max_streams: usize) type {
                         .end_headers = header.flags & 0x4 != 0,
                     } };
                 },
+                // `find` and `acquire` only return active slots, and `release`
+                // clears `active` before setting `.idle`, so this slot is live.
                 .idle => unreachable,
             }
 
@@ -745,6 +747,8 @@ pub fn connection(comptime max_streams: usize) type {
                     try self.consume_closed_data(header.flags, payload);
                     return error.StreamClosed;
                 },
+                // `find` only returns active slots, and `release` clears
+                // `active` before setting `.idle`, so this slot is live.
                 .idle => unreachable,
             }
             const bytes = try data_payload(header.flags, payload);
@@ -927,7 +931,10 @@ pub fn connection(comptime max_streams: usize) type {
         }
 
         fn classify_missing_stream(self: *const Self, stream_id: u32) MissingStreamState {
-            std.debug.assert(stream_id != 0 and stream_id & 1 != 0);
+            // Every caller rejects zero and even peer stream IDs before
+            // classifying a missing stream, so both halves are preconditions.
+            std.debug.assert(stream_id != 0);
+            std.debug.assert(stream_id & 1 != 0);
             if (stream_id > self.highest_peer_stream_id) return .idle;
             if (self.was_locally_reset(stream_id)) return .locally_reset;
             return .closed;

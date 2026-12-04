@@ -328,8 +328,14 @@ test "client parser: head requests ignore a large content length" {
 }
 
 test "client parser: no-body statuses complete with empty bodies" {
-    const view = try expect_complete(64, "HTTP/1.1 304 Not Modified\r\nContent-Length: 512\r\n\r\n");
-    try std.testing.expectEqual(@as(usize, 0), view.body.len);
+    const cases = [_][]const u8{
+        "HTTP/1.1 204 No Content\r\nContent-Length: 512\r\n\r\n",
+        "HTTP/1.1 304 Not Modified\r\nContent-Length: 512\r\n\r\n",
+    };
+    for (cases) |wire| {
+        const view = try expect_complete(64, wire);
+        try std.testing.expectEqual(@as(usize, 0), view.body.len);
+    }
 }
 
 test "client parser: eof-delimited body completes at close" {

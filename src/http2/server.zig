@@ -1027,6 +1027,7 @@ pub fn server_session(comptime max_streams: usize) type {
                                     };
                                     const result = chunk_fn(callbacks.context, stream_id, "", true) catch {
                                         if (self.connection.streams.find(stream_id) != null) {
+                                            // Best-effort reset; the stream cannot retry delivery.
                                             self.send_reset(stream_id, .enhance_your_calm, callbacks) catch {};
                                         }
                                         return;
@@ -1232,6 +1233,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     self.streaming_pending_lengths[index] = 0;
                     self.streaming_end_pending[index] = false;
                     if (self.connection.streams.find(stream_id) != null) {
+                        // Best-effort reset; the paused stream cannot retry delivery.
                         self.send_reset(stream_id, .enhance_your_calm, callbacks) catch {};
                     }
                     return error.BodyDeliveryFailed;

@@ -51,13 +51,14 @@ pub const WebSocket = struct {
             reject_upgrade(res, self.conn, "500 Internal Server Error", "Invalid WebSocket limits", false);
             return;
         }
-        if (behavior.compression == .permessage_deflate and
-            (self.conn.ws_deflate == null or
+        if (behavior.compression == .permessage_deflate) {
+            if (self.conn.ws_deflate == null or
                 self.conn.ws_compression_buffer.len == 0 or
-                self.conn.ws_compression_output_buffer.len == 0))
-        {
-            reject_upgrade(res, self.conn, "500 Internal Server Error", "Compression unavailable", false);
-            return;
+                self.conn.ws_compression_output_buffer.len == 0)
+            {
+                reject_upgrade(res, self.conn, "500 Internal Server Error", "Compression unavailable", false);
+                return;
+            }
         }
 
         const client_key = handshake.validate_request(
@@ -374,6 +375,8 @@ pub const WebSocket = struct {
                     if (!self.validate_frame_compression(opcode)) return;
                     if (!self.complete_empty_frame(decoded, opcode)) return;
                 },
+                // zslay 0.6.0 `advance_rx` returns only need_header,
+                // need_payload, or emit_frame, all handled above.
                 else => unreachable,
             }
         }
