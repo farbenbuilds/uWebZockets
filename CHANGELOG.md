@@ -29,6 +29,13 @@ uses Semantic Versioning.
   package now ships only library sources, headers, licenses, and documentation.
 - Updated the lsquic integration pin with LSQ-023 through LSQ-028 security
   backports while retaining LSQ-001 and LSQ-002.
+- Dependency: zslay 0.2.1 to 0.6.0 (`farbenbuilds/zslay`). The parser permits
+  RSV1 only when the route negotiated permessage-deflate, and outgoing
+  compressed frames use the new `FrameOptions` path instead of patching the
+  strict header after preparation. The socket keeps its existing
+  message-position and compression-availability checks. zslay's own C ABI
+  moves to 2 because `Conn` grew; µWebZockets consumes the Zig module and keeps
+  its public C ABI unchanged.
 - Pass the original aligned allocation to `App.init_from_slab`, or preserve
   its aligned slice type through fields and helpers. Zig 0.17 checks that
   teardown uses the allocator's original size and alignment.

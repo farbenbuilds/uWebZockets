@@ -424,7 +424,7 @@ fn fuzz_zslay_receive(smith: *std.testing.Smith) !void {
                 conn.advance_payload_read(copy_len) catch return;
                 offset += @intCast(copy_len);
             },
-            .emit_frame => conn.complete_frame(),
+            .emit_frame => conn.complete_frame() catch return,
             else => return,
         }
     }

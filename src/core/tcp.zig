@@ -976,6 +976,7 @@ pub const TcpConnection = struct {
                         .role = .server,
                         .max_frame_len = ws_behavior.max_frame_size,
                         .max_message_len = ws_behavior.max_message_size,
+                        .allow_rsv1 = ws_behavior.compression == .permessage_deflate,
                     }) catch {
                         try response.end("500 Internal Server Error", "Invalid WebSocket limits");
                         return;

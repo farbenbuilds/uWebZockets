@@ -6,8 +6,8 @@
     .dependencies = .{
         // farbenbuilds/zslay
         .zslay = .{
-            .url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.2.1.tar.gz",
-            .hash = "zslay-0.2.1-OB-IfBl0AQCHCIVUH0AbAjErcCG_LNkaLp8Gz1BUXnoy",
+            .url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.6.0.tar.gz",
+            .hash = "zslay-0.6.0-OB-IfP4mBAB_l82D5YPdIT-5yMMFbKz4JlCYXFyFLzL5",
         },
 
         // farbenbuilds/libxev — downstream integration branch uwz/zig-0.17.

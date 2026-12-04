@@ -238,10 +238,11 @@ test "config: default slab carries the router region at the end" {
     // AsyncTarget beside its generation and lifecycle state.
     // Five kqueue completions save 80 bytes per connection versus Linux.
     // The parking action union saves eight bytes in each of nine slots.
+    // zslay 0.6.0's negotiated RSV1 flag grows each inline Conn by eight bytes.
     const expected_total: usize = switch (builtin.os.tag) {
-        .macos => 689_731_200,
-        .windows => 690_312_832,
-        else => 689_821_312,
+        .macos => 689_739_392,
+        .windows => 690_321_024,
+        else => 689_829_504,
     };
     if (comptime support.tcp.max_http2_streams == 8) {
         comptime std.debug.assert(total == expected_total);

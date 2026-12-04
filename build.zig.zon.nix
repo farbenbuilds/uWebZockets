@@ -82,10 +82,10 @@ let
       url = "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz";
       hash = "sha256-tKLefmGqB2HVUMILJ7Gqa0v9GH7fqv64d5S5kK1tcYU=";
     };
-    "zslay-0.2.1-OB-IfBl0AQCHCIVUH0AbAjErcCG_LNkaLp8Gz1BUXnoy" = fetchzip {
+    "zslay-0.6.0-OB-IfP4mBAB_l82D5YPdIT-5yMMFbKz4JlCYXFyFLzL5" = fetchzip {
       name = "zslay";
-      url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.2.1.tar.gz";
-      hash = "sha256-ogoYdgzWM0nD/Q8rUE37UzH1tXCPEWHs7Fm60nqbU54=";
+      url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.6.0.tar.gz";
+      hash = "sha256-WfMPdWjscdPhC33CpQ9fiQSBy3Wj2jOIbGMErQk8zCQ=";
     };
   };
 

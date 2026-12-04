@@ -901,6 +901,48 @@ fn compression_connection(
     };
 }
 
+/// Serializes one masked client frame, optionally with the negotiated RSV1 bit.
+fn write_masked_client_frame(
+    wire: []u8,
+    opcode: zslay.Opcode,
+    payload: []const u8,
+    fin: bool,
+    rsv1: bool,
+    masking_key: zslay.MaskingKey,
+) !usize {
+    std.debug.assert(payload.len < 126);
+    const header_len = try zslay.encode_header_with_options(
+        wire,
+        .{
+            .payload_len = @intCast(payload.len),
+            .mask = true,
+            .opcode = @backingInt(opcode),
+            .rsv3 = false,
+            .rsv2 = false,
+            .rsv1 = rsv1,
+            .fin = fin,
+        },
+        payload.len,
+        masking_key,
+        .{ .allow_rsv1 = rsv1 },
+    );
+    @memcpy(wire[header_len .. header_len + payload.len], payload);
+    mask.apply(wire[header_len .. header_len + payload.len], masking_key, 0);
+    return header_len + payload.len;
+}
+
+/// Loads one encoded masked header through zslay's staged header read.
+fn load_masked_header(conn: *zslay.Conn, header: []const u8) !void {
+    std.debug.assert(header.len >= 2);
+    try std.testing.expectEqual(zslay.RxAction.need_header, try conn.advance_rx());
+    @memcpy(conn.get_header_buffer(), header[0..2]);
+    try conn.advance_header_read(2);
+    if (header.len == 2) return;
+    try std.testing.expectEqual(zslay.RxAction.need_header, try conn.advance_rx());
+    @memcpy(conn.get_header_buffer(), header[2..]);
+    try conn.advance_header_read(header.len - 2);
+}
+
 test "ws: compressed send falls back to the raw payload at the frame limit" {
     var write_queue: [512]u8 = undefined;
     var message_buffer: [256]u8 = undefined;
@@ -926,6 +968,7 @@ test "ws: compressed send falls back to the raw payload at the frame limit" {
         .role = .server,
         .max_frame_len = 64,
         .max_message_len = 256,
+        .allow_rsv1 = true,
     });
 
     var payload: [64]u8 = undefined;
@@ -971,6 +1014,7 @@ test "ws: compressed send rejects a payload no frame can carry" {
         .role = .server,
         .max_frame_len = 64,
         .max_message_len = 256,
+        .allow_rsv1 = true,
     });
 
     var payload: [65]u8 = undefined;
@@ -1005,10 +1049,241 @@ test "ws: compressed send still marks RSV1 when the compressed form fits" {
         .role = .server,
         .max_frame_len = 256,
         .max_message_len = 256,
+        .allow_rsv1 = true,
     });
 
     const payload = @import("test_support").repeat_fixture("compressible payload ", 4);
     try ws.send(payload, .binary);
 
     try std.testing.expect(write_queue[0] & 0x40 != 0);
+}
+
+test "ws: zslay RSV1 stays strict unless the connection negotiates it" {
+    var header: zslay.FrameHeaderBuffer = undefined;
+    const masking_key = [_]u8{ 1, 2, 3, 4 };
+    const header_len = try zslay.encode_header_with_options(
+        &header,
+        .{
+            .payload_len = 0,
+            .mask = true,
+            .opcode = @backingInt(zslay.Opcode.text),
+            .rsv3 = false,
+            .rsv2 = false,
+            .rsv1 = true,
+            .fin = true,
+        },
+        0,
+        masking_key,
+        .{ .allow_rsv1 = true },
+    );
+
+    var strict_nodes: [1]zslay.FrameNode = undefined;
+    var strict = try zslay.Conn.init(&strict_nodes, .{
+        .role = .server,
+        .max_frame_len = 64,
+        .max_message_len = 64,
+    });
+    try load_masked_header(&strict, header[0..header_len]);
+    try std.testing.expectError(error.ProtocolError, strict.advance_rx());
+
+    var negotiated_nodes: [1]zslay.FrameNode = undefined;
+    var negotiated = try zslay.Conn.init(&negotiated_nodes, .{
+        .role = .server,
+        .max_frame_len = 64,
+        .max_message_len = 64,
+        .allow_rsv1 = true,
+    });
+    try load_masked_header(&negotiated, header[0..header_len]);
+    try std.testing.expectEqual(zslay.RxAction.emit_frame, try negotiated.advance_rx());
+}
+
+test "ws: compressed RSV1 frames require negotiated permessage-deflate" {
+    const Capture = struct {
+        var calls: usize = 0;
+        var message_len: usize = 0;
+        var message: [64]u8 = undefined;
+
+        fn reset() void {
+            calls = 0;
+            message_len = 0;
+        }
+
+        fn on_message(_: *WebSocket, payload: []const u8, _: zslay.Opcode) void {
+            calls += 1;
+            message_len = payload.len;
+            @memcpy(message[0..payload.len], payload);
+        }
+    };
+
+    var context = try deflate.Context.init(6);
+    defer context.deinit();
+
+    const payload = "negotiated RSV1 compressed payload";
+    var compression_output: [256]u8 = undefined;
+    const compressed = try context.compress_message_window(payload, &compression_output, 15);
+
+    const masking_key = [_]u8{ 1, 2, 3, 4 };
+    var wire: [zslay.MaxFrameHeaderLen + 128]u8 = undefined;
+
+    var write_queue: [512]u8 = undefined;
+    var message_buffer: [256]u8 = undefined;
+    var compression_buffer: [256]u8 = undefined;
+    var deflate_output: [256]u8 = undefined;
+    var tcp_conn = compression_connection(
+        &write_queue,
+        &message_buffer,
+        &compression_buffer,
+        &deflate_output,
+        &context,
+    );
+    var ws = WebSocket{
+        .conn = &tcp_conn,
+        .behavior = .{
+            .message = Capture.on_message,
+            .max_frame_size = 256,
+            .max_message_size = 256,
+        },
+        .initialized = true,
+        .permessage_deflate = .{},
+    };
+    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
+        .role = .server,
+        .max_frame_len = 256,
+        .max_message_len = 256,
+        .allow_rsv1 = true,
+    });
+
+    Capture.reset();
+    const accepted_len = try write_masked_client_frame(
+        &wire,
+        .text,
+        compressed,
+        true,
+        true,
+        masking_key,
+    );
+    ws.on_data(wire[0..accepted_len]);
+    try std.testing.expect(!ws.failed);
+    try std.testing.expectEqual(@as(usize, 1), Capture.calls);
+    try std.testing.expectEqualStrings(payload, Capture.message[0..Capture.message_len]);
+
+    // The parser permits RSV1, but without a negotiated extension the
+    // application-level check remains the authority and fails the connection.
+    var rejected_queue: [512]u8 = undefined;
+    var rejected_message_buffer: [256]u8 = undefined;
+    var rejected_compression_buffer: [256]u8 = undefined;
+    var rejected_deflate_output: [256]u8 = undefined;
+    var rejected_conn = compression_connection(
+        &rejected_queue,
+        &rejected_message_buffer,
+        &rejected_compression_buffer,
+        &rejected_deflate_output,
+        &context,
+    );
+    var rejected = WebSocket{
+        .conn = &rejected_conn,
+        .behavior = .{
+            .message = Capture.on_message,
+            .max_frame_size = 256,
+            .max_message_size = 256,
+        },
+        .initialized = true,
+    };
+    rejected.z_conn = try zslay.Conn.init(&rejected.tx_nodes, .{
+        .role = .server,
+        .max_frame_len = 256,
+        .max_message_len = 256,
+        .allow_rsv1 = true,
+    });
+
+    Capture.reset();
+    const rejected_len = try write_masked_client_frame(
+        &wire,
+        .text,
+        compressed,
+        true,
+        true,
+        masking_key,
+    );
+    rejected.on_data(wire[0..rejected_len]);
+    try std.testing.expect(rejected.failed);
+    try std.testing.expect(rejected.close_sent);
+    try std.testing.expectEqual(@as(usize, 0), Capture.calls);
+    try std.testing.expectEqual(
+        @as(u16, 1002),
+        std.mem.readInt(u16, rejected_queue[2..4], .big),
+    );
+}
+
+test "ws: RSV1 continuation frames are rejected after negotiation" {
+    const Capture = struct {
+        var calls: usize = 0;
+
+        fn on_message(_: *WebSocket, _: []const u8, _: zslay.Opcode) void {
+            calls += 1;
+        }
+    };
+
+    var write_queue: [512]u8 = undefined;
+    var message_buffer: [256]u8 = undefined;
+    var compression_buffer: [256]u8 = undefined;
+    var compression_output: [256]u8 = undefined;
+    var context = try deflate.Context.init(6);
+    defer context.deinit();
+
+    var tcp_conn = compression_connection(
+        &write_queue,
+        &message_buffer,
+        &compression_buffer,
+        &compression_output,
+        &context,
+    );
+    var ws = WebSocket{
+        .conn = &tcp_conn,
+        .behavior = .{
+            .message = Capture.on_message,
+            .max_frame_size = 256,
+            .max_message_size = 256,
+        },
+        .initialized = true,
+        .permessage_deflate = .{},
+    };
+    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
+        .role = .server,
+        .max_frame_len = 256,
+        .max_message_len = 256,
+        .allow_rsv1 = true,
+    });
+
+    const masking_key = [_]u8{ 1, 2, 3, 4 };
+    var wire: [zslay.MaxFrameHeaderLen + 128]u8 = undefined;
+
+    // A fragmented compressed message may set RSV1 only on the first frame.
+    const start_len = try write_masked_client_frame(
+        &wire,
+        .text,
+        "",
+        false,
+        true,
+        masking_key,
+    );
+    ws.on_data(wire[0..start_len]);
+    try std.testing.expect(!ws.failed);
+
+    const continuation_len = try write_masked_client_frame(
+        &wire,
+        .continuation,
+        "",
+        true,
+        true,
+        masking_key,
+    );
+    ws.on_data(wire[0..continuation_len]);
+    try std.testing.expect(ws.failed);
+    try std.testing.expect(ws.close_sent);
+    try std.testing.expectEqual(@as(usize, 0), Capture.calls);
+    try std.testing.expectEqual(
+        @as(u16, 1002),
+        std.mem.readInt(u16, write_queue[2..4], .big),
+    );
 }
