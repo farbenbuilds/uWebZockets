@@ -14,7 +14,7 @@ original compiler and dependency pins.
 
 ## Decision
 
-Use Zig 0.17.0 for the 2.5.0 source package, Nix shell, workflows, and direct
+Use Zig 0.17.1 for the 2.5.0 source package, Nix shell, workflows, and direct
 consumer builds. Use `fast` and `safe` optimization values. The paired
 benchmark continues to build its baseline with the baseline's compiler.
 
@@ -74,6 +74,7 @@ consumer, protocol, native Windows, and benchmark gates on the release source.
 Keep the toolchain change separate from the gRPC commits so it can be reverted
 independently.
 
-See the [Zig 0.17.0 release notes](https://ziglang.org/download/0.17.0/release-notes.html)
-and the [dependency ledger](../dependency_forks.md) for the migration and
+See the [Zig 0.17.0 release notes](https://ziglang.org/download/0.17.0/release-notes.html),
+which also cover the 0.17.1 patch release, and the
+[dependency ledger](../dependency_forks.md) for the migration and
 retained fork fixes.

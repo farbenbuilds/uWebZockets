@@ -28,7 +28,7 @@ jobs:
       - name: Install Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Ensure ripgrep
         shell: bash
@@ -39,7 +39,7 @@ jobs:
           fi
 
       - name: Verify the Zig toolchain
-        run: test "$(zig version)" = 0.17.0
+        run: test "$(zig version)" = 0.17.1
 
       - name: Run Zig fmt
         run: zig fmt --check build.zig build.zig.zon builds src examples tests fuzz

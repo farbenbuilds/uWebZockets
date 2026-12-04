@@ -148,7 +148,7 @@ scripts/benchmark_h2_tls.sh tls_cluster ./zig-out/bin/tls_cluster \
     /tmp/h2-results https://127.0.0.1:8443/
 ```
 
-On macOS, use Zig 0.17.0, `h2load` from nghttp2 1.69.0 or newer, `curl`,
+On macOS, use Zig 0.17.1, `h2load` from nghttp2 1.69.0 or newer, `curl`,
 `lsof`, and a local CA-signed PEM certificate with `SSL_CERT_FILE` set to that
 CA. On Linux, provide `ss` (iproute2) or `lsof` so the runner can verify the
 listener owner. The runner records the native backend and available CPU

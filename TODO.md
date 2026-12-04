@@ -87,7 +87,7 @@ dossier in the same PR.
 | Security closure | Section 16 | P18, P19, P20 |
 
 **Non-negotiables:** keep the `farbenbuilds/libxev` fork and use the Zig
-version pinned by the checkout. The 2.5.0 candidate uses Zig 0.17.0. Preserve
+version pinned by the checkout. The 2.5.0 candidate uses Zig 0.17.1. Preserve
 zero request-path allocation, fixed capacity, explicit exhaustion, per-worker
 ownership, shared-nothing execution, the core-only C ABI, and optional
 modules. Keep the existing verification gates and avoid new build-time
@@ -1980,7 +1980,7 @@ Daybreak-dependent work remains [deferred](tasks/next_version.md).
 **Release notes:** <https://ziglang.org/download/0.17.0/release-notes.html>
 
 The rebased 2.4.1 baseline at `4ed72d39bc350db83460429460b586aa3ef13317`
-pins Zig 0.16.0. The 2.5.0 candidate pins Zig 0.17.0. The toolchain change
+pins Zig 0.16.0. The 2.5.0 candidate pins Zig 0.17.1. The toolchain change
 has its own commit alongside the protocol work.
 
 #### R-6.1 Skill refresh (mandatory before toolchain edits)
@@ -2081,7 +2081,7 @@ Acceptance:
 
 - [x] R-6.1 is green: `zig-0-17` is installed and pinned, `zig-0.16` is absent
       from the skill tree, lock file, and agent prompts.
-- [ ] `zig version` reports 0.17.0 in the pinned Nix shell and in CI.
+- [ ] `zig version` reports 0.17.1 in the pinned Nix shell and in CI.
 - [ ] Every gate in section 1.3 passes, plus the sanitizer, MSan,
       cross-target, package-consumer, fuzz, Windows runtime, Autobahn,
       h1spec, HTTP/3, and benchmark checks.
@@ -7299,7 +7299,7 @@ End of Part II.
 - [x] R-6.1: `zig-0-17` installed, `zig-0.16` removed, `skills-lock.json` and
       agent prompts updated in the separate compiler migration. The pinned
       replacement skill passed a fresh frozen-lock restore.
-- [ ] R-6: Zig 0.17.0 toolchain pin and migration gates are green.
+- [ ] R-6: Zig 0.17.1 toolchain pin and migration gates are green.
       The maintained-fork candidate is
       `b2b9304825fc8fe3c42a32d5308a554633bc8abf`. Integrating the compiler pin
       requires this commit on the protected `farbenbuilds/libxev` branch

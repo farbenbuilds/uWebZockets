@@ -34,7 +34,7 @@ cat > "$consumer_dir/build.zig.zon" <<EOF
     .name = .package_paths_probe,
     .version = "0.0.0",
     .fingerprint = 0xf93e5743ca333ffa,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .uwebzockets = .{
             .url = "file://$archive",

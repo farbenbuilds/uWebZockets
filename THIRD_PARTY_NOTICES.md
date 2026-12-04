@@ -5,7 +5,7 @@
 | Component | Version or revision | License |
 | --- | --- | --- |
 | zslay | 0.2.1 | MIT |
-| libxev | b2b9304825fc8fe3c42a32d5308a554633bc8abf (farbenbuilds fork, base 9ce8e8e6ff89e583258a7f8e7adeeeaeae8611bf) | MIT |
+| libxev | b2b9304825fc8fe3c42a32d5308a554633bc8abf (farbenbuilds fork `uwz/zig-0.17`, base 451a2bc03644c2b70fb28a808313d12989bfa8e3) | MIT |
 | BoringSSL | 0.20261020.0 (d3bf4795ad5b79d646cddf2fec687da5b9b502db) | ISC-style and component licenses |
 | Fiat Crypto (via BoringSSL) | BoringSSL revision above | Apache-2.0 |
 | lsquic | e09014948172e96666c9f7a450bfcdfde834d7bb (farbenbuilds fork, base 4.10.2 a9616720af78b9aab895145c1792d5305c480ae8) | MIT and bundled component licenses |
@@ -44,11 +44,15 @@ The maintained downstream forks are
 `b2b9304825fc8fe3c42a32d5308a554633bc8abf` on `uwz/zig-0.17` and lsquic at
 `e09014948172e96666c9f7a450bfcdfde834d7bb` on `uwz/main`; the h1spec
 submodule points at `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main`.
+The libxev integration branch is based directly on the read-only mirror commit
+`451a2bc03644c2b70fb28a808313d12989bfa8e3`, which equals the upstream
+`mitchellh/libxev` default branch.
 
 - libxev carries XEV-001 through XEV-005 and XEV-009. The patches cover IOCP
   accept-socket ownership, Winsock
   error mapping, kqueue rearm/duplicate-queue repair, and kqueue dispatch/active
-  count hardening.
+  count hardening. XEV-009 declares a Zig 0.17.0 minimum in the dependency
+  manifest, which the release toolchain Zig 0.17.1 satisfies.
 - lsquic carries LSQ-001, which keeps positive header-callback results and
   ambiguous content lengths stream-scoped, and LSQ-002, which commits the
   generated version table so the build runs no Perl.

@@ -33,7 +33,7 @@ uses the same approach for its candidate and baseline checkouts.
 
 ## Lint
 
-The lint job installs Zig 0.17.0 directly instead of entering the Nix
+The lint job installs Zig 0.17.1 directly instead of entering the Nix
 development shell, and uses the runner's ripgrep for the convention scan
 (installing it only if absent). It runs:
 
@@ -193,7 +193,7 @@ gRPC.
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
-Docker build copies the exact revision under test, verifies the Zig 0.17.0
+Docker build copies the exact revision under test, verifies the Zig 0.17.1
 archive checksum, builds all nine `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target

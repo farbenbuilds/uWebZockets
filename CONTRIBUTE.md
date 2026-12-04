@@ -19,7 +19,7 @@ cd uWebZockets
 nix develop
 ```
 
-The flake pins Nixpkgs 26.05 and provides Zig 0.17.0 plus development tooling.
+The flake pins Nixpkgs 26.05 and provides Zig 0.17.1 plus development tooling.
 Every C and C++ dependency is fetched and compiled by Zig, so no CMake, Ninja,
 Go, Perl, Python, `patch`, or zlib installation is required.
 
@@ -242,7 +242,7 @@ For every maintained dependency:
    provenance. Never rewrite a pinned commit; add a revert or follow-up commit.
 
 For libxev, keep `uwz/zig-0.17` on the newest upstream commit compatible with
-Zig 0.17.0 and run the native Windows runtime job. For lsquic, keep
+Zig 0.17.1 and run the native Windows runtime job. For lsquic, keep
 `lsquic_versions_to_string.c` committed in the fork, run the HTTP/3
 cross-implementation gate, and update the generated table with LSQ-002 when
 the upstream version enum changes. For h1spec, run the compliance job from the

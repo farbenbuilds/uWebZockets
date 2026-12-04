@@ -36,7 +36,7 @@ jobs:
           cache-suffix: debug
 
       - name: Verify the pinned Nix toolchain
-        run: test "$(nix develop "path:." -c zig version)" = 0.17.0
+        run: test "$(nix develop "path:." -c zig version)" = 0.17.1
 
       - name: Run debug tests
         run: nix develop "path:." -c zig build test --summary all

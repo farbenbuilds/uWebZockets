@@ -45,7 +45,11 @@ downstream fix must wait for an upstream release.
 `scripts/dependency_mirrors.env` records the reviewed commit of every mirror
 branch. Pull-request and `main` lint verify that the fork branch still equals
 that record. This keeps a code PR green when upstream advances; it does not
-hide a fork-only commit or a rewritten mirror. The lsquic mirror was
+hide a fork-only commit or a rewritten mirror. The libxev mirror `main` is
+recorded at `451a2bc03644c2b70fb28a808313d12989bfa8e3`, which equals the
+`mitchellh/libxev` default branch; the fork mirror was restored to that exact
+upstream commit and the `uwz/zig-0.17` integration branch is based directly on
+it. The lsquic mirror was
 fast-forwarded to `413ca7c1acb443b0f9f7aa28611ca723c6738844` for 2.1.6, to
 `cd23e526e53387ad7a2fada9a4479d2353ee2b42` after the 2.2.0 release, to
 `9efd3898b0342860d2e97d87cdf955de5f61acea` after the 2.3.0 tag, and to
@@ -206,7 +210,7 @@ git merge --no-ff <compatible-upstream-commit>
 Resolve conflicts in favor of the patch ledger invariants, rebuild and test,
 then push the scratch branch, open a PR to `uwz/main`, merge after gates, and
 fetch the resulting integration commit. For libxev on this release line, use
-`uwz/zig-0.17` and choose only commits compatible with Zig 0.17.0.
+`uwz/zig-0.17` and choose only commits compatible with Zig 0.17.1.
 
 Integration sync runs before every dependency-changing release and within
 7 days of a compatible upstream fix that touches the event loop, QUIC/HTTP3,
@@ -408,9 +412,17 @@ Each mirror sync and integration merge is a supply-chain review:
 
 ### libxev Zig 0.17 migration (2.5.0)
 
-- The integration candidate `b2b9304825fc8fe3c42a32d5308a554633bc8abf` starts
-  at the reviewed mirror commit `451a2bc03644c2b70fb28a808313d12989bfa8e3`. It
-  carries XEV-001 through XEV-005 and adds the compiler floor XEV-009.
+- The integration pin `b2b9304825fc8fe3c42a32d5308a554633bc8abf` is published on
+  the protected `farbenbuilds/libxev` branch `uwz/zig-0.17`, whose tip is that
+  commit. It starts at the reviewed mirror commit
+  `451a2bc03644c2b70fb28a808313d12989bfa8e3`. It carries XEV-001 through
+  XEV-005 and adds the compiler floor XEV-009.
+- The read-only mirror `farbenbuilds/libxev` `main` is restored to
+  `451a2bc03644c2b70fb28a808313d12989bfa8e3`, which equals the
+  `mitchellh/libxev` default branch.
+  `scripts/dependency_mirrors.env` records that reviewed commit, and
+  `scripts/check_libxev_fork.sh` verifies mirror equality and
+  integration-branch ancestry online.
 - Its Zig package hash is
   `libxev-0.0.0-86vtc6VOFABwZi_Ea4unIF6d1y6aFMKSFhRWq1WoaHwW` and its Nix
   source hash is `sha256-m0X69FfQKd69qo9WH488TG1icCR9G0K8JRCdCpCWC/4=`.
@@ -418,8 +430,8 @@ Each mirror sync and integration merge is a supply-chain review:
 - The candidate passed 142 Linux fork tests in each of `debug` and `safe`, with
   four skips in each run. The Windows, macOS, and FreeBSD test binaries
   cross-compiled. Their native runtime gates remain independent.
-- The release pin requires the live maintained branch to resolve the commit
-  and pass the standard fork provenance checks.
+- The release toolchain is Zig 0.17.1. The XEV-009 manifest floor of Zig 0.17.0
+  is satisfied by it, so the dependency manifest is unchanged.
 
 ### lsquic and h1spec (implemented for 2.2.0)
 

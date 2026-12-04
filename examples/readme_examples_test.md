@@ -1,6 +1,6 @@
 # µWebZockets 2.5.0 Examples
 
-Build the supported examples with Zig 0.17.0:
+Build the supported examples with Zig 0.17.1:
 
 ```sh
 zig build -Doptimize=safe

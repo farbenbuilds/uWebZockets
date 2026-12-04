@@ -4,7 +4,7 @@
 
 # µWebZockets
 
-A zero-allocation, shared-nothing server framework for Zig 0.17.0. One type-safe
+A zero-allocation, shared-nothing server framework for Zig 0.17.1. One type-safe
 `Request`/`Response` API serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket, and
 JSON-RPC from bounded slabs that are allocated once at startup, owned by one
 thread each, and reused without locking.
@@ -124,7 +124,7 @@ barrier, and `listen_udp` plus `init_http3` for HTTP/3.
 
 Pin a tag or full commit rather than a moving branch so dependency resolution
 stays reproducible, and use the minimum Zig release the package declares
-(0.17.0). The `tests/package_consumer` fixture compiles this exact snippet in
+(0.17.1). The `tests/package_consumer` fixture compiles this exact snippet in
 CI, and `scripts/check_package_paths.sh` repeats it from a clean `zig fetch` of
 the package. [Operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations#use-as-a-zig-dependency) covers
 path dependencies, archive linking, and the C ABI contract.

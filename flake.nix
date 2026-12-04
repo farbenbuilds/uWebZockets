@@ -45,7 +45,7 @@
           then "${lib.removeSuffix "-linux" system}-linux-musl"
           else null;
 
-        zig = inputs.zig-overlay.packages.${system}."0.17.0";
+        zig = inputs.zig-overlay.packages.${system}."0.17.1";
         # zon2nix does not publish packages for every supported Darwin system.
         zon2nixPackage = (inputs.zon2nix.packages.${system} or {}).zon2nix or null;
         zigPackages = pkgs.callPackage ./build.zig.zon.nix {
