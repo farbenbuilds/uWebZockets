@@ -13,6 +13,17 @@
       "recorded_at": "2026-12-06T12:23:52Z"
     },
     {
+      "baseline_median_rps": 222103.19,
+      "baseline_sha": "d051f4a65aab5c21207765782f097a1292f1a6fb",
+      "candidate_median_rps": 220435.39,
+      "candidate_sha": "d051f4a65aab5c21207765782f097a1292f1a6fb",
+      "candidate_to_baseline_ratio": 0.9924908777762265,
+      "passed": true,
+      "record_id": "47517999333-1-d051f4a65aab",
+      "record_path": "records/2026/47517999333-1-d051f4a65aab.json",
+      "recorded_at": "2026-12-05T12:22:30Z"
+    },
+    {
       "baseline_median_rps": 227922.6,
       "baseline_sha": "4ed72d39bc350db83460429460b586aa3ef13317",
       "candidate_median_rps": 228846.81,
