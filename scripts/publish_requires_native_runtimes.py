@@ -34,7 +34,10 @@ def publish_requires_native_runtimes():
         runtime = native["jobs"]["runtime_tests"]
         require(runtime["runs-on"] == runner and "if" not in runtime
                 and "continue-on-error" not in runtime, f"require native {runner} tests")
-        require(any(step.get("run") == "zig build test --summary all"
+        command = "zig build test --summary all"
+        if platform == "windows":
+            command += " --test-timeout 120s"
+        require(any(step.get("run") == command
                     and "if" not in step and "continue-on-error" not in step
                     for step in runtime["steps"]), f"{platform} must run the full test suite")
     print("publish_requires_native_runtimes: Windows and macOS required")
