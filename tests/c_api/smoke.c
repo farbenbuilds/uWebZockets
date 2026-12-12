@@ -29,12 +29,25 @@ static void smoke_log(const char *message)
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, (DWORD) strlen(message), &written, NULL);
 }
 
+static DWORD WINAPI report_timeout(void *unused)
+{
+    (void) unused;
+    smoke_log("C smoke timeout after 60 seconds\n");
+    return 0;
+}
+
 /* The standalone process exits with main, including on assertion failures. */
 static DWORD WINAPI watchdog(void *unused)
 {
     (void) unused;
     Sleep(60000);
-    smoke_log("C smoke timeout after 60 seconds\n");
+
+    /* Bound the diagnostic wait even if stderr is a full pipe. */
+    HANDLE reporter = CreateThread(NULL, 0, report_timeout, NULL, 0, NULL);
+    if (reporter != NULL) {
+        WaitForSingleObject(reporter, 1000);
+        CloseHandle(reporter);
+    }
     TerminateProcess(GetCurrentProcess(), 124);
     return 0;
 }
