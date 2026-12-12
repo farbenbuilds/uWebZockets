@@ -188,3 +188,107 @@ test "iocp-retire: closing inside accept disarms the listener and EOF releases o
 }
 
 extern "ws2_32" fn shutdown(socket: usize, how: c_int) callconv(.winapi) c_int;
+
+const WebSocket = support.ws_socket.WebSocket;
+const zslay = @import("zslay");
+
+extern "ws2_32" fn accept(socket: usize, address: ?*sockaddr, length: ?*c_int) callconv(.winapi) usize;
+extern "ws2_32" fn send(socket: usize, bytes: [*]const u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
+
+/// Record when a synchronous pool handoff occurs relative to the user handler.
+const InlineClose = struct {
+    returned: bool = false,
+    released_after_handler: bool = false,
+    releases: usize = 0,
+
+    fn message(ws: *WebSocket, data: []const u8, opcode: zslay.Opcode) void {
+        std.debug.assert(opcode == .text and std.mem.eql(u8, data, "x"));
+        terminate(ws);
+    }
+
+    fn terminate(ws: *WebSocket) void {
+        const state: *InlineClose = @ptrCast(@alignCast(ws.conn.pool_ptr.?));
+        ws.terminate();
+        state.returned = true;
+    }
+
+    fn released(context: *anyopaque, conn: *tcp.TcpConnection) void {
+        const state: *InlineClose = @ptrCast(@alignCast(context));
+        state.releases += 1;
+        if (state.releases == 1) state.released_after_handler = state.returned;
+        // Publish a new owner's callback and partial message immediately.
+        conn.pool_ptr = context;
+        conn.on_close_cb = released;
+        conn.ws.message_len = 1;
+    }
+};
+
+fn check_inline_close(operation: Operation) !void {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var server = try tcp.init_server("127.0.0.1", 0, unexpected_accept, null);
+    defer tcp.deinit_server(&server);
+    const listener = xev.tcp_fd(server.listener);
+    defer tcp.close_socket(listener);
+    const port = try tcp.listener_port(&server);
+    const address = sockaddr.in{
+        .port = std.mem.nativeToBig(u16, port),
+        .addr = std.mem.nativeToBig(u32, 0x7f000001),
+    };
+    const client = try xev.TCP.init(try std.Io.net.IpAddress.parse("127.0.0.1", port));
+    const peer = xev.tcp_fd(client);
+    defer tcp.close_socket(peer);
+    if (connect(@intFromPtr(peer), @ptrCast(&address), @sizeOf(sockaddr.in)) != 0) return error.ConnectFailed;
+
+    // A synchronous accept isolates the data callbacks from listener shutdown.
+    const accepted = accept(@intFromPtr(listener), null, null);
+    if (accepted == std.math.maxInt(usize)) return error.AcceptFailed;
+    const fd: xev.SocketFd = @ptrFromInt(accepted);
+    var state = InlineClose{};
+    var ring: [8]u8 = @splat('x');
+    var conn = tcp.TcpConnection{
+        .socket = xev.TCP.initFd(fd),
+        .loop = event_loop.get_xev_loop(),
+        .io = std.testing.io,
+        .protocol_state = .websocket,
+        .pool_ptr = &state,
+        .on_close_cb = InlineClose.released,
+        .write_queue = &ring,
+    };
+    defer if (!conn.close_complete) tcp.close_socket(fd);
+    conn.ws = .{ .conn = &conn, .initialized = true };
+    switch (operation) {
+        .read => {
+            conn.ws.behavior.message = InlineClose.message;
+            conn.ws.z_conn = try zslay.Conn.init(&conn.ws.tx_nodes, .{
+                .role = .server,
+                .max_frame_len = 64,
+                .max_message_len = 64,
+            });
+            const frame = [_]u8{ 0x81, 0x81, 1, 2, 3, 4, 'x' ^ 1 };
+            if (send(@intFromPtr(peer), &frame, frame.len, 0) != frame.len) return error.SendFailed;
+            if (shutdown(@intFromPtr(peer), 1) != 0) return error.ShutdownFailed;
+            tcp.read_start(&conn, &event_loop);
+        },
+        .write => {
+            conn.ws.behavior.drain = InlineClose.terminate;
+            conn.was_backpressured = true;
+            conn.write_len = ring.len;
+            conn.arm_write();
+        },
+    }
+    try loop.run(&event_loop);
+    try std.testing.expect(state.returned);
+    try std.testing.expect(state.released_after_handler);
+    try std.testing.expectEqual(@as(usize, 1), state.releases);
+    try std.testing.expectEqual(@as(usize, 1), conn.ws.message_len);
+    try std.testing.expect(!try socket_open(fd));
+}
+
+test "iocp-retire: inline close on successful read defers slot reuse" {
+    try check_inline_close(.read);
+}
+
+test "iocp-retire: inline close on successful write defers slot reuse" {
+    try check_inline_close(.write);
+}
