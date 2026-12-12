@@ -31,15 +31,30 @@ per-optimization-mode key, so a cache hit reuses the compiled BoringSSL,
 lsquic, libdeflate, and zlib objects instead of rebuilding them. `benchmark.yml`
 uses the same approach for its candidate and baseline checkouts.
 
+## Dependency updates
+
+[Dependabot](.github/dependabot.yml) checks workflows, the setup-build
+composite, both fuzzing Dockerfiles, both Nix flakes and pre-commit hooks
+weekly. New pull requests go to `Coder-Blue` with the `enhancement` label.
+Keep submodules and maintained Zig dependencies under the
+[fork review policy](docs/dependency_forks.md).
+
+Pin external actions to the full commit SHA and annotate each with its
+exact release tag. ClusterFuzzLite publishes only `v1` for both Docker
+actions. Verify each tag against its upstream commit during review.
+The offline lint check validates coverage and pin format.
+
 ## Lint
 
 The lint job installs Zig 0.17.1 directly instead of entering the Nix
-development shell, and uses the runner's ripgrep for the convention scan
-(installing it only if absent). It runs:
+development shell and ensures ripgrep and PyYAML are installed. It runs
+the following checks.
 
 ```sh
-zig fmt --check build.zig src examples tests fuzz
+zig fmt --check build.zig build.zig.zon builds src examples tests fuzz
+/usr/bin/python3 scripts/actions_inventory_complete.py
 sh scripts/check_conventions.sh
+sh scripts/check_protocol_imports.sh
 sh scripts/check_dependency_forks.sh
 sh scripts/check_release_version.sh
 sh scripts/check_docs.sh
@@ -210,7 +225,7 @@ refer only to the separate C/C++ dependency checks described above.
 The Autobahn job builds `autobahn_server` in `safe` mode and runs the base
 protocol cases plus twelve compression batches sequentially through the pinned
 [`farbenbuilds/autobahn-action`](https://github.com/farbenbuilds/autobahn-action)
-commit `21063a3c9e3094f1595674c26cf01ce10c9dee64` (v1.0.1). Each step starts a
+commit `234f2675ac7b8cc94e78e1503965e5013639ee37` (v1.0.2). Each step starts a
 fresh server, waits for a WebSocket handshake on port 9001, and runs the
 digest-pinned
 `crossbario/autobahn-testsuite:0.8.2@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074`

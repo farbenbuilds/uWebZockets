@@ -1,0 +1,36 @@
+version: 2
+# Maintained forks require coordinated pin and ledger updates under docs/dependency_forks.md.
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/setup-build
+    schedule:
+      interval: weekly
+    assignees: [Coder-Blue]
+    labels: [enhancement]
+
+  - package-ecosystem: docker
+    directories:
+      - /.clusterfuzzlite
+      - /oss-fuzz
+    schedule:
+      interval: weekly
+    assignees: [Coder-Blue]
+    labels: [enhancement]
+
+  - package-ecosystem: nix
+    directories:
+      - /
+      - /scripts/http3_compliance
+    schedule:
+      interval: weekly
+    assignees: [Coder-Blue]
+    labels: [enhancement]
+
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    assignees: [Coder-Blue]
+    labels: [enhancement]
