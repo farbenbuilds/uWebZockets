@@ -42,9 +42,9 @@ frames, spec grounding, proof, adversarial review, and measured paths.
   `position` parameter.
 - `src/ws/utf8.zig`: incremental `State`/`validate_chunk`/`is_complete` with
   overlong, surrogate, and U+10FFFF boundary rejection.
-- `src/ws/deflate.zig` uses Tachyon for 15-bit sends, empty messages and
-  8-15 bit client inflation. Use preinitialized raw zlib streams for
-  nonempty 9-14 bit sends because stored blocks can exceed the queue.
+- `src/ws/deflate.zig` uses Tachyon for the scratch bound, sync tail and
+  8-15 bit client inflation. Reset preinitialized raw zlib streams for
+  nonempty 9-15 bit sends. Emit one zero byte for empty messages.
   Preserve bounded libdeflate decoding with exact consumption for the
   RFC 7692 section 7.2.3.4 BFINAL form.
 - `src/ws/stream.zig`, `src/ws/native_stream.zig`: transport-specialized

@@ -328,10 +328,19 @@ slices remain valid only during the callback.
 
 HTTP/1.1 routes opt into permessage-deflate with `WsBehavior.compression`.
 Both peers use no context takeover. Only the first data frame may set RSV1.
-Tachyon encodes 15-bit server windows and empty messages. For nonempty
-9-14 bit sends, Tachyon 0.1.5 emits stored blocks that can overflow the
-frame or queue even on repetitive data. Each worker instead resets a
-preinitialized raw zlib stream for the negotiated window.
+Each worker resets a preinitialized raw zlib stream for every nonempty
+send. All server windows use compression level 6. Windows 9–14 keep
+memLevel 8. The default 15-bit window uses memLevel 5 to reduce the hash
+table cleared on reset from 64 KiB to 8 KiB. Smaller blocks can increase
+overhead on large, incompressible messages. Empty messages use the single
+byte `00` left after stripping the sync flush tail.
+
+Tachyon supplies the sync tail and the send scratch bound. For nonempty
+input of size `n`, the bound of `n + floor(n/4) + 1024` covers zlib's
+worst-case block expansion and the final sync flush. On x86_64 Linux,
+replacing the Tachyon encoder storage with the seventh zlib stream reduced
+measured heap requests for one codec context from 1,328,184 to 1,186,040
+bytes, excluding allocator overhead and per-connection buffers.
 
 Tachyon inflates 8-15 bit client windows. For the BFINAL form in RFC 7692
 section 7.2.3.4, a bounded libdeflate decoder checks exact consumption

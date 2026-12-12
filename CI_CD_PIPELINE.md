@@ -231,8 +231,9 @@ The workflow uploads `tests/autobahn/reports/` even when a batch or the
 baseline check fails. The configuration selects groups 1-7 and 9-13 with no
 exclusions. RFC 7692 groups 12 and 13 pass through negotiated
 permessage-deflate with no context takeover in either direction. Unit
-tests also cover bounded zlib sends for 9–14 bit server windows, Tachyon
-at 15 bits and libdeflate decoding of the RFC 7692 BFINAL example.
+tests also cover bounded raw zlib sends for 9–15 bit server windows,
+empty messages, Tachyon inflation and exact libdeflate consumption of
+the RFC 7692 BFINAL example.
 
 ## h1spec compliance
 
