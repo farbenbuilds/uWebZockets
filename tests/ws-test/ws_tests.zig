@@ -1542,3 +1542,31 @@ test "ws review: native masking handles misaligned vector tails at position wrap
         try std.testing.expectEqualSlices(u8, &reference, &direct);
     }
 }
+
+test "ws review: narrow window chat message fits the ring including its frame header" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var message: [32768]u8 = @splat('a');
+    var incoming: [message.len]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(message.len)]u8 = undefined;
+    var queue: [message.len]u8 = undefined;
+    var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+    var ws = WebSocket{
+        .conn = &conn,
+        .behavior = .{ .max_frame_size = message.len, .max_message_size = message.len },
+        .initialized = true,
+        .permessage_deflate = .{ .server_max_window_bits = 9 },
+    };
+    try ws.init_protocol();
+    try ws.send(&message, .text);
+    try std.testing.expectEqualStrings("\xc1\x2f", queue[0..2]);
+    try std.testing.expectEqual(@as(usize, 49), conn.write_len);
+    try std.testing.expectEqualStrings(&message, try ctx.decompress_message_window(queue[2..49], &incoming, 9));
+    conn.write_len = queue.len - 48;
+    try std.testing.expectError(error.WouldBlock, ws.send(&message, .text));
+    try std.testing.expectEqual(queue.len - 48, conn.write_len);
+    conn.write_len -= 1;
+    try ws.send(&message, .text);
+    try std.testing.expectEqual(queue.len, conn.write_len);
+    try std.testing.expectEqualStrings(queue[0..49], queue[queue.len - 49 ..]);
+}
