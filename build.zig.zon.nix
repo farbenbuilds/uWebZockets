@@ -77,11 +77,11 @@ let
       rev = "e09014948172e96666c9f7a450bfcdfde834d7bb";
       hash = "sha256-zCravW7kJR6jpuwYKeKh+6wc9PnvZL6x8VgjEjtHf28=";
     };
-    "tachyon-0.1.5-YdCJDp09BQBkpNJdo2-UDOrda04HCv_szqDOX78S_EMd" = fetchZigGit {
+    "tachyon-0.1.5-YdCJDqpCBQD5GY4Zem_4v-nFBjqktYhJYoW0Jme1R8iI" = fetchZigGit {
       name = "tachyon";
       url = "https://github.com/farbenbuilds/tachyon";
-      rev = "eb44601db2618e284da8d53cc2d058e99f9b5133";
-      hash = "sha256-H79JfqSUVT8e+yNHeJuv/1z+NKK5qXNCcP0Ba6RfxsA=";
+      rev = "4a44c0c4535c28270742f0733d13f817abcb9b3a";
+      hash = "sha256-16+FQtGNwuycqdOEEsZsE37zdf9vRG9LyoGr7GuEmwA=";
     };
     "N-V-__8AAJ2cNgAgfBtAw33Bxfu1IWISDeKKSr3DAqoAysIJ" = fetchzip {
       name = "zlib";

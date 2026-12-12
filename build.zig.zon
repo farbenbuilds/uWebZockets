@@ -6,8 +6,8 @@
     .dependencies = .{
         // farbenbuilds/tachyon 0.1.5, including its staged RFC 6455 parser.
         .tachyon = .{
-            .url = "git+https://github.com/farbenbuilds/tachyon#eb44601db2618e284da8d53cc2d058e99f9b5133",
-            .hash = "tachyon-0.1.5-YdCJDp09BQBkpNJdo2-UDOrda04HCv_szqDOX78S_EMd",
+            .url = "git+https://github.com/farbenbuilds/tachyon#4a44c0c4535c28270742f0733d13f817abcb9b3a",
+            .hash = "tachyon-0.1.5-YdCJDqpCBQD5GY4Zem_4v-nFBjqktYhJYoW0Jme1R8iI",
         },
 
         // farbenbuilds/libxev — downstream integration branch uwz/zig-0.17.
