@@ -735,15 +735,20 @@ test "static sidecars: exact 1024-byte candidate bound does not truncate source 
         defer fixture.deinit();
         var path: [1024]u8 = @splat('a');
         for (0..4) |index| path[index * 201 + 200] = '/';
-        try fixture.tmp.dir.createDirPath(std.testing.io, path[0..803]);
+        // Darwin needs room for a trailing NUL even for the 1024-byte candidate.
+        const parent_path = path[0..803];
+        try fixture.tmp.dir.createDirPath(std.testing.io, parent_path);
+        const parent = try fixture.tmp.dir.openDir(std.testing.io, parent_path, .{});
+        defer parent.close(std.testing.io);
+        const leaf_start = parent_path.len + 1;
         const length: usize = if (fits) 1021 else 1022;
         @memcpy(path[length - 4 .. length], ".txt");
-        try create_file(fixture.tmp.dir, path[0..length], identity, timestamp);
+        try create_file(parent, path[leaf_start..length], identity, timestamp);
         if (fits) {
             var candidate: [1024]u8 = undefined;
             @memcpy(candidate[0..length], path[0..length]);
             @memcpy(candidate[length..], ".gz");
-            try create_file(fixture.tmp.dir, &candidate, gzip, timestamp);
+            try create_file(parent, candidate[leaf_start..], gzip, timestamp);
         }
         var request = request_for("GET", path[0..length], "gzip,identity;q=0");
         var capture = FileCapture{};
