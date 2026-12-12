@@ -29,26 +29,14 @@ static void smoke_log(const char *message)
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, (DWORD) strlen(message), &written, NULL);
 }
 
-static DWORD WINAPI report_timeout(void *unused)
-{
-    (void) unused;
-    smoke_log("C smoke timeout after 60 seconds\n");
-    return 0;
-}
+enum { smoke_timeout_ms = 60000, smoke_timeout_exit = 124 };
 
 /* The standalone process exits with main, including on assertion failures. */
 static DWORD WINAPI watchdog(void *unused)
 {
     (void) unused;
-    Sleep(60000);
-
-    /* Bound the diagnostic wait even if stderr is a full pipe. */
-    HANDLE reporter = CreateThread(NULL, 0, report_timeout, NULL, 0, NULL);
-    if (reporter != NULL) {
-        WaitForSingleObject(reporter, 1000);
-        CloseHandle(reporter);
-    }
-    TerminateProcess(GetCurrentProcess(), 124);
+    Sleep(smoke_timeout_ms);
+    TerminateProcess(GetCurrentProcess(), smoke_timeout_exit);
     return 0;
 }
 #define smoke_phase(name) smoke_log("C smoke phase: " name "\n")
@@ -126,11 +114,10 @@ int main(void)
 #ifdef _WIN32
     SOCKET client = INVALID_SOCKET;
     WSADATA wsa_data;
+    const ULONGLONG started = GetTickCount64();
     HANDLE timer = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
-    if (timer == NULL) {
-        smoke_log("C smoke watchdog creation failed\n");
+    if (timer == NULL)
         return 101;
-    }
     CloseHandle(timer);
     smoke_phase("startup");
     if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0)
@@ -258,5 +245,10 @@ int main(void)
     smoke_phase("destroy");
     if (uwz_app_destroy(&app) != UWZ_OK || app != NULL)
         return 17;
+#ifdef _WIN32
+    /* Reject late success even if the watchdog has not been scheduled. */
+    if (GetTickCount64() - started >= smoke_timeout_ms)
+        return smoke_timeout_exit;
+#endif
     return 0;
 }
