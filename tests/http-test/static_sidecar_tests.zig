@@ -26,6 +26,7 @@ const ProbeIo = struct {
     refuse_readable_sidecar: bool = false,
     forbidden_readable_opens: usize = 0,
     closes: usize = 0,
+    force_dir_kind: ?std.Io.File.Kind = null,
     dir_opens: usize = 0,
     dir_closes: usize = 0,
     reads: usize = 0,
@@ -43,6 +44,7 @@ const ProbeIo = struct {
     fn init() ProbeIo {
         var table = std.testing.io.vtable.*;
         table.dirOpenDir = open_dir;
+        table.dirStat = stat_dir;
         table.dirClose = close_dirs;
         table.dirOpenFile = open_file;
         table.dirStatFile = stat_path;
@@ -65,6 +67,13 @@ const ProbeIo = struct {
         const opened = try state.base.vtable.dirOpenDir(state.base.userdata, dir, path, options);
         state.dir_opens += 1;
         return opened;
+    }
+
+    fn stat_dir(context: ?*anyopaque, dir: std.Io.Dir) std.Io.Dir.StatError!std.Io.Dir.Stat {
+        const state = get(context);
+        var metadata = try state.base.vtable.dirStat(state.base.userdata, dir);
+        if (state.force_dir_kind) |kind| metadata.kind = kind;
+        return metadata;
     }
 
     fn close_dirs(context: ?*anyopaque, dirs: []const std.Io.Dir) void {
@@ -712,20 +721,78 @@ test "static sidecars: symlink components and encoded traversal stay confined" {
     try create_file(fixture.tmp.dir, "real/asset.txt", identity, timestamp);
     try create_file(fixture.tmp.dir, "real/asset.txt.gz", gzip, timestamp);
     try fixture.tmp.dir.symLink(std.testing.io, "real", "linked", .{ .is_directory = true });
+    try expect_confined(&fixture, "linked/asset.txt");
+}
+
+test "static sidecars: source leaf symlink stays confined" {
+    var fixture = Fixture{};
+    try fixture.init(true);
+    defer fixture.deinit();
+    try fixture.tmp.dir.createDirPath(std.testing.io, "real");
+    try create_file(fixture.tmp.dir, "real/asset.txt", identity, timestamp);
+    try create_file(fixture.tmp.dir, "real/asset.txt.gz", gzip, timestamp);
     try fixture.tmp.dir.symLink(std.testing.io, "real/asset.txt", "source-link.txt", .{});
-    for ([_][]const u8{ "linked/asset.txt", "source-link.txt", "%2e%2e/outside", "real/%2e%2e/asset.txt" }) |path| {
-        var request = request_for("GET", path, "gzip,identity;q=0");
-        var capture = FileCapture{};
-        defer close_capture(&capture);
-        var output = response.Response{ .target = .{ .http3 = capture.target(true) } };
-        const result = fixture.files.serve(&request, &output);
-        if (result) |_| return error.UnexpectedConfinementSuccess else |err| {
-            try std.testing.expect(err == error.NotDir or err == error.SymLinkLoop or err == error.InvalidStaticPath);
-        }
-        try std.testing.expectEqual(@as(usize, 0), capture.file_calls);
-        try std.testing.expectEqual(fixture.effects.opens, fixture.effects.closes);
+    try expect_confined(&fixture, "source-link.txt");
+    try expect_confined(&fixture, "%2e%2e/outside");
+    try expect_confined(&fixture, "real/%2e%2e/asset.txt");
+}
+
+fn expect_confined(fixture: *Fixture, path: []const u8) !void {
+    var request = request_for("GET", path, "gzip,identity;q=0");
+    var capture = FileCapture{};
+    defer close_capture(&capture);
+    var output = response.Response{ .target = .{ .http3 = capture.target(true) } };
+    const result = fixture.files.serve(&request, &output);
+    if (result) |_| return error.UnexpectedConfinementSuccess else |err| {
+        try std.testing.expect(err == error.NotDir or err == error.SymLinkLoop or err == error.InvalidStaticPath);
+    }
+    try std.testing.expectEqual(@as(usize, 0), capture.file_calls);
+    try std.testing.expectEqual(fixture.effects.opens, fixture.effects.closes);
+    try std.testing.expectEqual(@as(usize, 0), fixture.effects.gzip_probes + fixture.effects.br_probes);
+}
+
+test "static sidecars: Windows inspects the opened parent before looking up a missing leaf" {
+    if (builtin.os.tag != .windows) return;
+    var fixture = Fixture{};
+    try fixture.init(true);
+    defer fixture.deinit();
+    try fixture.tmp.dir.createDirPath(std.testing.io, "real");
+    var request = request_for("GET", "real/missing.txt", "gzip,identity;q=0");
+    var capture = FileCapture{};
+    defer close_capture(&capture);
+    var output = response.Response{ .target = .{ .http3 = capture.target(true) } };
+    try std.testing.expectError(error.FileNotFound, fixture.files.serve(&request, &output));
+    try create_file(fixture.tmp.dir, "asset.txt", identity, timestamp);
+    fixture.effects.fault_suffix = ".txt";
+    var leaf = request_for("GET", "asset.txt", "gzip,identity;q=0");
+    for ([_]std.Io.File.Kind{ .sym_link, .unknown }) |kind| {
+        fixture.effects.force_path_kind = kind;
+        try std.testing.expectError(error.SymLinkLoop, fixture.files.serve(&leaf, &output));
+        fixture.effects.force_dir_kind = kind;
+        try std.testing.expectError(error.SymLinkLoop, fixture.files.serve(&request, &output));
     }
     try std.testing.expectEqual(@as(usize, 0), fixture.effects.gzip_probes + fixture.effects.br_probes);
+}
+
+test "static sidecars: Windows rejects only unrepresentable suffixes on BadPathName" {
+    if (builtin.os.tag != .windows) return;
+    var fixture = Fixture{};
+    try fixture.init(true);
+    defer fixture.deinit();
+    const long: [255]u8 = @splat('x');
+    const fits = "éé" ++ @as([250]u8, @splat('x'));
+    try create_file(fixture.tmp.dir, &long, identity, timestamp);
+    try create_file(fixture.tmp.dir, fits, identity, timestamp);
+    fixture.effects.fail_preflight = error.BadPathName;
+    var request = request_for("GET", fits, "gzip,identity;q=0");
+    var capture = FileCapture{};
+    defer close_capture(&capture);
+    var output = response.Response{ .target = .{ .http3 = capture.target(true) } };
+    try std.testing.expectError(error.BadPathName, fixture.files.serve(&request, &output));
+    request = request_for("GET", &long, "gzip,identity;q=0");
+    try fixture.files.serve(&request, &output);
+    try expect_status(&capture, "406 Not Acceptable");
+    try std.testing.expectEqual(@as(usize, 0), fixture.effects.reads);
 }
 
 test "static sidecars: exact 1024-byte candidate bound does not truncate source paths" {
