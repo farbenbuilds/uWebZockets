@@ -167,6 +167,8 @@ test "iocp-retire: closing inside accept disarms the listener and EOF releases o
     var state = Reuse{ .event_loop = &event_loop, .server = &server };
     server = try tcp.init_server("127.0.0.1", 0, Reuse.accepted, &state);
     defer tcp.deinit_server(&server);
+    var transferred = false;
+    errdefer if (!transferred) tcp.close_socket(xev.tcp_fd(server.listener));
     const port = try tcp.listener_port(&server);
     const address = sockaddr.in{
         .port = std.mem.nativeToBig(u16, port),
@@ -178,6 +180,7 @@ test "iocp-retire: closing inside accept disarms the listener and EOF releases o
     if (connect(@intFromPtr(fd), @ptrCast(&address), @sizeOf(sockaddr.in)) != 0) return error.ConnectFailed;
     if (shutdown(@intFromPtr(fd), 1) != 0) return error.ShutdownFailed;
     tcp.accept_start(&server, &event_loop);
+    transferred = true;
     try loop.run(&event_loop);
     try std.testing.expect(server.close_complete);
     try std.testing.expect(server.accept_completion.state() == .dead);
