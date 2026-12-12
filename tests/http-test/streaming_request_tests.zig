@@ -290,6 +290,27 @@ test "streaming request: baseline response error memberships stay compatible" {
     const allowed: FileErrors = error.BodyNotAllowed;
     try std.testing.expectEqualStrings("BodyNotAllowed", @errorName(allowed));
     const members = @typeInfo(FileErrors).error_set.error_names.?;
-    try std.testing.expectEqual(@as(usize, 11), members.len);
+    const common = [_][]const u8{
+        "ResponseAlreadyStarted",
+        "BodyNotAllowed",
+        "InvalidStatus",
+        "InvalidHeaders",
+        "ZeroCopyUnavailable",
+    };
+    const kernel = [_][]const u8{
+        "FileBodyAlreadyActive",
+        "BufferOverflow",
+        "ConnectionClosed",
+        "WouldBlock",
+        "TlsUnavailable",
+        "TlsWriteFailed",
+    };
+    const expected = if (support.zero_copy.kernel_send_supported) common ++ kernel else common;
+    try std.testing.expectEqual(expected.len, members.len);
+    for (expected) |name| {
+        for (members) |member| {
+            if (std.mem.eql(u8, name, member)) break;
+        } else return error.MissingSendFileError;
+    }
     for (members) |member| try std.testing.expect(!std.mem.eql(u8, member, "BodyNotComplete"));
 }
