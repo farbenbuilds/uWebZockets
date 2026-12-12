@@ -15,7 +15,10 @@ def workflow(name):
 
 
 def publish_requires_native_runtimes():
-    jobs = workflow("publish")["jobs"]
+    publish = workflow("publish")
+    require(publish["on"] == {"push": {"tags": ["v*"]}},
+            "publish must run on v* tag pushes")
+    jobs = publish["jobs"]
     release = jobs["release"]
     condition = "needs.metadata.outputs.release == 'true'"
     require(release["if"] == condition, "release must honor failed dependencies")
@@ -26,8 +29,8 @@ def publish_requires_native_runtimes():
                 and gate["needs"] == "metadata" and gate["if"] == condition,
                 f"{platform} workflow must run on matching release tags")
         native = workflow(platform)
-        require(set(native["on"]) == {"pull_request", "workflow_dispatch", "workflow_call"},
-                f"{platform} must support PR, manual and reusable runs without a second tag trigger")
+        require(native["on"] == {"pull_request": "", "workflow_dispatch": "", "workflow_call": ""},
+                f"{platform} requires unrestricted PR, manual and reusable triggers")
         runtime = native["jobs"]["runtime_tests"]
         require(runtime["runs-on"] == runner and "if" not in runtime
                 and "continue-on-error" not in runtime, f"require native {runner} tests")

@@ -12,7 +12,8 @@ it is not a proof that all memory or security defects are absent.
 | `lint.yml` | pushes and pull requests to `main`, manual | `Linting` | Zig formatting and repository conventions |
 | `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
-| `windows.yml` | manual, reusable from matching release tags | — | Native `x86_64-windows-gnu` safe compilation and static-library build; the runtime suite is a manual follow-up gate |
+| `windows.yml` | pull requests, manual, reusable from matching release tags | — | Native `windows-2025` safe compilation, fast static-library build, and full runtime suite |
+| `macos.yml` | pull requests, manual, reusable from matching release tags | — | Full native runtime suite on `macos-latest` |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
@@ -273,13 +274,13 @@ ARM64 macOS safe test graph on Linux, including the Protobuf and gRPC suites.
 Releases distribute source tags. Consumers use `zig fetch` so their own
 toolchain builds the pinned dependencies.
 
-The reusable Windows workflow runs separately on `windows-2025`. It installs
-the exact Zig release and compiles the safe test and C ABI graph plus the fast
-static libraries. The native runtime job is retained as a manual follow-up:
-libxev IOCP currently reports `INVALID_HANDLE`/`NOT_FOUND` when a test loop
-cancels a pending socket operation, so the job is not a 2.5.0 release blocker.
-Windows remains compile-checked in the support claim; no Windows binaries are
-published.
+The native workflows install the pinned Zig release and run the full
+`zig build test --summary all` suite on `macos-latest` and `windows-2025`.
+A separate Windows job compiles the safe test and C ABI graph and builds
+the fast static libraries. Both workflows run on pull requests to any
+branch and support manual dispatch. Publish calls them for matching release
+tags. Platform support claims still require successful native runs on the
+release commit. Windows binaries are not published.
 
 The 1.9.0 work removes both runtime blockers. The pinned libxev fork carries
 XEV-001, which clears `internal_accept_socket` on the success and error paths,
@@ -392,9 +393,10 @@ tags run the five standard verification jobs.
    parsers, UDP metadata and GRO boundaries, and Protobuf and gRPC framing. It
    fetches the public tag through Zig and compares the resolved commit and
    filtered package hash with the release checkout. Separate jobs run the
-   reusable Windows compile and runtime checks and build the default native Nix
-   package with the committed lock file. Release creation waits for all seven
-   verification jobs to pass.
+   reusable Windows compile and runtime checks, run the native macOS suite,
+   and build the default native Nix package with the committed lock file.
+   Release creation requires every dependency to pass, including both
+   native workflows.
 3. The release job enters the `Publish` environment, extracts the matching
    changelog section, and creates or updates the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are
