@@ -1202,10 +1202,15 @@ const WindowsPeer = struct {
         const fd = xev.tcp_fd(socket);
         errdefer support.tcp.close_socket(fd);
         try socket.bind(address);
+        return .{ .socket = socket, .port = try local_port(socket) };
+    }
+
+    fn local_port(socket: xev.TCP) !u16 {
+        const fd = xev.tcp_fd(socket);
         var bound: std.os.windows.ws2_32.sockaddr.in = undefined;
         var len: c_int = @sizeOf(@TypeOf(bound));
         if (c.getsockname(@intFromPtr(fd), @ptrCast(&bound), &len) != 0) return error.GetSockNameFailed;
-        return .{ .socket = socket, .port = std.mem.bigToNative(u16, bound.port) };
+        return std.mem.bigToNative(u16, bound.port);
     }
 };
 
@@ -1230,7 +1235,7 @@ const DrainCapture = struct {
     fn expect_failure(capture: DrainCapture, kind: client.FailureKind) !void {
         try std.testing.expectEqual(1, capture.calls);
         try std.testing.expect(capture.retained);
-        try std.testing.expectEqual(kind, capture.kind.?);
+        try std.testing.expectEqual(@as(?client.FailureKind, kind), capture.kind);
         try std.testing.expectEqual(1, capture.owner.free_count);
         try std.testing.expectEqual(0, capture.owner.inflight);
     }
@@ -1251,9 +1256,16 @@ test "client IOCP retains a pending receive through cancellation" {
     while (slot.phase != .teardown and slot.active) try loop.run(.once);
     const pending = slot.read_active and slot.read_cancel_active and !slot.write_active;
     const retained = !slot.close_complete and instance.free_count == 0 and capture.calls == 0;
+    // The cancellation callback runs before the receive packet is dequeued.
+    try loop.run(.once);
+    const waiting = !slot.read_cancel_active and slot.read_active and !slot.close_complete and
+        instance.free_count == 0 and capture.calls == 0;
+    const port = WindowsPeer.local_port(slot.socket);
     try instance.run();
     try std.testing.expect(pending);
     try std.testing.expect(retained);
+    try std.testing.expect(waiting);
+    try std.testing.expect(try port != 0);
     try capture.expect_failure(.timeout);
 }
 
