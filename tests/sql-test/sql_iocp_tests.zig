@@ -56,6 +56,24 @@ fn unexpected_complete(_: *anyopaque, _: usize, _: sql.QueryOutcome) void {
 }
 
 const Stage = enum { connect, startup };
+const timeout_ms = 2000;
+
+fn drain(conn: *Connection, deadline: u64) !void {
+    while (conn.phase != .dormant) {
+        if (conn.options.scheduler.current_time_ms() >= deadline) return error.DrainTimeout;
+        try conn.options.loop.xev_loop.run(.no_wait);
+    }
+}
+
+fn stop_on_error(conn: *Connection) void {
+    if (conn.phase == .dormant) return;
+    conn.stop(error.ConnectionClosed);
+    drain(conn, conn.options.scheduler.current_time_ms() + timeout_ms) catch |err| {
+        // IOCP may still own OVERLAPPED storage in this stack frame.
+        std.log.err("SQL IOCP cleanup failed before socket retirement: {}", .{err});
+        std.process.exit(1);
+    };
+}
 
 fn check_stop(stage: Stage, key: ?sql.connection.CancelKey) !void {
     var event_loop = try loop.init();
@@ -83,8 +101,9 @@ fn check_stop(stage: Stage, key: ?sql.connection.CancelKey) !void {
             .complete = unexpected_complete,
             .cancel_key = key,
         });
+        errdefer stop_on_error(&conn);
         const fd = xev.tcp_fd(conn.socket);
-        const deadline = scheduler.current_time_ms() + 2000;
+        const deadline = scheduler.current_time_ms() + timeout_ms;
         while (stage == .startup and conn.connect_active) {
             if (scheduler.current_time_ms() >= deadline) return error.ConnectTimeout;
             try event_loop.xev_loop.run(.no_wait);
@@ -97,10 +116,7 @@ fn check_stop(stage: Stage, key: ?sql.connection.CancelKey) !void {
             .connect => conn.connect_active and conn.connect_cancel_active,
             .startup => conn.read_active and conn.read_cancel_active and conn.write_active and conn.write_cancel_active,
         };
-        while (conn.phase != .dormant) {
-            if (scheduler.current_time_ms() >= deadline) return error.DrainTimeout;
-            try event_loop.xev_loop.run(.no_wait);
-        }
+        try drain(&conn, deadline);
         try std.testing.expect(try open);
         try std.testing.expect(pending);
         try std.testing.expect(armed);
