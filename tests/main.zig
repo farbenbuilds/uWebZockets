@@ -30,6 +30,7 @@ comptime {
     _ = @import("core-test/datagram_ring_tests.zig");
     _ = @import("observability-test/dev_log_tests.zig");
     _ = @import("core-test/core_tests.zig");
+    if (@import("builtin").os.tag == .windows) _ = @import("core-test/iocp_tests.zig");
     _ = @import("core-test/connection_parking_tests.zig");
     _ = @import("fuzz-test/fuzz_main.zig");
     _ = @import("http-test/multipart_large_tests.zig");

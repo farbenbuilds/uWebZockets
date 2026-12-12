@@ -2711,15 +2711,17 @@ fn on_read_complete(
             log.warn("read error: {}", .{err});
         }
         close_connection(conn);
-        release_closed_connection(conn);
         return .disarm;
     };
 
     if (bytes_read == 0) {
         close_connection(conn);
-        release_closed_connection(conn);
         return .disarm;
     }
+
+    const release = conn.on_close_cb;
+    if (builtin.os.tag == .windows) conn.on_close_cb = null;
+    defer if (builtin.os.tag == .windows) finish_iocp_dispatch(conn, release);
 
     const now = std.Io.Clock.now(.awake, conn.io);
     conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
@@ -2732,10 +2734,7 @@ fn on_read_complete(
         conn.route_decrypted_data(data);
     }
 
-    if (conn.closing or conn.close_when_drained) {
-        release_closed_connection(conn);
-        return .disarm;
-    }
+    if (conn.closing or conn.close_when_drained) return .disarm;
     if (conn.dispatch_suspended or conn.streaming_read_capacity() == 0) return .disarm;
     conn.read_active = true;
     return .rearm;
@@ -2766,15 +2765,17 @@ fn on_write_complete(
     const written = result catch |err| {
         log.warn("write error: {}", .{err});
         close_connection(conn);
-        release_closed_connection(conn);
         return .disarm;
     };
 
     if (written == 0 or written > conn.write_in_flight_len) {
         close_connection(conn);
-        release_closed_connection(conn);
         return .disarm;
     }
+
+    const release = conn.on_close_cb;
+    if (builtin.os.tag == .windows) conn.on_close_cb = null;
+    defer if (builtin.os.tag == .windows) finish_iocp_dispatch(conn, release);
 
     const now = std.Io.Clock.now(.awake, conn.io);
     conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
@@ -2932,12 +2933,6 @@ pub fn close_connection(conn: *TcpConnection) void {
     }
 
     if (builtin.os.tag == .windows) {
-        close_socket(xev.tcp_fd(conn.socket));
-        conn.close_complete = true;
-        // IOCP drops callbacks for completions canceled before submission;
-        // those flags would otherwise keep the slot out of the pool forever.
-        if (conn.read_completion.state() != .active) conn.read_active = false;
-        if (conn.write_completion.state() != .active) conn.is_writing = false;
         release_closed_connection(conn);
         return;
     }
@@ -3036,11 +3031,26 @@ fn on_sleep_expired_slot(ctx: *anyopaque) void {
     }
 }
 
-/// Returns a fully closed connection to its owning fixed-capacity pool.
+// Dispatch holds the pool callback on the stack so inline close cannot recycle
+// the connection while a handler still owns its buffers.
+fn finish_iocp_dispatch(conn: *TcpConnection, release: ?CloseCallback) void {
+    conn.on_close_cb = release;
+    if (conn.closing) release_closed_connection(conn);
+}
+
+/// Retires the socket before returning the connection to its owning pool.
 pub fn release_closed_connection(conn: *TcpConnection) void {
-    if (!conn.closing or !conn.close_complete) return;
+    if (!conn.closing) return;
     if (conn.read_active or conn.is_writing) return;
     if (conn.read_cancel_active or conn.write_cancel_active) return;
+    if (builtin.os.tag == .windows) {
+        // CancelIoEx and the target result both need a live socket.
+        if (!conn.close_complete) {
+            close_socket(xev.tcp_fd(conn.socket));
+            conn.close_complete = true;
+        }
+    }
+    if (!conn.close_complete) return;
 
     const callback = conn.on_close_cb orelse return;
     const pool = conn.pool_ptr orelse return;
@@ -3381,14 +3391,13 @@ pub fn close_server(server: *TcpServer, loop: *Loop) void {
             loop.get_xev_loop(),
             &server.accept_completion,
             &server.accept_cancel_completion,
-            void,
-            null,
+            TcpServer,
+            server,
             on_accept_cancel_complete,
         );
     }
     if (builtin.os.tag == .windows) {
-        close_socket(xev.tcp_fd(server.listener));
-        server.close_complete = true;
+        finish_iocp_listener_close(server);
         return;
     }
     server.listener.close(
@@ -3407,8 +3416,16 @@ pub fn deinit_server(server: *TcpServer) void {
     server.accept_retry_timer.deinit();
 }
 
+// IOCP marks each completion dead immediately before invoking its callback.
+fn finish_iocp_listener_close(server: *TcpServer) void {
+    if (server.close_complete or server.accept_completion.state() == .active) return;
+    if (server.accept_cancel_completion.state() == .active) return;
+    close_socket(xev.tcp_fd(server.listener));
+    server.close_complete = true;
+}
+
 fn on_accept_cancel_complete(
-    _: ?*void,
+    user_data: ?*TcpServer,
     _: *xev.Loop,
     _: *xev.Completion,
     result: xev.CancelError!void,
@@ -3416,6 +3433,7 @@ fn on_accept_cancel_complete(
     _ = result catch |err| {
         if (err != error.NotFound) log.debug("accept cancel error: {}", .{err});
     };
+    if (builtin.os.tag == .windows) finish_iocp_listener_close(user_data.?);
     return .disarm;
 }
 
@@ -3429,20 +3447,24 @@ fn on_accept_complete(
 
     const server = user_data.?;
     const accepted_socket = result catch |err| {
-        if (server.closing) return .disarm;
-        return accept_failed(server, loop, err);
+        if (!server.closing) return accept_failed(server, loop, err);
+        if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
+        return .disarm;
     };
 
     server.accept_fail_streak = 0;
 
     if (server.closing) {
+        // AcceptEx can win cancellation and transfer a live socket.
         close_unregistered_socket(accepted_socket);
+        if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
         return .disarm;
     }
 
     request_quickack(xev.tcp_fd(accepted_socket));
     set_nodelay(xev.tcp_fd(accepted_socket));
     server.on_connection(accepted_socket, server.user_data);
+    if (builtin.os.tag == .windows and server.closing) return .disarm;
     return .rearm;
 }
 
