@@ -29,6 +29,10 @@ def check_coverage(actions):
         required = expected.pop(ecosystem)
         require(set(directories) == required, f"{ecosystem} must cover {sorted(required)}")
         require(update["schedule"]["interval"] == "weekly", f"{ecosystem} must run weekly")
+        if "open-pull-requests-limit" in update:
+            limit = update["open-pull-requests-limit"]
+            require(type(limit) is int and limit > 0,
+                    f"{ecosystem} open-pull-requests-limit must be a positive integer")
         require(update["assignees"] == ["Coder-Blue"], f"wrong {ecosystem} assignee")
         require(update["labels"] == ["enhancement"], f"wrong {ecosystem} label")
     require(not expected, f"missing coverage for {sorted(expected)}")
