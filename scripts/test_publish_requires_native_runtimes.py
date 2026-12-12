@@ -63,7 +63,41 @@ def test_native_commands():
     print(f"rejected {len(cases)} invalid native commands")
 
 
+def test_windows_sql_iocp():
+    full = {"shell": "pwsh", "run": "zig build test --summary all --test-timeout 120s"}
+    command = "zig build test-unit -Dsql=true -Dtest-filter=sql-iocp --summary all --test-timeout 120s"
+    sql = {"shell": "pwsh", "run": command}
+    cases = {
+        "missing": [full],
+        "before full suite": [sql, full],
+        "duplicate": [full, sql, sql],
+        "wrong shell": [full, dict(sql, shell="bash")],
+        "conditional": [full, {**sql, "if": "false"}],
+        "ignored": [full, {**sql, "continue-on-error": "true"}],
+        "disabled": [full, dict(sql, run=command.replace("sql=true", "sql=false"))],
+        "wrong filter": [full, dict(sql, run=command.replace("sql-iocp", "smoke"))],
+        "compile only": [full, dict(sql, run=command.replace("test-unit", "test-compile"))],
+        "changed timeout": [full, dict(sql, run=command.replace("120s", "121s"))],
+    }
+    workflows = {key: policy.workflow(key) for key in ("publish", "windows", "macos")}
+    missed = []
+    for case, steps in cases.items():
+        workflows["windows"]["jobs"]["runtime_tests"]["steps"] = steps
+        with patch.object(policy, "workflow", workflows.__getitem__):
+            try:
+                policy.publish_requires_native_runtimes()
+            except SystemExit as error:
+                if str(error) != "publish_requires_native_runtimes: windows must run SQL IOCP after the full suite":
+                    raise
+                continue
+        missed.append(case)
+    if missed:
+        raise SystemExit(f"accepted invalid Windows SQL IOCP steps {missed}")
+    print(f"rejected {len(cases)} invalid Windows SQL IOCP steps")
+
+
 if __name__ == "__main__":
     test_native_events()
     test_native_commands()
+    test_windows_sql_iocp()
     policy.publish_requires_native_runtimes()

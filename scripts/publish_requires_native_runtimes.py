@@ -37,9 +37,17 @@ def publish_requires_native_runtimes():
         command = "zig build test --summary all"
         if platform == "windows":
             command += " --test-timeout 120s"
-        require(any(step.get("run") == command
-                    and "if" not in step and "continue-on-error" not in step
-                    for step in runtime["steps"]), f"{platform} must run the full test suite")
+        steps = runtime["steps"]
+        full = next((i for i, step in enumerate(steps) if step.get("run") == command
+                     and "if" not in step and "continue-on-error" not in step), None)
+        require(full is not None, f"{platform} must run the full test suite")
+        if platform == "windows":
+            sql = "zig build test-unit -Dsql=true -Dtest-filter=sql-iocp --summary all --test-timeout 120s"
+            matches = [i for i, step in enumerate(steps) if step.get("run") == sql]
+            require(len(matches) == 1 and matches[0] > full
+                    and steps[matches[0]].get("shell") == "pwsh"
+                    and "if" not in steps[matches[0]] and "continue-on-error" not in steps[matches[0]],
+                    "windows must run SQL IOCP after the full suite")
     print("publish_requires_native_runtimes: Windows and macOS required")
 
 
