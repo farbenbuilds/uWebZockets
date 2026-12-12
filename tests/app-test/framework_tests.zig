@@ -248,12 +248,18 @@ test "framework: static files parse ranges and map MIME types" {
 
 test "framework: static file handler serves a bounded range" {
     const StaticFiles = support.static_files.static_files(2048);
-    var files = try StaticFiles.init(std.testing.io, ".", .{});
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = "0123456789abcdef-more";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "asset.txt", .data = bytes });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    var files = try StaticFiles.init(std.testing.io, root, .{});
     defer files.deinit();
 
     var request = Request{ .method = "GET" };
     request.route_param_names[0] = "path";
-    request.route_param_values[0] = "LICENSE";
+    request.route_param_values[0] = "asset.txt";
     request.route_param_count = 1;
     request.header_names[0] = "Range";
     request.header_values[0] = "bytes=0-15";
@@ -264,11 +270,15 @@ test "framework: static file handler serves a bounded range" {
     try files.serve(&request, &response);
     try std.testing.expectEqualStrings("206 Partial Content", capture.status);
     try std.testing.expectEqual(@as(usize, 16), capture.body_len);
-    try std.testing.expect(std.mem.indexOf(
-        u8,
-        capture.headers[0..capture.headers_len],
-        "Content-Range: bytes 0-15/1063",
-    ) != null);
+    try std.testing.expectEqualStrings(bytes[0..16], capture.body[0..capture.body_len]);
+    var lines = std.mem.splitSequence(u8, capture.headers[0..capture.headers_len], "\r\n");
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "Content-Range:")) continue;
+        const expected = std.fmt.comptimePrint("Content-Range: bytes 0-15/{d}", .{bytes.len});
+        try std.testing.expectEqualStrings(expected, line);
+        return;
+    }
+    return error.MissingContentRange;
 }
 
 test "framework: cluster queue preserves bounded message order" {
