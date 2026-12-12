@@ -277,8 +277,19 @@ the matching `builds/` module if upstream added or removed a translation unit.
 5. Pass ASan/UBSan/leak, MemorySanitizer, Smith fuzz, OSS-Fuzz object/smoke,
    Autobahn, h1spec, and HTTP/3 cross-implementation checks on the release
    commit.
-6. Tag the final commit as `v<version>` and push the tag.
-7. Confirm the release notes render the changelog, `scripts/check_package_paths.sh`
+6. Create a signed annotated tag `v<version>` directly on the release merge commit
+   using a signing key registered with GitHub. Before pushing, run
+   `git verify-tag 'v<version>'` locally and confirm that
+   `git rev-parse 'v<version>^{commit}'` returns the merge commit SHA.
+7. Push only the verified tag. Read its object SHA from GitHub's
+   `GET /repos/{owner}/{repo}/git/ref/tags/v<version>` response and fetch
+   `GET /repos/{owner}/{repo}/git/tags/{sha}`. Confirm the tag name and SHA,
+   `verification.verified` is boolean `true`, and the target is the same
+   merge commit. Publication requires all of these checks.
+8. Confirm the release notes render the changelog, `scripts/check_package_paths.sh`
    passes on the release commit, and the tag resolves through `zig fetch` before
    announcing the release. Releases publish source only; there are no archives
    or `SHA256SUMS` to review.
+
+Leave historical tags unchanged. Nonmatching suffixed downstream tags run
+standard verification only and skip publication.
