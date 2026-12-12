@@ -22,6 +22,7 @@ const FileEffects = struct {
         table.dirOpenDir = open_dir;
         table.dirClose = close_dirs;
         table.dirOpenFile = open_file;
+        table.dirStatFile = stat_file;
         table.fileStat = stat;
         table.fileReadPositional = read;
         table.fileClose = close_files;
@@ -53,6 +54,16 @@ const FileEffects = struct {
         return file;
     }
 
+    fn stat_file(
+        context: ?*anyopaque,
+        dir: std.Io.Dir,
+        path: []const u8,
+        options: std.Io.Dir.StatFileOptions,
+    ) std.Io.Dir.StatFileError!std.Io.File.Stat {
+        const state = get(context);
+        return state.base.vtable.dirStatFile(state.base.userdata, dir, path, options);
+    }
+
     fn stat(context: ?*anyopaque, file: std.Io.File) std.Io.File.StatError!std.Io.File.Stat {
         const state = get(context);
         return state.base.vtable.fileStat(state.base.userdata, file);
@@ -71,6 +82,28 @@ const FileEffects = struct {
         state.base.vtable.fileClose(state.base.userdata, files);
     }
 };
+
+test "static files: directory stat forwards backend userdata" {
+    const Probe = struct {
+        fn stat(
+            context: ?*anyopaque,
+            _: std.Io.Dir,
+            _: []const u8,
+            _: std.Io.Dir.StatFileOptions,
+        ) std.Io.Dir.StatFileError!std.Io.File.Stat {
+            if (context != std.testing.io.userdata) return error.AccessDenied;
+            return error.FileNotFound;
+        }
+    };
+
+    var effects = FileEffects.init();
+    var backend = std.testing.io.vtable.*;
+    backend.dirStatFile = Probe.stat;
+    effects.base.vtable = &backend;
+    // Never pass the fixture pointer directly into Threaded.
+    try std.testing.expect(effects.table.dirStatFile != std.testing.io.vtable.dirStatFile);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(effects.io(), ".", .{}));
+}
 
 fn create_file(dir: std.Io.Dir, name: []const u8, bytes: []const u8) !void {
     const file = try dir.createFile(std.testing.io, name, .{});
