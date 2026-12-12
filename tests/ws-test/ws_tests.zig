@@ -1427,3 +1427,54 @@ test "fragmented_masked_ping_utf8 partial compressed data survives a ping" {
     try std.testing.expect(Capture.delivered);
     try std.testing.expectEqual(@as(u8, 0xc1), queue[3]);
 }
+
+test "ws review: compressible messages cross the frame cap with every negotiated server window" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var message: [128]u8 = @splat('a');
+    var incoming: [128]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(128)]u8 = undefined;
+    var queue: [256]u8 = undefined;
+    for (9..16) |bits| {
+        var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+        var ws = WebSocket{
+            .conn = &conn,
+            .behavior = .{ .max_frame_size = 64, .max_message_size = 128 },
+            .initialized = true,
+            .permessage_deflate = .{ .server_max_window_bits = @intCast(bits) },
+        };
+        try ws.init_protocol();
+        try ws.send(&message, .text);
+        try std.testing.expectEqual(@as(u8, 0xc1), queue[0]);
+        try std.testing.expect(queue[1] <= 64);
+        try std.testing.expectEqual(@as(usize, queue[1]) + 2, conn.write_len);
+        const decoded = try ctx.decompress_message_window(queue[2..conn.write_len], &incoming, @intCast(bits));
+        try std.testing.expectEqualStrings(&message, decoded);
+        const first = conn.write_len;
+        try ws.send(&message, .text);
+        try std.testing.expectEqualStrings(queue[0..first], queue[first..conn.write_len]);
+    }
+}
+
+test "ws review: impossible nonfinal text prefixes immediately close with 1007" {
+    for ([_]u8{ 0xc0, 0xc1, 0xf5, 0xf6, 0xf7, 0xf8, 0xff, 0x80 }) |lead| {
+        var queue: [128]u8 = undefined;
+        var message: [64]u8 = undefined;
+        var conn: TcpConnection = undefined;
+        var ws: WebSocket = undefined;
+        try init_pubsub_socket(&ws, &conn, &queue);
+        conn.ws_message_buffer = &message;
+        var wire = [_]u8{ 0x01, 0x81, 0, 0, 0, 0, lead };
+        ws.on_data(&wire);
+        try std.testing.expect(ws.failed and ws.close_sent);
+        try std.testing.expectEqual(@as(u16, 1007), std.mem.readInt(u16, queue[2..4], .big));
+    }
+}
+
+test "ws review: valid incomplete UTF-8 boundaries can finish in later reads" {
+    for ([_][]const u8{ "\xc2\x80", "\xdf\xbf", "\xe0\xa0\x80", "\xed\x9f\xbf", "\xf0\x90\x80\x80", "\xf4\x8f\xbf\xbf" }) |bytes| {
+        var state: utf8.State = .{};
+        for (bytes) |*byte| state = utf8.validate_chunk(state, byte[0..1]) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(utf8.is_complete(state));
+    }
+}
