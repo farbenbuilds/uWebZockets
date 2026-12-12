@@ -26,9 +26,9 @@ pub fn inject(
     const module_options = b.addOptions();
     module_options.addOption(usize, "h2_max_streams", h2_max_streams);
     const sql_config = sql.configure(b, target, optimize, sanitizer, module_options);
-    const zslay_dependency = b.dependency("zslay", .{ .target = target, .optimize = optimize });
+    const tachyon_dependency = b.dependency("tachyon", .{ .target = target, .optimize = optimize });
     const xev_dependency = b.dependency("libxev", .{ .target = target, .optimize = optimize });
-    const zslay = zslay_dependency.module("zslay");
+    const tachyon = tachyon_dependency.module("tachyon");
     // The pinned dependency is the maintained downstream fork; XEV-001 lives
     // in its integration branch, so no local source overlay is applied.
     const xev_impl = xev_dependency.module("xev");
@@ -50,7 +50,7 @@ pub fn inject(
     });
     module.link_libc = true;
     module.link_libcpp = true;
-    module.addImport("zslay", zslay);
+    module.addImport("tachyon", tachyon);
     module.addImport("xev", xev);
     sql_config.attach(module);
 
@@ -63,7 +63,7 @@ pub fn inject(
         .link_libc = true,
         .link_libcpp = true,
     });
-    archive_module.addImport("zslay", zslay);
+    archive_module.addImport("tachyon", tachyon);
     archive_module.addImport("xev", xev);
     archive_module.addImport("module_options", sql_config.options_module);
     if (sql_config.sqlite_c) |sqlite_c| archive_module.addImport("sqlite_c", sqlite_c);
@@ -133,7 +133,7 @@ pub fn inject(
             archive_check,
             dependencies,
             sanitizer,
-            zslay,
+            tachyon,
             xev,
             sql_config,
             protocol_packages,
@@ -145,7 +145,7 @@ pub fn inject(
         test_steps.test_step.dependOn(template_bench_step);
     }
     if (has_path(b, "fuzz")) {
-        fuzzing.inject(b, target, optimize, dependencies, sanitizer, zslay, xev, sql_config, proto);
+        fuzzing.inject(b, target, optimize, dependencies, sanitizer, tachyon, xev, sql_config, proto);
     }
     return .{ .test_step = test_steps.test_step, .test_compile = test_steps.test_compile };
 }

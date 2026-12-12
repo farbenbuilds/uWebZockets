@@ -19,7 +19,7 @@ pub fn inject(
     archive_check: ?*std.Build.Step.Run,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
-    zslay: *std.Build.Module,
+    tachyon: *std.Build.Module,
     xev: *std.Build.Module,
     sql_config: sql.Config,
     protocol_packages: protocol_modules.Modules,
@@ -62,7 +62,7 @@ pub fn inject(
     });
     test_support.addImport("c", dependencies.c_module);
     test_support.addImport("xev", xev);
-    test_support.addImport("zslay", zslay);
+    test_support.addImport("tachyon", tachyon);
     sql_config.attach(test_support);
     test_support.linkLibrary(library);
     dependencies.link(test_support);
@@ -85,7 +85,7 @@ pub fn inject(
     sql_config.attach(test_module);
     test_module.addImport("c", dependencies.c_module);
     test_module.addImport("xev", xev);
-    test_module.addImport("zslay", zslay);
+    test_module.addImport("tachyon", tachyon);
     test_module.addImport("http2", http2_module);
     test_module.addImport("http2_hpack", http2_hpack_module);
     test_module.addImport("test_support", test_support);
@@ -130,6 +130,9 @@ pub fn inject(
     }
 
     const test_step = b.step("test", "Run tests");
+    const ws_graph = b.addSystemCommand(&.{"sh"});
+    ws_graph.addFileArg(b.path("tests/ws-test/no_direct_zslay_graph.sh"));
+    test_step.dependOn(&ws_graph.step);
     test_step.dependOn(&run_tests.step);
     if (archive_check) |check| test_step.dependOn(&check.step);
     const test_compile_step = b.step("test-compile", "Compile tests without running them");

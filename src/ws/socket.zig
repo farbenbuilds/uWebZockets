@@ -6,10 +6,9 @@ const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
 const radix = @import("../router/radix.zig");
 const WsBehavior = radix.WsBehavior;
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 const dev_log = @import("../observability/dev_log.zig");
 const handshake = @import("handshake.zig");
-const deflate = @import("deflate.zig");
 const mask = @import("mask.zig");
 const utf8 = @import("utf8.zig");
 const PubSubEngine = @import("pubsub.zig").PubSubEngine;
@@ -23,16 +22,14 @@ pub const WebSocket = struct {
     pubsub: ?*PubSubEngine = null,
     h2_stream_id: ?u32 = null,
     behavior: WsBehavior = .{},
-    z_conn: zslay.Conn = undefined,
-    tx_nodes: [4]zslay.FrameNode = undefined,
-    current_opcode: ?zslay.Opcode = null,
+    // Use Tachyon's exposed incremental connection for libxev reads. Its
+    // blocking read_frame interface requires a complete frame buffer.
+    z_conn: tachyon.zslay.Conn = undefined,
+    tx_nodes: [4]tachyon.zslay.FrameNode = undefined,
+    reader: tachyon.stream.ReaderState = .{},
     message_len: usize = 0,
     compressed_len: usize = 0,
     permessage_deflate: ?handshake.PerMessageDeflate = null,
-    utf8_state: utf8.State = .{},
-    frame_rsv1: bool = false,
-    frame_compression_checked: bool = false,
-    message_compressed: bool = false,
     close_sent: bool = false,
     close_received: bool = false,
     close_notified: bool = false,
@@ -42,6 +39,18 @@ pub const WebSocket = struct {
     heartbeat_ping_ms: i64 = 0,
     heartbeat_pending: bool = false,
     control_buffer: ControlFrameBuffer = undefined,
+
+    /// Initialize in place after HTTP/1 or extended CONNECT negotiation.
+    /// The incremental connection borrows this socket's node array.
+    pub fn init_protocol(self: *WebSocket) !void {
+        self.z_conn = try tachyon.zslay.Conn.init(&self.tx_nodes, .{
+            .role = .server,
+            .max_frame_len = self.behavior.max_frame_size,
+            .max_message_len = self.behavior.max_message_size,
+            .allow_rsv1 = self.permessage_deflate != null,
+        });
+        self.reset_message();
+    }
 
     /// Validates and performs an HTTP/1.1 upgrade using `behavior` callbacks.
     pub fn upgrade(self: *WebSocket, req: *const Request, res: *Response, behavior: WsBehavior) void {
@@ -81,16 +90,12 @@ pub const WebSocket = struct {
             }
         }
 
-        const config: zslay.ConnConfig = .{
-            .role = .server,
-            .max_frame_len = behavior.max_frame_size,
-            .max_message_len = behavior.max_message_size,
-            // The parser may see RSV1 only when this route enables
-            // permessage-deflate; the socket-level checks below remain
-            // authoritative for actual negotiation and the frame shape.
-            .allow_rsv1 = behavior.compression == .permessage_deflate,
-        };
-        self.z_conn = zslay.Conn.init(&self.tx_nodes, config) catch {
+        self.permessage_deflate = if (behavior.compression == .permessage_deflate)
+            negotiate_permessage_deflate(req)
+        else
+            null;
+
+        self.init_protocol() catch {
             reject_upgrade(res, self.conn, "500 Internal Server Error", "Invalid WebSocket limits", false);
             return;
         };
@@ -101,11 +106,6 @@ pub const WebSocket = struct {
             reject_upgrade(res, self.conn, "500 Internal Server Error", "Handshake failed", false);
             return;
         }
-
-        self.permessage_deflate = if (behavior.compression == .permessage_deflate)
-            negotiate_permessage_deflate(req)
-        else
-            null;
 
         var extension_buffer: [192]u8 = undefined;
         const extension_header = if (self.permessage_deflate) |negotiated|
@@ -137,13 +137,6 @@ pub const WebSocket = struct {
 
         self.conn.log_request(req.method, req.path, 101);
 
-        self.message_len = 0;
-        self.compressed_len = 0;
-        self.current_opcode = null;
-        self.utf8_state = .{};
-        self.frame_rsv1 = false;
-        self.frame_compression_checked = false;
-        self.message_compressed = false;
         self.close_sent = false;
         self.close_received = false;
         self.close_notified = false;
@@ -176,7 +169,7 @@ pub const WebSocket = struct {
     /// Frames and queues one complete text, binary, control, or close message.
     ///
     /// The connection write queue copies bytes before this function returns.
-    pub fn send(self: *WebSocket, data: []const u8, opcode: zslay.Opcode) !void {
+    pub fn send(self: *WebSocket, data: []const u8, opcode: tachyon.OpCode) !void {
         if (!self.initialized or self.conn.closing) {
             return error.ConnectionClosed;
         }
@@ -207,19 +200,17 @@ pub const WebSocket = struct {
             }
         }
 
-        const node = try self.z_conn.prepare_frame_with_options(
-            true,
-            opcode,
-            payload,
-            false,
-            null,
-            .{ .rsv1 = compressed },
-        );
+        try self.z_conn.validate_outgoing_frame_with_options(true, opcode, payload.len, false, .{ .rsv1 = compressed });
+        // fmt_head reads only the length. Tachyon also supports in-place masking
+        // but server writes must leave the caller's borrowed payload untouched.
+        const frame = tachyon.Frame.init_rsv1(true, opcode, compressed, null, @constCast(payload));
+        var head: [tachyon.MaxHeadSize]u8 = undefined;
+        const head_len = try frame.fmt_head(&head);
         if (self.h2_stream_id) |stream_id| {
             const callbacks = self.conn.http2_callbacks();
             self.conn.h2.write_response_data(
                 stream_id,
-                node.header_buf[0..node.header_len],
+                head[0..head_len],
                 callbacks,
             ) catch |err| {
                 // Nothing was committed, so the caller may retry this send.
@@ -252,7 +243,7 @@ pub const WebSocket = struct {
                 self.close_sent = true;
             }
         } else {
-            try tcp_file.write_data_parts(self.conn, &.{ node.header_buf[0..node.header_len], payload });
+            try tcp_file.write_data_parts(self.conn, &.{ head[0..head_len], payload });
             if (opcode == .close) {
                 self.close_sent = true;
                 tcp.close_after_flush(self.conn);
@@ -283,184 +274,123 @@ pub const WebSocket = struct {
                 .need_header => {
                     if (offset == data.len) return;
                     const header_buffer = self.z_conn.get_header_buffer();
-                    const header_offset = self.z_conn.header_bytes_read;
                     const copy_len = @min(header_buffer.len, data.len - offset);
                     @memcpy(header_buffer[0..copy_len], data[offset .. offset + copy_len]);
-                    if (header_offset == 0) {
-                        self.frame_rsv1 = (header_buffer[0] & 0x40) != 0;
-                        self.frame_compression_checked = false;
-                        header_buffer[0] &= 0xbf;
-                    }
                     self.z_conn.advance_header_read(copy_len) catch {
                         self.fail(1002, "Protocol error");
                         return;
                     };
                     offset += copy_len;
                 },
-                .need_payload => {
-                    if (offset == data.len) return;
+                .need_payload, .emit_frame => {
                     const decoded = self.z_conn.decoded_header orelse {
                         self.fail(1002, "Protocol error");
                         return;
                     };
-                    const opcode: zslay.Opcode = @fromBackingInt(@intCast(decoded.header.opcode));
-                    if (!self.validate_frame_compression(opcode)) return;
-                    const remaining = decoded.payload_len - self.z_conn.payload_bytes_processed;
-                    const available: u64 = @intCast(data.len - offset);
-                    const process_len_u64 = @min(remaining, available);
-                    const process_len: usize = @intCast(process_len_u64);
-                    const chunk = data[offset .. offset + process_len];
-
-                    if (decoded.masking_key) |masking_key| {
-                        mask.apply(chunk, masking_key, self.z_conn.payload_bytes_processed);
-                    }
-
-                    const message_opcode = if (opcode == .continuation)
-                        self.current_opcode orelse {
+                    const start = self.z_conn.payload_bytes_processed;
+                    const remaining = decoded.payload_len - start;
+                    if (remaining != 0 and offset == data.len) return;
+                    const len: usize = @intCast(@min(remaining, data.len - offset));
+                    const chunk = data[offset..][0..len];
+                    if (decoded.masking_key) |key| mask.apply(chunk, key, start);
+                    if (len != 0) {
+                        self.z_conn.advance_payload_read(len) catch {
                             self.fail(1002, "Protocol error");
-                            return;
-                        }
-                    else
-                        opcode;
-                    if (opcode != .continuation and
-                        !opcode.is_control() and
-                        self.z_conn.payload_bytes_processed == 0)
-                    {
-                        self.utf8_state = .{};
-                    }
-                    if (!self.message_compressed and message_opcode == .text) {
-                        self.utf8_state = utf8.validate_chunk(self.utf8_state, chunk) orelse {
-                            self.fail(1007, "Invalid UTF-8");
                             return;
                         };
                     }
-                    const fast_path = !opcode.is_control() and
-                        !self.message_compressed and
-                        opcode != .continuation and
-                        self.message_len == 0 and
-                        self.z_conn.payload_bytes_processed == 0 and
-                        process_len_u64 == decoded.payload_len and
-                        decoded.header.fin;
-
-                    if (opcode.is_control()) {
-                        const start: usize = @intCast(self.z_conn.payload_bytes_processed);
-                        @memcpy(self.control_buffer[start .. start + process_len], chunk);
-                    } else if (self.message_compressed) {
-                        if (!self.append_compressed(chunk)) {
-                            self.fail(1009, "Message too large");
+                    offset += len;
+                    const last = len == remaining;
+                    if (last) {
+                        self.z_conn.complete_frame() catch {
+                            self.fail(1002, "Protocol error");
                             return;
-                        }
-                    } else if (!fast_path) {
-                        if (!self.append_message(chunk)) {
-                            self.fail(1009, "Message too large");
-                            return;
-                        }
+                        };
                     }
-
-                    self.z_conn.advance_payload_read(process_len_u64) catch {
-                        self.fail(1002, "Protocol error");
-                        return;
-                    };
-                    offset += process_len;
-
-                    if (self.z_conn.payload_bytes_processed != decoded.payload_len) continue;
-                    if (!self.complete_payload_frame(decoded, opcode, chunk, fast_path)) return;
+                    if (!self.consume_chunk(decoded, chunk, start, last)) return;
+                    if (self.conn.close_when_drained) return;
                 },
-                .emit_frame => {
-                    const decoded = self.z_conn.decoded_header orelse {
-                        self.fail(1002, "Protocol error");
-                        return;
-                    };
-                    const opcode: zslay.Opcode = @fromBackingInt(@intCast(decoded.header.opcode));
-                    if (!self.validate_frame_compression(opcode)) return;
-                    if (!self.complete_empty_frame(decoded, opcode)) return;
-                },
-                // zslay 0.6.0 `advance_rx` returns only need_header,
-                // need_payload, or emit_frame, all handled above.
+                // The incremental receiver can only request a header, payload or emission.
                 else => unreachable,
             }
         }
     }
 
-    fn complete_payload_frame(
+    fn consume_chunk(
         self: *WebSocket,
-        decoded: zslay.DecodedHeader,
-        opcode: zslay.Opcode,
-        final_chunk: []const u8,
-        fast_path: bool,
+        decoded: tachyon.zslay.DecodedHeader,
+        chunk: []u8,
+        start: u64,
+        last: bool,
     ) bool {
-        if (opcode.is_control()) {
-            const payload_len: usize = @intCast(decoded.payload_len);
-            const payload = self.control_buffer[0..payload_len];
-            if (!self.handle_control(opcode, payload)) return false;
-            if (!self.complete_frame()) return false;
-            return !self.conn.closing and !self.conn.close_when_drained;
-        }
-
-        if (opcode != .continuation) self.current_opcode = opcode;
-        if (!decoded.header.fin) {
-            return self.complete_frame();
-        }
-
-        const message_opcode = self.current_opcode orelse {
+        const opcode = tachyon.opcode_from_u8(decoded.header.opcode) catch {
             self.fail(1002, "Protocol error");
             return false;
         };
-        const message = if (self.message_compressed)
+        if (opcode.is_control()) {
+            const pos: usize = @intCast(start);
+            @memcpy(self.control_buffer[pos..][0..chunk.len], chunk);
+            return !last or self.handle_control(opcode, self.control_buffer[0 .. pos + chunk.len]);
+        }
+
+        // Treat split TCP reads as continuations for the message reader only.
+        // The wire parser still validates the real frame boundaries and RSV bits.
+        const rsv1 = start == 0 and decoded.header.rsv1;
+        if (rsv1 and self.permessage_deflate == null) {
+            self.fail(1002, "Protocol error");
+            return false;
+        }
+        const compressed = rsv1 or self.reader.is_compressed();
+        const frame = tachyon.Frame.init_rsv1(
+            last and decoded.header.fin,
+            if (start == 0) opcode else .continuation,
+            rsv1,
+            null,
+            chunk,
+        );
+        const event = self.reader.accept(frame) catch |err| {
+            if (tachyon.is_utf8_error(err)) {
+                self.fail(1007, "Invalid UTF-8");
+            } else {
+                self.fail(1002, "Protocol error");
+            }
+            return false;
+        };
+        if (!utf8.valid_prefix(self.reader.utf8_state)) {
+            self.fail(1007, "Invalid UTF-8");
+            return false;
+        }
+
+        const direct = !compressed and event.fin and frame.opcode != .continuation;
+        if (!direct) {
+            const fits = if (compressed) self.append_compressed(chunk) else self.append_message(chunk);
+            if (!fits) {
+                self.fail(1009, "Message too large");
+                return false;
+            }
+        }
+        if (!event.fin) return true;
+
+        const message = if (compressed)
             self.decompress_message() orelse return false
-        else if (fast_path)
-            final_chunk
+        else if (direct)
+            event.payload
         else
             self.conn.ws_message_buffer[0..self.message_len];
-        if (!self.validate_complete_text(message_opcode, message)) return false;
-
-        self.log_message(message.len, message_opcode);
-        if (self.behavior.message) |callback| {
-            if (!self.failed and !self.close_received) callback(self, message, message_opcode);
+        if (compressed and event.kind == .text and !tachyon.is_valid_utf8(message)) {
+            self.fail(1007, "Invalid UTF-8");
+            return false;
         }
+
+        const kind: tachyon.OpCode = if (event.kind == .text) .text else .binary;
+        self.log_message(message.len, kind);
+        if (self.behavior.message) |callback| callback(self, message, kind);
         self.reset_message();
-        if (!self.complete_frame()) return false;
-        return !self.conn.closing and !self.conn.close_when_drained;
-    }
-
-    fn complete_empty_frame(
-        self: *WebSocket,
-        decoded: zslay.DecodedHeader,
-        opcode: zslay.Opcode,
-    ) bool {
-        if (opcode.is_control()) {
-            if (!self.handle_control(opcode, "")) return false;
-            if (!self.complete_frame()) return false;
-            return !self.conn.closing and !self.conn.close_when_drained;
-        }
-
-        if (opcode != .continuation) {
-            self.current_opcode = opcode;
-            self.utf8_state = .{};
-        }
-        if (decoded.header.fin) {
-            const message_opcode = self.current_opcode orelse {
-                self.fail(1002, "Protocol error");
-                return false;
-            };
-            const message = if (self.message_compressed)
-                self.decompress_message() orelse return false
-            else
-                self.conn.ws_message_buffer[0..self.message_len];
-            if (!self.validate_complete_text(message_opcode, message)) return false;
-            self.log_message(message.len, message_opcode);
-            if (self.behavior.message) |callback| {
-                if (!self.failed and !self.close_received) callback(self, message, message_opcode);
-            }
-            self.reset_message();
-        }
-
-        if (!self.complete_frame()) return false;
-        return !self.conn.closing and !self.conn.close_when_drained;
+        return true;
     }
 
     /// Counts one complete message and records it in the connection's dev log.
-    fn log_message(self: *WebSocket, payload_len: usize, opcode: zslay.Opcode) void {
+    fn log_message(self: *WebSocket, payload_len: usize, opcode: tachyon.OpCode) void {
         if (self.conn.metrics) |registry| registry.add(.ws_messages, 1);
         const sink = self.conn.dev_log orelse return;
         sink.record(.{
@@ -490,8 +420,7 @@ pub const WebSocket = struct {
 
     fn append_compressed(self: *WebSocket, chunk: []const u8) bool {
         const buffer = self.conn.ws_compression_buffer;
-        if (buffer.len < deflate.decode_tail_len) return false;
-        const limit = buffer.len - deflate.decode_tail_len;
+        const limit = buffer.len;
         if (self.compressed_len > limit) return false;
         if (chunk.len > limit - self.compressed_len) return false;
 
@@ -510,10 +439,10 @@ pub const WebSocket = struct {
         };
         const limit: usize = @intCast(self.behavior.max_message_size);
         const output = self.conn.ws_message_buffer[0..limit];
-        return context.decompress_message(
+        return context.decompress_message_window(
             self.conn.ws_compression_buffer[0..self.compressed_len],
-            self.conn.ws_compression_buffer,
             output,
+            self.permessage_deflate.?.client_max_window_bits orelse 15,
         ) catch |err| {
             const code: u16 = if (err == error.OutputTooLarge) 1009 else 1007;
             self.fail(code, if (code == 1009) "Message too large" else "Invalid compressed data");
@@ -521,60 +450,13 @@ pub const WebSocket = struct {
         };
     }
 
-    fn validate_complete_text(
-        self: *WebSocket,
-        opcode: zslay.Opcode,
-        message: []const u8,
-    ) bool {
-        if (opcode != .text) return true;
-        const valid = if (self.message_compressed)
-            std.unicode.utf8ValidateSlice(message)
-        else
-            utf8.is_complete(self.utf8_state);
-        if (valid) return true;
-
-        self.fail(1007, "Invalid UTF-8");
-        return false;
-    }
-
-    fn validate_frame_compression(self: *WebSocket, opcode: zslay.Opcode) bool {
-        if (self.frame_compression_checked) return true;
-        self.frame_compression_checked = true;
-
-        if (opcode.is_control() or opcode == .continuation) {
-            if (!self.frame_rsv1) return true;
-            self.fail(1002, "Protocol error");
-            return false;
-        }
-
-        if (self.frame_rsv1 and self.permessage_deflate == null) {
-            self.fail(1002, "Protocol error");
-            return false;
-        }
-        self.message_compressed = self.frame_rsv1;
-        self.compressed_len = 0;
-        return true;
-    }
-
-    fn complete_frame(self: *WebSocket) bool {
-        self.z_conn.complete_frame() catch {
-            self.fail(1002, "Protocol error");
-            return false;
-        };
-        self.frame_rsv1 = false;
-        self.frame_compression_checked = false;
-        return true;
-    }
-
     fn reset_message(self: *WebSocket) void {
         self.message_len = 0;
         self.compressed_len = 0;
-        self.current_opcode = null;
-        self.utf8_state = .{};
-        self.message_compressed = false;
+        self.reader.reset();
     }
 
-    fn handle_control(self: *WebSocket, opcode: zslay.Opcode, payload: []const u8) bool {
+    fn handle_control(self: *WebSocket, opcode: tachyon.OpCode, payload: []const u8) bool {
         switch (opcode) {
             .ping => self.send(payload, .pong) catch {
                 self.terminate();
@@ -607,9 +489,6 @@ pub const WebSocket = struct {
                         return false;
                     };
                 }
-                // Complete the close frame so the parser cannot re-emit it,
-                // then finish the close exchange for this transport.
-                if (!self.complete_frame()) return false;
                 self.notify_close();
                 if (h2_tunnel) {
                     self.terminate();
@@ -706,8 +585,6 @@ pub const WebSocket = struct {
         self.heartbeat_pending = false;
         self.reset_message();
         self.permessage_deflate = null;
-        self.frame_rsv1 = false;
-        self.frame_compression_checked = false;
     }
 
     /// Subscribes this socket to a bounded topic registry.
@@ -739,10 +616,10 @@ fn negotiate_permessage_deflate(req: *const Request) ?handshake.PerMessageDeflat
 }
 
 /// Validates opcode-specific payload constraints before framing.
-pub fn validate_outgoing_payload(data: []const u8, opcode: zslay.Opcode) !void {
+pub fn validate_outgoing_payload(data: []const u8, opcode: tachyon.OpCode) !void {
     switch (opcode) {
         .continuation => return error.InvalidOpcode,
-        .text => if (!std.unicode.utf8ValidateSlice(data)) return error.InvalidUtf8,
+        .text => if (!tachyon.is_valid_utf8(data)) return error.InvalidUtf8,
         .close => switch (close_payload_status(data)) {
             .valid => {},
             .protocol_error => return error.InvalidCloseFrame,
@@ -783,7 +660,7 @@ fn close_payload_status(payload: []const u8) ClosePayloadStatus {
     // Close control frames carry at most 125 bytes; zslay validates the code
     // and reason without a length bound.
     if (payload.len > 125) return .protocol_error;
-    zslay.validate_close_payload(payload) catch |err| switch (err) {
+    tachyon.validate_close_payload(payload) catch |err| switch (err) {
         error.InvalidUtf8 => return .invalid_utf8,
         else => return .protocol_error,
     };

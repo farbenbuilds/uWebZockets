@@ -4,7 +4,7 @@ const Request = request_module.Request;
 const Response = @import("../http/response.zig").Response;
 const AsyncResponse = @import("../http/response.zig").AsyncResponse;
 const WebSocket = @import("../ws/socket.zig").WebSocket;
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 const openapi = @import("../http/openapi.zig");
 const radix_pattern = @import("radix_pattern.zig");
 
@@ -78,7 +78,7 @@ pub const WsUpgradeCallback = *const fn (req: *const Request) bool;
 pub const WsOpenCallback = *const fn (ws: *WebSocket) void;
 
 /// Called once for each complete text or binary message.
-pub const WsMessageCallback = *const fn (ws: *WebSocket, message: []const u8, opcode: zslay.Opcode) void;
+pub const WsMessageCallback = *const fn (ws: *WebSocket, message: []const u8, opcode: tachyon.OpCode) void;
 
 /// Called after write backpressure falls below the connection threshold.
 pub const WsDrainCallback = *const fn (ws: *WebSocket) void;

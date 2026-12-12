@@ -15,7 +15,7 @@ const Response = http_response.Response;
 const WebSocket = @import("../ws/socket.zig").WebSocket;
 const TcpConnection = @import("../core/tcp.zig").TcpConnection;
 const QuicStream = @import("../quic/stream.zig").QuicStream;
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 const types = @import("types.zig");
 const errors = @import("errors.zig");
 const response_module = @import("response.zig");
@@ -449,7 +449,7 @@ fn ws_open_handler(comptime index: usize) WsEventSlot {
 
 fn ws_message_handler(comptime index: usize) WsMessageSlot {
     return struct {
-        fn call(socket: *WebSocket, message: []const u8, opcode: zslay.Opcode) void {
+        fn call(socket: *WebSocket, message: []const u8, opcode: tachyon.OpCode) void {
             const owner = owner_from_router(socket.conn.router);
             const route = &owner.routes[index];
             const callback = route.ws_message orelse return;

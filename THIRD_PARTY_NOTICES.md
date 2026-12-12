@@ -4,7 +4,8 @@
 
 | Component | Version or revision | License |
 | --- | --- | --- |
-| zslay | 0.6.0 | MIT |
+| Tachyon | 0.1.5 (eb44601db2618e284da8d53cc2d058e99f9b5133) | MIT |
+| zslay (via Tachyon) | 0.6.1 | MIT |
 | libxev | b2b9304825fc8fe3c42a32d5308a554633bc8abf (farbenbuilds fork `uwz/zig-0.17`, base 451a2bc03644c2b70fb28a808313d12989bfa8e3) | MIT |
 | BoringSSL | 0.20261020.0 (d3bf4795ad5b79d646cddf2fec687da5b9b502db) | ISC-style and component licenses |
 | Fiat Crypto (via BoringSSL) | BoringSSL revision above | Apache-2.0 |
@@ -24,7 +25,7 @@ the package `.paths`. The maintainer must confirm attribution before
 redistributing the submodule itself; the release checklist in [TODO.md](TODO.md#82-re-declared-to-230) carries the
 open item.
 
-The zslay, libxev, and zlib license texts are in the licenses directory, and
+The Tachyon, zslay, libxev, and zlib license texts are in the licenses directory, and
 the C and C++ license texts are in `licenses/vendor`. Sources are selected by
 immutable Zig package hashes or pinned release tags; the repository retains
 the `vendor/h1spec` compliance submodule and optional SQLite amalgamation. Releases publish the tagged

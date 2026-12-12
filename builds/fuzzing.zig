@@ -9,7 +9,7 @@ pub fn inject(
     optimize: std.lang.Optimize,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
-    zslay: *std.Build.Module,
+    tachyon: *std.Build.Module,
     xev: *std.Build.Module,
     sql_config: sql.Config,
     proto: *std.Build.Module,
@@ -21,7 +21,7 @@ pub fn inject(
     });
     test_support.addImport("c", dependencies.c_module);
     test_support.addImport("xev", xev);
-    test_support.addImport("zslay", zslay);
+    test_support.addImport("tachyon", tachyon);
     sql_config.attach(test_support);
 
     const legacy_module = b.createModule(.{
@@ -32,7 +32,7 @@ pub fn inject(
         .omit_frame_pointer = if (sanitizer.instrument_c) false else null,
     });
     legacy_module.addImport("test_support", test_support);
-    legacy_module.addImport("zslay", zslay);
+    legacy_module.addImport("tachyon", tachyon);
     const legacy_tests = b.addTest(.{ .root_module = legacy_module });
     const run_legacy = sanitizers.add_run_artifact(b, legacy_tests, sanitizer.run);
 
@@ -65,7 +65,7 @@ pub fn inject(
         .target = target,
         .optimize = optimize,
     });
-    fuzz_support.addImport("zslay", zslay);
+    fuzz_support.addImport("tachyon", tachyon);
     fuzz_support.addImport("uz.proto", proto);
     fuzz_support.addImport("grpc_frame", b.createModule(.{
         .root_source_file = b.path("src/grpc/frame.zig"),

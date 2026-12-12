@@ -7,6 +7,10 @@
 const std = @import("std");
 const uz = @import("uWebZockets");
 
+fn echo(ws: *uz.WebSocket, message: []const u8, opcode: uz.Opcode) void {
+    ws.send(message, opcode) catch ws.terminate();
+}
+
 fn hello(_: *uz.Request, res: *uz.Response) void {
     res.end_with_headers_best_effort("200 OK", "Content-Type: text/plain; charset=utf-8\r\n", "hello from a dependency");
 }
@@ -326,6 +330,7 @@ pub fn main(init: std.process.Init) !void {
     defer app.deinit();
 
     _ = try app.get("/", hello);
+    _ = try app.ws("/echo", .{ .message = echo, .compression = .permessage_deflate });
     try app.listen("0.0.0.0", 3000);
     try app.run();
 }
