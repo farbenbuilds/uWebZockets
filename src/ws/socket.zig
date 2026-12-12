@@ -184,10 +184,11 @@ pub const WebSocket = struct {
         if (self.permessage_deflate != null and (opcode == .text or opcode == .binary)) {
             const context = self.conn.ws_deflate orelse return error.CompressionUnavailable;
             const window_bits = self.permessage_deflate.?.server_max_window_bits orelse 15;
-            const candidate = try context.compress_message_window(
+            const candidate = try context.compress_for_frame(
                 data,
                 self.conn.ws_compression_output_buffer,
                 window_bits,
+                self.behavior.max_frame_size,
             );
             if (candidate.len > self.behavior.max_frame_size) {
                 // RFC 7692 allows an uncompressed frame at any time, so prefer

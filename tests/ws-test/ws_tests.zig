@@ -1478,3 +1478,67 @@ test "ws review: valid incomplete UTF-8 boundaries can finish in later reads" {
         try std.testing.expect(utf8.is_complete(state));
     }
 }
+
+test "ws review: exact fit selects RSV1 and overflow leaves the queue unchanged" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var message: [128]u8 = @splat('a');
+    var noise: [128]u8 = undefined;
+    fill_incompressible(&noise);
+    var incoming: [128]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(128)]u8 = undefined;
+    var queue: [256]u8 = undefined;
+    for (9..16) |bits| {
+        const window: u4 = @intCast(bits);
+        const compressed = try ctx.compress_for_frame(&message, &outgoing, window, 64);
+        try std.testing.expect(compressed.len > 1 and compressed.len < 64);
+        if (window == 9) try std.testing.expectEqual(@as(usize, 6), compressed.len);
+        var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+        var ws = WebSocket{
+            .conn = &conn,
+            .behavior = .{ .max_frame_size = compressed.len, .max_message_size = 128 },
+            .initialized = true,
+            .permessage_deflate = .{ .server_max_window_bits = window },
+        };
+        try ws.init_protocol();
+        try ws.send(&message, .binary);
+        try std.testing.expectEqual(@as(u8, 0xc2), queue[0]);
+        try std.testing.expectEqual(compressed.len + 2, conn.write_len);
+        const written = conn.write_len;
+        try std.testing.expectError(error.PayloadTooLarge, ws.send(&noise, .binary));
+        ws.behavior.max_frame_size -= 1;
+        try ws.init_protocol();
+        try std.testing.expectError(error.PayloadTooLarge, ws.send(&message, .binary));
+        try std.testing.expectEqual(written, conn.write_len);
+        try std.testing.expectError(error.AliasedBuffer, ctx.compress_for_frame(outgoing[0..128], &outgoing, window, 64));
+    }
+}
+
+test "ws review: reject restricted second bytes even on a split frame" {
+    for ([_][2]u8{ .{ 0xe0, 0x9f }, .{ 0xed, 0xa0 }, .{ 0xf0, 0x8f }, .{ 0xf4, 0x90 } }) |prefix| {
+        var queue: [128]u8 = undefined;
+        var message: [64]u8 = undefined;
+        var conn: TcpConnection = undefined;
+        var ws: WebSocket = undefined;
+        try init_pubsub_socket(&ws, &conn, &queue);
+        conn.ws_message_buffer = &message;
+        var wire = [_]u8{ 0x01, 0x83, 0, 0, 0, 0, prefix[0], prefix[1] };
+        ws.on_data(wire[0..7]);
+        try std.testing.expect(!ws.failed);
+        ws.on_data(wire[7..]);
+        try std.testing.expect(ws.failed and ws.close_sent);
+        try std.testing.expectEqual(@as(u16, 1007), std.mem.readInt(u16, queue[2..4], .big));
+    }
+}
+
+test "ws review: native masking handles misaligned vector tails at position wrap" {
+    var direct: [130]u8 = @splat(0x55);
+    var reference = direct;
+    const key = [4]u8{ 7, 9, 11, 13 };
+    for ([_]usize{ 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129 }) |len| {
+        const pos = std.math.maxInt(u64) - @as(u64, @intCast(len % 4));
+        mask.apply(direct[1..][0..len], key, pos);
+        mask.apply_scalar(reference[1..][0..len], key, pos);
+        try std.testing.expectEqualSlices(u8, &reference, &direct);
+    }
+}

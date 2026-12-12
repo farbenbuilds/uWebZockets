@@ -10,7 +10,9 @@ pub fn validate_chunk(state: State, input: []const u8) ?State {
 
 /// Tachyon defers range checks on incomplete code points until completion.
 pub fn valid_prefix(next: State) bool {
-    if (next.carry_len < 2) return true;
+    if (next.carry_len == 0) return true;
+    if (next.carry[0] < 0xc2 or next.carry[0] > 0xf4) return false;
+    if (next.carry_len == 1) return true;
     const second = next.carry[1];
     if (second & 0xc0 != 0x80) return false;
     switch (next.carry[0]) {
