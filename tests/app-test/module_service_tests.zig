@@ -171,7 +171,7 @@ const LoopProbe = struct {
     canceled_ticks: usize = 0,
     removal_callbacks: usize = 0,
     removal_result: xev.CancelError!void = {},
-    timer_completion: xev.Completion = .{},
+    disarmed_poll: xev.Completion = .{},
     cancel_completion: xev.Completion = .{},
     complete_readiness: bool = false,
     startup_completed: bool = false,
@@ -222,7 +222,9 @@ const LoopProbe = struct {
         if (!self.stopping) {
             if (self.complete_readiness) self.startup_completed = true;
             if (self.asynchronous_failure) self.startup_failed = true;
-            if (self.poll_outcome) |outcome| self.remove_poll(outcome);
+            if (self.poll_outcome) |outcome| {
+                if (self.poll_cancel_requested) self.deliver_cancellation() else self.remove_poll(outcome);
+            }
             return .rearm;
         }
         self.active = false;
@@ -236,38 +238,64 @@ const LoopProbe = struct {
         std.debug.assert(!self.app.service_timer_active);
         std.debug.assert(self.app.service_completion.state() == .dead);
         self.poll_cancel_requested = true;
-        var target = &self.app.service_completion;
+        const target = &self.app.service_completion;
         if (outcome == .canceled) {
-            // Park a separate target for removal. Never race the 1 ms service deadline.
-            target = &self.timer_completion;
+            // Save the first tick's callback while disarmed. Park the actual poll
+            // for removal so scheduling cannot race the 1 ms service deadline.
+            self.disarmed_poll = target.*;
+            self.app.service_timer_active = true;
             timer.run(loop, target, std.time.ms_per_day, LoopProbe, self, on_timer_canceled);
             xev.submit(loop) catch |err| @panic(@errorName(err));
+            std.debug.assert(target.state() == .active);
         }
         timer.cancel(loop, target, &self.cancel_completion, LoopProbe, self, on_poll_canceled);
     }
 
     fn on_timer_canceled(
         user_data: ?*LoopProbe,
-        loop: *xev.Loop,
-        _: *xev.Completion,
+        _: *xev.Loop,
+        target: *xev.Completion,
         result: xev.Timer.RunError!void,
     ) xev.CallbackAction {
         const self = user_data.?;
         if (result) @panic("expected canceled timer") else |err| {
             if (err != error.Canceled) @panic(@errorName(err));
         }
+        std.debug.assert(target == &self.app.service_completion);
+        std.debug.assert(self.app.service_timer_active);
         self.canceled_ticks += 1;
-        // Deliver the cancellation through the registered service callback, after
-        // its first tick disarmed. Only this transition may initiate shutdown.
+        self.notify_when_settled();
+        return .disarm;
+    }
+
+    fn notify_when_settled(self: *LoopProbe) void {
+        // Either callback can arrive first. Reuse the poll only on a later wakeup.
+        if (self.canceled_ticks == 0 or self.removal_callbacks == 0) return;
+        self.wakeup.?.notify() catch @panic("test module wakeup failed");
+    }
+
+    fn deliver_cancellation(self: *LoopProbe) void {
+        const loop = self.app.loop.get_xev_loop();
         const poll = &self.app.service_completion;
         std.debug.assert(poll.state() == .dead);
+        std.debug.assert(self.cancel_completion.state() == .dead);
+        std.debug.assert(self.app.service_timer_active);
         std.debug.assert(!self.app.shutting_down);
-        const action = if (comptime xev.dynamic) switch (poll.value) {
-            inline else => |*inner, tag| inner.callback(inner.userdata, &@field(loop.backend, @tagName(tag)), inner, .{ .timer = .cancel }),
-        } else poll.callback(poll.userdata, loop, poll, .{ .timer = .cancel });
+        const saved = &self.disarmed_poll;
+        const action = if (comptime xev.dynamic) switch (saved.value) {
+            inline else => |*inner, tag| inner.callback(
+                inner.userdata,
+                &@field(loop.backend, @tagName(tag)),
+                &@field(poll.value, @tagName(tag)),
+                .{ .timer = .cancel },
+            ),
+        } else saved.callback(saved.userdata, loop, poll, .{ .timer = .cancel });
         std.debug.assert(action == .disarm);
         std.debug.assert(self.app.shutting_down);
-        return .disarm;
+        // arm_service_poll refuses to enqueue while the old active flag is set.
+        // A fresh live completion proves that cancellation cleared it first.
+        std.debug.assert(poll.state() == .active);
+        std.debug.assert(self.app.service_timer_active);
     }
 
     fn on_poll_canceled(
@@ -279,9 +307,13 @@ const LoopProbe = struct {
         const self = user_data.?;
         self.removal_callbacks += 1;
         self.removal_result = result;
-        if (self.poll_outcome == .canceled) result catch |err| @panic(@errorName(err));
-        // An expired timer cannot deliver cancellation to start shutdown.
-        if (self.poll_outcome == .expired) self.app.request_shutdown();
+        if (self.poll_outcome == .expired) {
+            // An expired timer cannot deliver cancellation to start shutdown.
+            self.app.request_shutdown();
+            return .disarm;
+        }
+        result catch |err| @panic(@errorName(err));
+        self.notify_when_settled();
         return .disarm;
     }
 
@@ -384,7 +416,7 @@ fn check_lifecycle_drain(outcome: PollOutcome) !void {
     try std.testing.expect(probe.poll_drained_at_stop);
     try std.testing.expect(!app.service_timer_active);
     try std.testing.expect(app.service_completion.state() == .dead);
-    try std.testing.expect(probe.timer_completion.state() == .dead);
+    try std.testing.expect(probe.disarmed_poll.state() == .dead);
     try std.testing.expect(probe.cancel_completion.state() == .dead);
     try std.testing.expect(probe.start_bound);
     try std.testing.expect(probe.stop_drained_http);
