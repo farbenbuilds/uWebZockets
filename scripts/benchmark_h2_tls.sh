@@ -337,6 +337,7 @@ esac
     printf 'label=%s\n' "$label"
     printf 'mode=%s\n' "$mode"
     printf 'server_binary=%s\n' "$server_binary"
+    printf 'output_directory=%s\n' "$output_directory"
     printf 'server_command=%s\n' "$server_binary"
     printf 'hostname=%s\n' "$(uname -n 2>/dev/null || printf 'unknown')"
     printf 'h2load_version=%s\n' "$h2load_version_line"
@@ -410,28 +411,41 @@ trap 'exit 143' TERM
 
 start_sampler()
 {
+    sampler_stop=$cpu_file.stop
+    : >"$sampler_stop"
+    printf 'timestamp_s\tcpu_seconds\tcpu_percent_rolling_average\trss_kb\n' >"$cpu_file"
+    observe_server >>"$cpu_file"
     (
-        printf 'timestamp_s\tcpu_seconds\tcpu_percent_rolling_average\trss_kb\n'
-        while kill -0 "$server_pid" 2>/dev/null; do
-            timestamp=$(date -u +%s)
-            if [ "$platform" = "Darwin" ]; then
-                process_metrics=$(ps -p "$server_pid" -o %cpu= -o rss= 2>/dev/null) || break
-                set -- $process_metrics
-                [ "$#" -ge 2 ] || break
-                printf '%s\t\t%s\t%s\n' "$timestamp" "$1" "$2"
-            else
-                stat_line=$(cat "/proc/$server_pid/stat" 2>/dev/null) || break
-                trimmed=${stat_line##*) }
-                ticks=$(printf '%s\n' "$trimmed" | awk '{print $12 + $13}')
-                rss_kb=$(awk '/^VmRSS:/{print $2}' "/proc/$server_pid/status" 2>/dev/null || printf '0')
-                clock_ticks=$(getconf CLK_TCK 2>/dev/null || printf '100')
-                cpu_seconds=$(awk -v ticks="$ticks" -v hz="$clock_ticks" 'BEGIN{printf "%.3f", ticks / hz}')
-                printf '%s\t%s\t\t%s\n' "$timestamp" "$cpu_seconds" "${rss_kb:-0}"
-            fi
+        # Observe once after the final h2load process exits.
+        while :; do
             sleep 1
+            if [ -s "$sampler_stop" ]; then
+                observe_server || exit 1
+                break
+            fi
+            observe_server || exit 1
         done
-    ) >"$cpu_file" &
+    ) >>"$cpu_file" &
     sampler_pid=$!
+}
+
+observe_server()
+{
+    timestamp=$(date -u +%s)
+    if [ "$platform" = "Darwin" ]; then
+        process_metrics=$(ps -p "$server_pid" -o %cpu= -o rss= 2>/dev/null) || return 1
+        set -- $process_metrics
+        [ "$#" -ge 2 ] || return 1
+        printf '%s\t\t%s\t%s\n' "$timestamp" "$1" "$2"
+    else
+        stat_line=$(cat "/proc/$server_pid/stat" 2>/dev/null) || return 1
+        trimmed=${stat_line##*) }
+        ticks=$(printf '%s\n' "$trimmed" | awk '{print $12 + $13}')
+        rss_kb=$(awk '/^VmRSS:/{print $2}' "/proc/$server_pid/status" 2>/dev/null || return 1)
+        clock_ticks=$(getconf CLK_TCK 2>/dev/null || return 1)
+        cpu_seconds=$(awk -v ticks="$ticks" -v hz="$clock_ticks" 'BEGIN{printf "%.3f", ticks / hz}')
+        printf '%s\t%s\t\t%s\n' "$timestamp" "$cpu_seconds" "${rss_kb:-0}"
+    fi
 }
 
 detect_backend()
@@ -644,6 +658,7 @@ if ! cmp -s "$body_file" "$expected_body"; then
     fail "response body does not match $H2LOAD_RESPONSE_BODY"
 fi
 
+printf 'load_started_s=%s\n' "$(date -u +%s)" >>"$metadata_file"
 cohort_medians=
 
 for connections in $H2LOAD_CONNECTIONS; do
@@ -807,7 +822,15 @@ for connections in $H2LOAD_CONNECTIONS; do
     done
 done
 
-stop_sampler
+printf 'load_finished_s=%s\n' "$(date -u +%s)" >>"$metadata_file"
+printf 'stop\n' >"$sampler_stop"
+if ! wait "$sampler_pid"; then
+    sampler_pid=
+    record_failure
+    fail "resource sampler exited before final observation"
+fi
+sampler_pid=
+rm "$sampler_stop"
 rss_summary=$(awk -F '\t' 'NR > 1 && $4 ~ /^[0-9]+$/ {
     if (samples == 0) first = $4
     if ($4 > peak) peak = $4

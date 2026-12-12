@@ -15,6 +15,12 @@ def fixture(root, mode, darwin=False):
     for file in ("flake.lock", "build.zig.zon"):
         (root / file).write_bytes(b"synthetic")
     pin = hashlib.sha256(b"synthetic").hexdigest()
+    env = "h2_tls_scaling_v1.env"
+    (root / env).write_bytes((CHECK.parents[1] / "benchmarks" / env).read_bytes())
+    (root / "provenance.txt").write_text(
+        "a" * 40 + "\nsynthetic host\n0.17.1\ncurl 8\nOpenSSL 3\nh2load nghttp2/1.69.0\n"
+        "workflow_run=local attempt=local\nzig build -j3 -Doptimize=fast\n"
+    )
     prefix = mode.replace("-", "_")
 
     def save(name, text):
@@ -35,6 +41,22 @@ schema_version=2
 label={prefix}
 mode={mode}
 hostname=local
+uname=synthetic host
+recorded_at=2026-01-01T00:00:00Z
+server_command=./zig-out/bin/tls_cluster
+server_binary=./zig-out/bin/tls_cluster
+output_directory=/tmp/raw
+cpu_model=synthetic
+nproc=4
+physical_cores=4
+cpu_quota={"not_applicable_native_host" if darwin else "2.000 cores"}
+backend_fallback_status={"not_applicable_static_backend" if darwin else "not_exposed"}
+memlock_kb=8192
+open_files=4096
+open_files_required=2176
+workers_source=UWZ_WORKERS
+load_started_s=1767225601
+load_finished_s=1767225961
 kernel=1
 platform={"Darwin" if darwin else "Linux"}
 backend={"kqueue" if darwin else "epoll"}
@@ -64,7 +86,7 @@ max_clients=2048
 workers=4
 cpu_affinity=0
 cpu_observation={"ps_cpu_percent_rolling_average" if darwin else "process_cpu_seconds"}
-rss_samples=3
+rss_samples=363
 rss_first_kb=20
 rss_peak_kb=40
 rss_last_kb=30
@@ -83,7 +105,7 @@ run_status=complete
         "timestamp_s\tcpu_seconds\tcpu_percent_rolling_average\trss_kb\n"
         + "".join(
             f"{i}\t" + ("\t1.2" if darwin else "1.2\t") + f"\t{rss}\n"
-            for i, rss in enumerate([20, 40, 30], 1)
+            for i, rss in enumerate([20] + [40] * 361 + [30], 1767225600)
         ),
     )
     rows = [
@@ -120,6 +142,59 @@ class Matrix(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if valid else 1, result.stderr)
         if valid:
             self.assertIn("tls_cluster_c2048_m8", result.stdout)
+
+    def test_review_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode, True)
+            self.check(root, True)
+            path = root / "tls_cluster_c64_m1_1.txt"
+            raw = path.read_text()
+            for field in ("total", "started", "done"):
+                for replacement in ("", f"9 {field}, "):
+                    path.write_text(raw.replace(f"10 {field}, ", replacement))
+                    with self.subTest(counter=field, replacement=replacement):
+                        self.check(root, False)
+            path.write_text(raw)
+            for filename in ("provenance.txt", "h2_tls_scaling_v1.env"):
+                path = root / filename
+                original = path.read_bytes()
+                path.unlink()
+                with self.subTest(missing=filename):
+                    self.check(root, False)
+                path.write_bytes(original)
+            path = root / "tls_cluster_metadata.txt"
+            meta = path.read_text()
+            for key in (
+                "recorded_at",
+                "cpu_model",
+                "nproc",
+                "cpu_quota",
+                "open_files",
+                "open_files_required",
+                "memlock_kb",
+                "workers_source",
+                "server_command",
+                "output_directory",
+            ):
+                path.write_text(
+                    "".join(line for line in meta.splitlines(True) if not line.startswith(key + "="))
+                )
+                with self.subTest(missing=key):
+                    self.check(root, False)
+            cpu = root / "tls_cluster_cpu_rss.tsv"
+            rows = cpu.read_text().splitlines(True)
+            for length in (1, 350):
+                cpu.write_text("".join(rows[: length + 1]))
+                peak = 20 if length == 1 else 40
+                path.write_text(
+                    meta.replace("rss_samples=363", f"rss_samples={length}")
+                    .replace("rss_last_kb=30", f"rss_last_kb={peak}")
+                    .replace("rss_peak_kb=40", f"rss_peak_kb={peak}")
+                )
+                with self.subTest(truncated=length):
+                    self.check(root, False)
 
     def test_package(self):
         with tempfile.TemporaryDirectory() as directory:

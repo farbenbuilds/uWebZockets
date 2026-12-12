@@ -8,6 +8,7 @@ import math
 import re
 import sys
 import tarfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 CONNECTIONS = "64 256 512 1024 2048"
@@ -34,6 +35,7 @@ def resources(prefix, meta):
     mac = meta["platform"] == "Darwin"
     rss = []
     cpu = []
+    stamps = []
     for stamp, seconds, percent, memory in table(
         path, "timestamp_s cpu_seconds cpu_percent_rolling_average rss_kb"
     ):
@@ -46,6 +48,7 @@ def resources(prefix, meta):
             and int(memory) > 0,
             f"{path}: invalid observation",
         )
+        stamps.append(int(stamp))
         cpu.append(float(value))
         rss.append(int(memory))
     require(
@@ -53,6 +56,16 @@ def resources(prefix, meta):
         and [len(rss), rss[0], max(rss), rss[-1]]
         == [int(meta[k]) for k in ("rss_samples", "rss_first_kb", "rss_peak_kb", "rss_last_kb")],
         f"{path}: inconsistent RSS metadata",
+    )
+    start = int(meta["load_started_s"])
+    end = int(meta["load_finished_s"])
+    recorded = datetime.strptime(meta["recorded_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    require(
+        len(stamps) >= 3
+        and stamps == sorted(stamps)
+        and recorded.timestamp() <= stamps[0] <= start
+        and start + 30 * (10 + 2) <= end <= stamps[-1],
+        f"{path}: observations must span the full measurement interval",
     )
     return (
         f"First / peak / last over {len(cpu)} observations in [{path.name}](raw/{path.name}) "
@@ -91,6 +104,11 @@ def metadata(root, prefix, mode):
         "h2load_extra_args": "",
         "max_clients": "2048",
         "workers": "4",
+        "workers_source": "UWZ_WORKERS",
+        "open_files_required": "2176",
+        "server_command": "./zig-out/bin/tls_cluster",
+        "server_binary": "./zig-out/bin/tls_cluster",
+        "backend_fallback_status": "not_applicable_static_backend" if mac else "not_exposed",
         "cpu_affinity": "0",
         "listener_port": "8443",
         "listener_released": "yes",
@@ -107,6 +125,22 @@ def metadata(root, prefix, mode):
         "invalid backend",
     )
     require(re.fullmatch("[a-f0-9]{40}", meta["git_revision"]), "invalid revision")
+    require(meta["open_files"] == "unlimited" or int(meta["open_files"]) >= 2176, "invalid FD limit")
+    require(meta["memlock_kb"] == "unlimited" or int(meta["memlock_kb"]) >= 0, "invalid memlock")
+    require(
+        meta["cpu_model"].strip() not in ("", "unknown")
+        and int(meta["nproc"]) > 0
+        and (meta["physical_cores"] == "unknown" or int(meta["physical_cores"]) > 0),
+        "missing CPU data",
+    )
+    quota = meta["cpu_quota"]
+    require(
+        quota == "not_applicable_native_host"
+        if mac
+        else quota in ("unknown", "unlimited") or re.fullmatch(r"\d+\.\d{3} cores", quota),
+        "invalid CPU quota",
+    )
+    require(Path(meta["output_directory"]).is_absolute(), "missing output directory")
     if tls:
         require(
             re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}", meta["certificate_sha256"]),
@@ -161,7 +195,7 @@ def sample(path, row, tls):
     patterns = [
         "^Application protocol: " + ("h2" if tls else "h2c") + "$",
         rf"^finished in .*?, {re.escape(rate)} req/s,",
-        rf"^requests: .*? {count} succeeded, 0 failed, 0 errored, 0 timeout$",
+        rf"^requests: {count} total, {count} started, {count} done, {count} succeeded, 0 failed, 0 errored, 0 timeout$",
         rf"^status codes: {count} 2xx, 0 3xx, 0 4xx, 0 5xx$",
         r"^request\s*:\s+" + r"\s+".join(map(re.escape, row[10:])) + r"\s",
     ]
@@ -218,6 +252,19 @@ def cohorts(root, prefix, meta):
 
 
 def report(root):
+    env = "h2_tls_scaling_v1.env"
+    require(
+        (root / env).read_bytes()
+        == (Path(__file__).resolve().parents[1] / "benchmarks" / env).read_bytes(),
+        "archived parameters differ from the committed matrix",
+    )
+    provenance = (root / "provenance.txt").read_text().splitlines()
+    require(
+        "zig build -j3 -Doptimize=fast" in provenance
+        and any(line.startswith("curl ") for line in provenance)
+        and any(line.startswith("OpenSSL ") for line in provenance),
+        "incomplete build provenance",
+    )
     identity = None
     sections = []
     for mode in MODES:
@@ -227,10 +274,22 @@ def report(root):
             return root / f"{label}_{name}"
 
         meta = metadata(root, prefix, mode)
+        require(
+            all(
+                meta[key] in provenance
+                for key in ("git_revision", "uname", "zig_version", "h2load_version")
+            ),
+            "build provenance does not match metadata",
+        )
         host = [
             meta[k]
             for k in (
                 "hostname",
+                "cpu_model",
+                "nproc",
+                "physical_cores",
+                "cpu_quota",
+                "output_directory",
                 "platform",
                 "kernel",
                 "backend",
