@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const c = @import("c");
+const xev = @import("xev");
 const support = @import("test_support");
 
 const client = support.client;
@@ -1188,4 +1189,151 @@ test "client: peer cleanup cancels accept without a client" {
     var peer = try start_peer(.stall);
     defer stop_peer(&peer);
     try std.testing.expect(peer.listener.socket.address.getPort() != 0);
+}
+
+/// A bound socket reserves the refusal port until the probe finishes.
+const WindowsPeer = struct {
+    socket: xev.TCP,
+    port: u16,
+
+    fn bind() !WindowsPeer {
+        const address = net.IpAddress{ .ip4 = .loopback(0) };
+        const socket = try xev.TCP.init(address);
+        const fd = xev.tcp_fd(socket);
+        errdefer support.tcp.close_socket(fd);
+        try socket.bind(address);
+        return .{ .socket = socket, .port = try local_port(socket) };
+    }
+
+    fn local_port(socket: xev.TCP) !u16 {
+        const fd = xev.tcp_fd(socket);
+        var bound: std.os.windows.ws2_32.sockaddr.in = undefined;
+        var len: c_int = @sizeOf(@TypeOf(bound));
+        if (c.getsockname(@intFromPtr(fd), @ptrCast(&bound), &len) != 0) return error.GetSockNameFailed;
+        return std.mem.bigToNative(u16, bound.port);
+    }
+};
+
+/// Observe ownership while the borrowed outcome is still valid.
+const DrainCapture = struct {
+    owner: *client.client(1),
+    calls: usize = 0,
+    retained: bool = false,
+    kind: ?client.FailureKind = null,
+
+    fn record(context: *anyopaque, outcome: client.FetchOutcome) void {
+        const capture: *DrainCapture = @ptrCast(@alignCast(context));
+        const slot = &capture.owner.slots[0];
+        capture.calls += 1;
+        capture.retained = capture.owner.free_count == 0 and slot.active and slot.close_complete and
+            !slot.connect_active and !slot.read_active and !slot.write_active and !slot.timer_active and
+            !slot.connect_cancel_active and !slot.read_cancel_active and !slot.write_cancel_active and
+            !slot.timer_cancel_active;
+        capture.kind = if (outcome == .failure) outcome.failure.kind else null;
+    }
+
+    fn expect_failure(capture: DrainCapture, kind: client.FailureKind) !void {
+        try std.testing.expectEqual(1, capture.calls);
+        try std.testing.expect(capture.retained);
+        try std.testing.expectEqual(@as(?client.FailureKind, kind), capture.kind);
+        try std.testing.expectEqual(1, capture.owner.free_count);
+        try std.testing.expectEqual(0, capture.owner.inflight);
+    }
+};
+
+test "client IOCP retains a pending receive through cancellation" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    try peer.socket.listen(4);
+    var capture = DrainCapture{ .owner = &instance };
+    try instance.fetch(.{ .host = "127.0.0.1" }, .{ .port = peer.port, .read_timeout_ms = 100 }, &capture, DrainCapture.record);
+
+    const loop = instance.loop.get_xev_loop();
+    const slot = &instance.slots[0];
+    while (slot.phase != .teardown and slot.active) try loop.run(.once);
+    const pending = slot.read_active and slot.read_cancel_active and !slot.write_active;
+    const retained = !slot.close_complete and instance.free_count == 0 and capture.calls == 0;
+    // The cancellation callback runs before the receive packet is dequeued.
+    try loop.run(.once);
+    const waiting = !slot.read_cancel_active and slot.read_active and !slot.close_complete and
+        instance.free_count == 0 and capture.calls == 0;
+    const port = WindowsPeer.local_port(slot.socket);
+    try instance.run();
+    try std.testing.expect(pending);
+    try std.testing.expect(retained);
+    try std.testing.expect(waiting);
+    try std.testing.expect(try port != 0);
+    try capture.expect_failure(.timeout);
+}
+
+test "client IOCP reports refusal before a sufficient deadline" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    const request = client.Request{ .host = "127.0.0.1" };
+    var refused = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .connect_timeout_ms = 10_000 }, &refused, DrainCapture.record);
+    try instance.run();
+    try refused.expect_failure(.connect);
+}
+
+test "client IOCP deadline wins before queued connect and slot reuse" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    const request = client.Request{ .host = "127.0.0.1" };
+    try peer.socket.listen(4);
+    var expired = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .connect_timeout_ms = 0 }, &expired, DrainCapture.record);
+    const slot = &instance.slots[0];
+    const pending = slot.connect_active and slot.connect_cancel_active and !slot.close_complete;
+    try instance.run();
+    try std.testing.expect(pending);
+    try expired.expect_failure(.timeout);
+
+    // The existing timer stays armed through connect. Its next wake observes
+    // the zero read deadline and starts teardown after clearing timer_active.
+    var next = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .read_timeout_ms = 0 }, &next, DrainCapture.record);
+    const loop = instance.loop.get_xev_loop();
+    while (slot.connect_active) try loop.run(.once);
+    const sending = slot.phase == .sending and slot.read_active and slot.write_active and
+        slot.timer_active and !slot.timer_cancel_active;
+    while (slot.active and slot.phase != .teardown) try loop.run(.once);
+    const timed_out = slot.phase == .teardown and !slot.timer_active and !slot.timer_cancel_active and
+        slot.read_active and slot.read_cancel_active;
+    try instance.run();
+    try std.testing.expect(sending);
+    try std.testing.expect(timed_out);
+    try next.expect_failure(.timeout);
+    try expired.expect_failure(.timeout);
+}
+
+test "client IOCP retains a write whose completion races the deadline" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    try peer.socket.listen(4);
+    var capture = DrainCapture{ .owner = &instance };
+    try instance.fetch(.{ .host = "127.0.0.1" }, .{ .port = peer.port, .read_timeout_ms = 100 }, &capture, DrainCapture.record);
+    const loop = instance.loop.get_xev_loop();
+    const slot = &instance.slots[0];
+    while (slot.connect_active) try loop.run(.once);
+    // Leave the write packet unconsumed until the timer is due.
+    try xev.submit(loop);
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(150), .awake);
+    try loop.run(.once);
+    const pending = slot.write_active and slot.write_cancel_active and !slot.close_complete;
+    try instance.run();
+    try std.testing.expect(pending);
+    try capture.expect_failure(.timeout);
 }
