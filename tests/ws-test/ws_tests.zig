@@ -1546,30 +1546,66 @@ test "ws review: native masking handles misaligned vector tails at position wrap
     }
 }
 
-test "ws review: narrow window chat message fits the ring including its frame header" {
+test "ws review: narrow and full window chat message fits the ring including its frame header" {
     var ctx = try deflate.Context.init();
     defer ctx.deinit();
-    var message: [32768]u8 = @splat('a');
-    var incoming: [message.len]u8 = undefined;
-    var outgoing: [try deflate.worst_case_scratch_bound(message.len)]u8 = undefined;
-    var queue: [message.len]u8 = undefined;
-    var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
-    var ws = WebSocket{
-        .conn = &conn,
-        .behavior = .{ .max_frame_size = message.len, .max_message_size = message.len },
-        .initialized = true,
-        .permessage_deflate = .{ .server_max_window_bits = 9 },
-    };
-    try ws.init_protocol();
-    try ws.send(&message, .text);
-    try std.testing.expectEqualStrings("\xc1\x2f", queue[0..2]);
-    try std.testing.expectEqual(@as(usize, 49), conn.write_len);
-    try std.testing.expectEqualStrings(&message, try ctx.decompress_message_window(queue[2..49], &incoming, 9));
-    conn.write_len = queue.len - 48;
-    try std.testing.expectError(error.WouldBlock, ws.send(&message, .text));
-    try std.testing.expectEqual(queue.len - 48, conn.write_len);
-    conn.write_len -= 1;
-    try ws.send(&message, .text);
-    try std.testing.expectEqual(queue.len, conn.write_len);
-    try std.testing.expectEqualStrings(queue[0..49], queue[queue.len - 49 ..]);
+    for ([_]u4{ 9, 15 }) |window| {
+        var message: [32768]u8 = @splat('a');
+        var incoming: [message.len]u8 = undefined;
+        var outgoing: [try deflate.worst_case_scratch_bound(message.len)]u8 = undefined;
+        var queue: [message.len]u8 = undefined;
+        var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+        var ws = WebSocket{
+            .conn = &conn,
+            .behavior = .{ .max_frame_size = message.len, .max_message_size = message.len },
+            .initialized = true,
+            .permessage_deflate = .{ .server_max_window_bits = window },
+        };
+        try ws.init_protocol();
+        try ws.send(&message, .text);
+        try std.testing.expectEqualStrings("\xc1\x2f", queue[0..2]);
+        try std.testing.expectEqual(@as(usize, 49), conn.write_len);
+        try std.testing.expectEqualStrings(&message, try ctx.decompress_message_window(queue[2..49], &incoming, window));
+        conn.write_len = queue.len - 48;
+        try std.testing.expectError(error.WouldBlock, ws.send(&message, .text));
+        try std.testing.expectEqual(queue.len - 48, conn.write_len);
+        conn.write_len -= 1;
+        try ws.send(&message, .text);
+        try std.testing.expectEqual(queue.len, conn.write_len);
+        try std.testing.expectEqualStrings(queue[0..49], queue[queue.len - 49 ..]);
+    }
+}
+
+test "deflate: full window rejects cross-codec storage aliases before writing" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var scratch: [try deflate.worst_case_scratch_bound(1)]u8 = undefined;
+    const shared = std.mem.asBytes(&ctx.storage.decoder);
+    shared[0] = 'a';
+    try std.testing.expectError(error.AliasedBuffer, ctx.compress_message_window(shared[0..1], &scratch, 15));
+    try std.testing.expectError(error.AliasedBuffer, ctx.compress_message_window("b", shared, 15));
+    try std.testing.expectEqual(@as(u8, 'a'), shared[0]);
+}
+
+test "deflate: full window fits exact scratch and resets for a fresh peer after errors" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    const size = 4 * 1024 * 1024;
+    const message = try std.testing.allocator.alloc(u8, size);
+    defer std.testing.allocator.free(message);
+    const output = try std.testing.allocator.alloc(u8, size);
+    defer std.testing.allocator.free(output);
+    const scratch = try std.testing.allocator.alloc(u8, try deflate.worst_case_scratch_bound(size));
+    defer std.testing.allocator.free(scratch);
+    fill_incompressible(message);
+    for ([_]usize{ size, 1024, 1024, 128, 1 }) |len| {
+        const bound = try deflate.worst_case_scratch_bound(len);
+        try std.testing.expectError(error.BufferTooSmall, ctx.compress_message_window(message[0..len], scratch[0 .. bound - 1], 15));
+        const encoded = try ctx.compress_message_window(message[0..len], scratch[0..bound], 15);
+        var peer = try deflate.Context.init();
+        defer peer.deinit();
+        try std.testing.expectError(error.OutputTooLarge, peer.decompress_message_window(encoded, output[0 .. len - 1], 15));
+        const decoded = try peer.decompress_message_window(encoded, output[0..len], 15);
+        try std.testing.expectEqualSlices(u8, message[0..len], decoded);
+    }
 }
