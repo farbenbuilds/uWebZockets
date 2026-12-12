@@ -2,7 +2,8 @@ const std = @import("std");
 const tachyon = @import("tachyon");
 const c = @import("c");
 
-/// Both the startup slab and lazy route registration use the codec's bound.
+/// Tachyon reserves n + floor(n/4) + 1024 for nonempty messages. This covers
+/// zlib's fixed and stored block bounds plus a sync flush and spare byte.
 pub fn worst_case_scratch_bound(input_len: usize) error{SizeOverflow}!usize {
     return tachyon.max_compressed_len(input_len) catch return error.SizeOverflow;
 }
@@ -18,30 +19,31 @@ fn overlaps(a: []const u8, b: []const u8) bool {
 
 /// Separate codec storage stays at a stable address when the app moves.
 const Storage = struct {
-    encoder: tachyon.DeflaterStorage,
     decoder: tachyon.InflaterStorage,
-    narrow: [full_window - min_window]c.z_stream,
+    encoders: [full_window - min_window + 1]c.z_stream,
 
-    fn init_narrow(self: *Storage) !void {
+    fn init_encoders(self: *Storage) !void {
         var initialized: usize = 0;
-        errdefer self.end_narrow(initialized);
-        for (&self.narrow, min_window..) |*stream, bits| {
+        errdefer self.end_encoders(initialized);
+        for (&self.encoders, min_window..) |*stream, bits| {
             stream.* = std.mem.zeroes(c.z_stream);
             const window: c_int = @intCast(bits);
-            // Allocate zlib state once here. Reset between messages discards history.
-            if (c.deflateInit2(stream, 6, c.Z_DEFLATED, -window, 8, c.Z_DEFAULT_STRATEGY) != c.Z_OK)
+            // An 8 KiB hash table cuts reset traffic for the default window.
+            // Keep the existing match search and block sizes for smaller windows.
+            const memory_level: c_int = if (bits == full_window) 5 else 8;
+            if (c.deflateInit2(stream, 6, c.Z_DEFLATED, -window, memory_level, c.Z_DEFAULT_STRATEGY) != c.Z_OK)
                 return error.InitFailed;
             initialized += 1;
         }
     }
 
-    fn end_narrow(self: *Storage, count: usize) void {
-        for (self.narrow[0..count]) |*stream| _ = c.deflateEnd(stream);
+    fn end_encoders(self: *Storage, count: usize) void {
+        for (self.encoders[0..count]) |*stream| _ = c.deflateEnd(stream);
     }
 };
 
-/// One worker processes one complete message at a time. No handle or history
-/// survives a message, including after a malformed stream or a short output.
+/// Each worker resets history before processing the next message, including
+/// after a malformed stream or a short output.
 pub const Context = struct {
     storage: *Storage,
     final_decoder: *c.libdeflate_decompressor,
@@ -49,8 +51,8 @@ pub const Context = struct {
     pub fn init() !Context {
         const storage = try std.heap.c_allocator.create(Storage);
         errdefer std.heap.c_allocator.destroy(storage);
-        try storage.init_narrow();
-        errdefer storage.end_narrow(storage.narrow.len);
+        try storage.init_encoders();
+        errdefer storage.end_encoders(storage.encoders.len);
         return .{
             .storage = storage,
             .final_decoder = c.libdeflate_alloc_decompressor() orelse return error.InitFailed,
@@ -59,7 +61,7 @@ pub const Context = struct {
 
     pub fn deinit(self: *Context) void {
         c.libdeflate_free_decompressor(self.final_decoder);
-        self.storage.end_narrow(self.storage.narrow.len);
+        self.storage.end_encoders(self.storage.encoders.len);
         std.heap.c_allocator.destroy(self.storage);
         self.* = undefined;
     }
@@ -71,33 +73,19 @@ pub const Context = struct {
         window_bits: u4,
     ) ![]const u8 {
         if (window_bits < min_window) return error.InvalidCompressedData;
-        // Tachyon 0.1.5 stores nonempty narrow messages verbatim, which can
-        // overflow a frame or write ring even for highly compressible input.
-        if (window_bits < full_window and input.len != 0)
-            return self.compress_narrow(input, scratch, window_bits);
-
-        var encoder = try tachyon.Deflater.init(&self.storage.encoder, .{
-            .window_bits = window_bits,
-            .no_context_takeover = true,
-        });
-        return encoder.compress(input, scratch) catch |err| switch (err) {
-            error.OutputTooShort => error.BufferTooSmall,
-            else => err,
-        };
-    }
-
-    fn compress_narrow(
-        self: *Context,
-        input: []const u8,
-        scratch: []u8,
-        window_bits: u4,
-    ) ![]const u8 {
         const storage = std.mem.asBytes(self.storage);
         if (overlaps(input, scratch) or overlaps(input, storage) or overlaps(scratch, storage))
             return error.AliasedBuffer;
         if (scratch.len < try worst_case_scratch_bound(input.len)) return error.BufferTooSmall;
 
-        const stream = &self.storage.narrow[window_bits - min_window];
+        // RFC 7692 section 7.2.1 leaves just the empty block header after
+        // stripping the sync tail. The caller only reserves one byte here.
+        if (input.len == 0) {
+            scratch[0] = 0;
+            return scratch[0..1];
+        }
+
+        const stream = &self.storage.encoders[window_bits - min_window];
         if (c.deflateReset(stream) != c.Z_OK) return error.InitFailed;
         var remaining = input;
         var written: usize = 0;
