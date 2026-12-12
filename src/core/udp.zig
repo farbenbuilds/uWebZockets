@@ -88,9 +88,9 @@ pub fn quic_transport(comptime Engine: type) type {
         read_active: bool = false,
         /// Whether a receive-cancellation completion is outstanding.
         read_cancel_active: bool = false,
-        /// Whether asynchronous socket close was submitted.
+        /// Whether socket shutdown has started.
         close_started: bool = false,
-        /// Whether the socket-close completion has fired.
+        /// Whether socket ownership has ended.
         close_complete: bool = false,
         /// Whether a timer completion can reference this value.
         timer_active: bool = false,
@@ -251,13 +251,16 @@ pub fn quic_transport(comptime Engine: type) type {
             const self = user_data.?;
             self.read_active = false;
 
+            if (self.shutting_down) {
+                if (builtin.os.tag == .windows) self.finish_iocp_close();
+                return .disarm;
+            }
             const bytes_read = result catch |err| {
-                if (self.shutting_down or err == error.Canceled) return .disarm;
+                if (err == error.Canceled) return .disarm;
                 log.warn("udp read error: {}", .{err});
                 self.read_active = true;
                 return .rearm;
             };
-            if (self.shutting_down) return .disarm;
             if (bytes_read != 0) {
                 self.dispatch_packet(self.read_buffer[0..bytes_read], peer, self.local_address);
             }
@@ -358,11 +361,7 @@ pub fn quic_transport(comptime Engine: type) type {
             }
             self.close_started = true;
             if (builtin.os.tag == .windows) {
-                tcp.close_socket(xev.udp_fd(self.socket));
-                self.close_complete = true;
-                // IOCP drops callbacks for completions canceled before
-                // submission; clear a receive flag that can never clear.
-                if (self.read_completion.state() != .active) self.read_active = false;
+                self.finish_iocp_close();
                 return;
             }
             self.socket.close(
@@ -372,6 +371,14 @@ pub fn quic_transport(comptime Engine: type) type {
                 self,
                 on_close,
             );
+        }
+
+        // Both receive and cancellation can still query the socket on IOCP.
+        fn finish_iocp_close(self: *Self) void {
+            if (!self.close_started or self.close_complete) return;
+            if (self.read_active or self.read_cancel_active) return;
+            tcp.close_socket(xev.udp_fd(self.socket));
+            self.close_complete = true;
         }
 
         fn on_read_cancel(
@@ -385,6 +392,7 @@ pub fn quic_transport(comptime Engine: type) type {
                 if (err != error.NotFound) log.debug("udp read cancel error: {}", .{err});
             };
             self.read_cancel_active = false;
+            if (builtin.os.tag == .windows) self.finish_iocp_close();
             return .disarm;
         }
 
