@@ -20,6 +20,7 @@ const FileEffects = struct {
     fn init() FileEffects {
         var table = std.testing.io.vtable.*;
         table.dirOpenDir = open_dir;
+        table.dirStat = stat_dir;
         table.dirClose = close_dirs;
         table.dirOpenFile = open_file;
         table.dirStatFile = stat_file;
@@ -54,6 +55,11 @@ const FileEffects = struct {
         return file;
     }
 
+    fn stat_dir(context: ?*anyopaque, dir: std.Io.Dir) std.Io.Dir.StatError!std.Io.Dir.Stat {
+        const state = get(context);
+        return state.base.vtable.dirStat(state.base.userdata, dir);
+    }
+
     fn stat_file(
         context: ?*anyopaque,
         dir: std.Io.Dir,
@@ -85,6 +91,11 @@ const FileEffects = struct {
 
 test "static files: directory stat forwards backend userdata" {
     const Probe = struct {
+        fn stat_dir(context: ?*anyopaque, _: std.Io.Dir) std.Io.Dir.StatError!std.Io.Dir.Stat {
+            if (context != std.testing.io.userdata) return error.AccessDenied;
+            return error.SystemResources;
+        }
+
         fn stat(
             context: ?*anyopaque,
             _: std.Io.Dir,
@@ -98,9 +109,12 @@ test "static files: directory stat forwards backend userdata" {
 
     var effects = FileEffects.init();
     var backend = std.testing.io.vtable.*;
+    backend.dirStat = Probe.stat_dir;
     backend.dirStatFile = Probe.stat;
     effects.base.vtable = &backend;
     // Never pass the fixture pointer directly into Threaded.
+    try std.testing.expect(effects.table.dirStat != std.testing.io.vtable.dirStat);
+    try std.testing.expectError(error.SystemResources, std.Io.Dir.cwd().stat(effects.io()));
     try std.testing.expect(effects.table.dirStatFile != std.testing.io.vtable.dirStatFile);
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(effects.io(), ".", .{}));
 }
@@ -176,6 +190,26 @@ test "static files: init rejects an index that request normalization would rewri
         error.InvalidStaticIndex,
         support.static_files.static_files(8).init(std.testing.io, ".", .{ .index = "/index.html" }),
     );
+}
+
+test "static files: nested directory metadata uses the backend context" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(std.testing.io, "nested", .default_dir);
+    try create_file(tmp.dir, "nested/asset.txt", "nested");
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    var effects = FileEffects.init();
+    var files = try support.static_files.static_files(8).init(effects.io(), root, .{});
+    defer files.deinit();
+    var request = request_for("GET", "nested/asset.txt");
+    var capture = FileCapture{};
+    var output = response.Response{ .target = .{ .http3 = capture.target(false) } };
+    try files.serve(&request, &output);
+    try std.testing.expectEqualStrings("200 OK", capture.status[0..capture.status_len]);
+    try std.testing.expectEqualStrings("nested", capture.body[0..capture.body_len]);
+    try std.testing.expectEqual(@as(usize, 1), effects.opens);
+    try std.testing.expectEqual(@as(usize, 1), effects.closes);
 }
 
 test "static files: oversized framed response hands off selected file and stable scratch" {
