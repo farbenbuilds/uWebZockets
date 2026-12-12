@@ -398,15 +398,19 @@ tags run the five standard verification jobs.
    Release creation requires every dependency to pass, including both
    native workflows.
 3. The release job enters the `Publish` environment, extracts the matching
-   changelog section, and creates or updates the GitHub release through `gh`
+   changelog section, and checks the live tag through the GitHub Git API.
+   The ref must resolve to an annotated tag with the same name and object ID,
+   a signature GitHub reports as verified, and a direct commit target matching
+   both the push SHA and checkout HEAD. The job reads the ref again immediately
+   before creating or updating the GitHub release through `gh`
    with the title `uWebZockets v<version>`. Versions containing a hyphen are
    marked as prereleases; stable versions are marked latest.
 4. Releases carry no binary assets: the tagged source is the distribution, and
    consumers fetch it with `zig fetch` so the package manager builds the
    pinned dependencies.
 
-Release notes are idempotent: rerunning a tag workflow refreshes the notes for
-the same tag.
+Reruns of this workflow repeat the checks before refreshing release notes.
+Existing releases need no retagging. Downstream verification tags skip this job.
 
 ## Release checklist
 
@@ -419,7 +423,7 @@ the same tag.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the
   pinned commit from a second machine and against the retained archive.
-- Create and push `v<version>` only after the release commit is final.
+- Sign and push an annotated `v<version>` tag on the final release commit.
 - Confirm the release notes render the changelog and the public source-tag
   verification passed.
 
