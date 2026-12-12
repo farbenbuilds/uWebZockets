@@ -2,7 +2,7 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> The 2.5.0 release candidate is tracked in Section 11. The next planned
+> The tagged 2.5.0 release is tracked in Section 11. The next planned
 > patch is 2.5.5 (Section 11.1).
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
@@ -61,8 +61,8 @@ dossier in the same PR.
 | Horizon | Work | Where |
 | --- | --- | --- |
 | Open patch | 2.5.5: XEV-006/XEV-007, scheduler fail-stop, macOS runtime, H2/TLS matrix, lsquic sync | Section 11.1 |
-| Release preflight | Install `caldoai/skills --skill untangle-codebase` and wire it into the agent roster before 2.5.5 work | Section 11.1.0 |
-| Toolchain | Finish the Zig 0.17 fork and release gates for the 2.5.0 candidate | Section 11, R-6 |
+| Release preflight | Skill installation, roster wiring and initial pass recorded | Section 11.1.0 |
+| Toolchain | Zig 0.17.1 shipped with 2.5.0. Reconcile outstanding R-6 evidence | Section 11, R-6 |
 | Module track | `uz.sql`, `uz.s3`, `uz.jobs`, `uz.memory_cache`, `uz.sessions`, `uz.jwt`, `uz.proto`, `uz.metrics`, `uz.trace` | Section 17 |
 | Agent surface | MCP server over Streamable HTTP, tools derived from OpenAPI/JSON-RPC | Section 18 |
 | Hardening | v3.0.0-v3.9.0 security boundary closure | Section 16 |
@@ -87,7 +87,7 @@ dossier in the same PR.
 | Security closure | Section 16 | P18, P19, P20 |
 
 **Non-negotiables:** keep the `farbenbuilds/libxev` fork and use the Zig
-version pinned by the checkout. The 2.5.0 candidate uses Zig 0.17.1. Preserve
+version pinned by the checkout. The 2.5.0 release uses Zig 0.17.1. Preserve
 zero request-path allocation, fixed capacity, explicit exhaustion, per-worker
 ownership, shared-nothing execution, the core-only C ABI, and optional
 modules. Keep the existing verification gates and avoid new build-time
@@ -148,15 +148,10 @@ Rules:
   `.codex/agents/*.toml`, `AGENTS.md`, `CONTRIBUTE.md`, and every agent prompt
   that names the old skill. Verify with `npx skills list --json` and the
   checks in section 11, R-6.1. Do not hand-edit a vendored `SKILL.md`. Keep
-  the protected `uwz/zig-0.16` libxev branch for earlier releases and publish
+  the protected `uwz/zig-0.16` libxev branch for earlier releases and maintain
   the port on the separately protected `uwz/zig-0.17` branch.
-- **2.5.5 release preflight.** Install the codebase-understanding skill before
-  starting the patch:
-  ```sh
-  npx skills add caldoai/skills --skill untangle-codebase
-  ```
-  Then wire it into the architect, developer, reviewer, and integrator prompts.
-  The full checklist is section 11.1.0.
+- **Release preflight.** Section 11.1.0 records the `untangle-codebase`
+  installation and initial pass. Use those procedures to verify a checkout.
 
 ### 1.3 Repository gates after every code change
 
@@ -258,7 +253,7 @@ timeline
         v3.9.0 : Assurance, Disclosure and Final Boundary Closure
 ```
 
-| Version | Milestone theme | Primary deliverables | Acceptance target |
+| Version | Milestone theme | Primary deliverables | Original acceptance target (see section 19 for results) |
 | :---: | :--- | :--- | :--- |
 | **v1.9.0** | **Declared-Limits Closure** | H2/TLS scaling evidence, HttpArena `baseline-h2` restore, Windows runtime support, MSan scope decision, follow-up decisions | Every limit in section 4.1 closed or re-declared with linked raw evidence |
 | **v2.0.0** | **High-Throughput Scaling** | Pipelined write coalescing, uncapped workers, SIMD WebSocket batching, deflate pooling, measured H2 tuning | Baseline > 3.5M RPS, pipelined > 10M RPS, P99 <= 160 us on the designated host |
@@ -1212,8 +1207,7 @@ The detailed decisions live with those owners; do not duplicate them here.
 
 The 2.0.5 audit closed the server-side HTTP/1 scan cursor, accept-error
 backoff, empty-table rate-limit probe, and pub/sub reentrancy path. Three
-bounded follow-ups remain. Each is a separate reviewable change; do not bundle
-them with the timer wheel or with a dependency refresh.
+bounded follow-ups closed in 2.1.0 as recorded below.
 
 #### 2.1-H1: O(1) rate-limit eviction with exact oldest-key semantics
 
@@ -1612,7 +1606,7 @@ with dated restoration criteria in this section and
 - **kTLS integration and splice.** Keep the standalone helper and the
   measured-benefit condition recorded in the deliberate boundaries.
 
-The 2026-11-11 implementation extracts the cluster runtime, connection parking,
+The 2026-11-11 implementation extracted the cluster runtime, connection parking,
 HTTP/2 storage, response async lifecycle, and QUIC header-set ownership seams.
 Linux GRO now passes both backend regressions and the expanded HTTP/3 gate,
 including 1,024 sustained streams and wildcard source-address preservation.
@@ -1621,13 +1615,13 @@ integration. The current HttpArena adapter proposal is implemented and locally
 verified; its release pin, official run, and throughput acceptance remain open.
 See [the execution ledger](tasks/todo.md) and
 [protocol evidence](benchmarks/results/protocol_v2_3/2026_11_11/README.md).
-Complete active fork histories and their qpack/hpack companions are also
-[retained and replayed offline](benchmarks/results/dependency_archives_v2_3/2026_11_11/README.md).
+The [2026-11-11 offline replay](benchmarks/results/dependency_archives_v2_3/2026_11_11/README.md)
+covered the fork and companion histories on one machine. The raw archive is omitted.
 Second-machine resolution and native platform evidence remain open.
 A reviewed [local lsquic prerequisite](benchmarks/results/lsquic_uni_prerequisite_v1/2026_11_11/README.md)
 now implements outgoing uni streams and their required lifetime behavior.
-Reliable reset, session activation, compatible-client acceptance and published
-fork/pin integration remain required before WebTransport can be enabled.
+The 2026-11-17 independent client subsequently exercised reliable reset and
+sessions on candidate forks. Section 19 tracks production integration and replay.
 
 ### 8.3 Release verification
 
@@ -1825,7 +1819,7 @@ library dependencies and without coupling protobuf to the server core.
 **Patch note:** the 2.1.6 follow-up closure is scheduled as 2.5.5 in section
 11.1. It is a carry-over track, not a prerequisite for the proto/gRPC work.
 
-The 2.5.0 candidate provides `uz.proto` as the shared, bounded wire codec for
+The 2.5.0 release provides `uz.proto` as the shared, bounded wire codec for
 gRPC and application messages. An OTLP trace request golden payload exercises
 the same codec. The production OTLP/HTTP exporter will reuse it in 2.8.0.
 Applications declare schemas in Zig and build without `protoc`.
@@ -1940,7 +1934,9 @@ application schemas.
 - Verify on `unary-grpc` (h2c) and `unary-grpc-tls` (h2).
 - Record the proto codec cost separately from the HTTP/2 transport cost.
 
-Local verification used candidate `66e8d6b7e1a49bfe8e2ee26bc5930b5e484db9e8`.
+Local adapter verification used [candidate 66e8d6b7](https://github.com/farbenbuilds/uWebZockets/commit/66e8d6b7e1a49bfe8e2ee26bc5930b5e484db9e8).
+The [2026-12-02 measurements](benchmarks/results/grpc_httparena_v1/2026_12_02/README.md)
+used a pre-release Zig 0.16.0 worktree based on `0592324e`.
 
 - [x] Stock HttpArena discovery found the adapter and both gRPC profiles.
 - [x] The amd64 adapter passed both local profile validators. The ARM64
@@ -1950,7 +1946,10 @@ Local verification used candidate `66e8d6b7e1a49bfe8e2ee26bc5930b5e484db9e8`.
 - [ ] Run both profiles on the designated HttpArena host and confirm their
       upstream activation.
 
-### Task R-6: Toolchain upgrade to Zig 0.17.0
+### Task R-6: Toolchain upgrade to Zig 0.17.1
+
+The following measurements cover the initial Zig 0.17.0 migration.
+Section 19 tracks evidence for the final 0.17.1 release.
 
 Local verification confirmed all eight source URLs across the four
 manifest views and all Zig package identifiers across ZON, JSON, and Nix.
@@ -1971,16 +1970,14 @@ public symbols. The clean default and Protobuf-only downstream consumers
 also built with Zig 0.17.0. The 54 external CI action references inherited
 from the rebased main baseline retain their pinned revisions.
 
-Release acceptance still requires protected-fork verification, hosted CI
-including native Windows, and the stock Nix package build. The exact
-packaging stdenv and bootstrap source are absent from the local store.
-Wiki publication and public source-tag verification also remain open.
+The initial local run lacked the stock Nix packaging inputs. Retain that
+check alongside hosted CI and protected-fork provenance in R-6.
 Daybreak-dependent work remains [deferred](tasks/next_version.md).
 
 **Release notes:** <https://ziglang.org/download/0.17.0/release-notes.html>
 
 The rebased 2.4.1 baseline at `4ed72d39bc350db83460429460b586aa3ef13317`
-pins Zig 0.16.0. The 2.5.0 candidate pins Zig 0.17.1. The toolchain change
+pins Zig 0.16.0. The 2.5.0 release pins Zig 0.17.1. The toolchain change
 has its own commit alongside the protocol work.
 
 #### R-6.1 Skill refresh (mandatory before toolchain edits)
@@ -2053,14 +2050,16 @@ Acceptance:
 - [x] Review the Zig 0.17.0 release notes and record the affected I/O, C
       translation, build, allocator, threading, networking, and ABI interfaces
       in the [toolchain migration ADR](docs/adr/0015-zig-0-17-toolchain.md).
-- [ ] Land the upgrade as its own reviewable change before or after the gRPC
-      work, never mixed with protocol implementation commits.
+- [x] Land the [initial migration](https://github.com/farbenbuilds/uWebZockets/commit/9098c02fb73cc410dd4f2f64672c6277b39490a2)
+      and [0.17.1 update](https://github.com/farbenbuilds/uWebZockets/commit/7aa6ebb578c26a12ba3020a4ca64cf37fe037da9)
+      separately from protocol implementation.
 - [x] Update the toolchain pins and every derived view: `flake.nix`,
       `flake.lock` (`zig-overlay`), `build.zig.zon`
       (`minimum_zig_version`), `build.zig.zon.nix`, and the `zig` package
       version used by the Nix shell.
 - [x] Update CI toolchain installs in `.github/workflows/*` from 0.16.0 to
-      0.17.0 and keep the pinned action SHAs unchanged.
+      0.17.0 and keep the pinned action SHAs unchanged during that step.
+      The final release checks 0.17.1 in [Test](.github/workflows/test.yml).
 - [x] Update the C ABI and package-consumer checks so they build with the same
       compiler version as the library.
 - [ ] Migrate source, examples, tests, fuzz targets, and build scripts; do not
@@ -2073,9 +2072,9 @@ Acceptance:
       `CI_CD_PIPELINE.md`, and every active documentation and wiki reference.
       Historical changelog entries and release notes keep their original
       version.
-- [ ] Update the `Zig 0.16.0 is the only supported toolchain` boundary in
-      [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) and add a changelog migration note for consumers who
-      pin the package.
+- [x] The [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap)
+      at wiki revision `01b3587` requires Zig 0.17.1. The [changelog](CHANGELOG.md)
+      records the consumer migration.
 
 **Acceptance:**
 
@@ -2121,8 +2120,8 @@ section is the execution tracker for the patch.
 
 #### 11.1.0 Release preflight: install `untangle-codebase`
 
-Before starting the 2.5.5 milestones, every developer and agent must install
-the codebase-understanding skill and wire it into the agent system:
+The [preflight change](https://github.com/farbenbuilds/uWebZockets/commit/93dffbb42e3a2d13b5cf353a92b2d8b839237f64)
+installed the skill before milestone work. The original command follows.
 
 ```sh
 npx skills add caldoai/skills --skill untangle-codebase
@@ -7121,57 +7120,81 @@ End of Part II.
 
 ## 19. Master release checklist
 
+Evidence reviewed on 2026-12-12. For unscheduled gaps through v2.5.0,
+**2026-12-19 is a proposed restoration check**, with no run or delivery
+scheduled by this review. Owners below are proposed. User deferrals remain
+in force. For each external profile the HttpArena maintainer owns adapter
+activation with a released commit and package hash. Verification retains
+the official host, configuration, validation, raw repeats and results.
+
+The [changelog](CHANGELOG.md) records the intervening patches.
+[2.0.5](https://github.com/farbenbuilds/uWebZockets/commit/2e55867202106de6dfce7e744b644cb78b7fffe8)
+updated dependencies and transport validation.
+[2.0.6](https://github.com/farbenbuilds/uWebZockets/commit/a74f1251389d51009b72a77695850b3c7bd7f538)
+made the source package self-contained.
+[2.1.6](https://github.com/farbenbuilds/uWebZockets/commit/bd40454b559ba954935101372cdbb5f496a3ff21)
+addressed kqueue dispatch and benchmark validation.
+[2.3.1](https://github.com/farbenbuilds/uWebZockets/commit/ce5cbb6125422d053f84f69895b1c1bfeb497cd6)
+repaired mirror provenance without changing integration pins.
+[2.4.1](https://github.com/farbenbuilds/uWebZockets/commit/4ed72d39bc350db83460429460b586aa3ef13317)
+migrated Autobahn verification while preserving the 517-case baseline.
+
 ### v1.9.0 checklist (Declared-Limits Closure)
 
 - [x] M0: the maintainer-created `v1.9.0` tag exists; provenance is archived in
       `benchmarks/results/h2_tls_scaling_v1/2026_10_19/`.
 - [x] M1: the probe table is filled from the archived shared-host run; nonzero
       RPS at 1,024 connections is recorded. This is not a quiet-host claim.
-- **External:** M2 HttpArena `baseline-h2` restoration and official fresh
-      results are user/maintainer-owned after the release tag.
+- [ ] M2 requires the HttpArena cluster adapter, a clean-cache build and
+      fresh nonzero official `baseline-h2` runs at 256 and 1,024 connections.
+      Keep shared CI outside the quiet-host contract (L11).
 - [x] M3: H2 window work is closed as measured, not needed, with regression
       coverage.
-- **External:** M4 native Windows runtime is red as of run 40094814541
-      (2026-10-24); both blockers remain linked.
+- [ ] M4 remains open after the [2026-10-24 Windows failure](https://github.com/farbenbuilds/uWebZockets/actions/runs/40094814541).
+      Transport and verification need a green native Windows suite on the
+      release commit. The [2.5.0 changelog](CHANGELOG.md) records compile coverage.
 - [x] M5: the dated MSan dependency-boundary contract is recorded.
 - [x] M6: each follow-up is closed, documented, or re-declared.
-- [x] M7: published numbers link to archived raw artifacts; `http-throughput-v1`
-      is unchanged.
+- [x] M7 retained the [shared-host report and archive digest](benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md).
+      The raw archive is omitted. `http-throughput-v1` is unchanged.
 - [x] `CHANGELOG.md`, docs, and ADRs describe the shipped behavior.
 
 ### Deferred GraphQL checklist
 
-- **Deferred:** G-0 through G-4 pass their listed checks once the track is
-  scheduled.
+- **Deferred:** DX and HTTP owners keep G-0 through G-4 unscheduled until
+  the wire scope is agreed. Section 5 tests govern acceptance.
 
 ### v2.0.0 checklist (High-Throughput Performance)
 
 - [x] Worker scaling (P-1, P-2) builds on the shipped cluster API, with M1
       evidence for any new tuning and runtime `UWEBZOCKETS_WORKERS` selection.
-- **External evidence:** HTTP pipelining (P-3) exceeds 10M RPS on the
-      designated host. Implementation and unit coverage landed; evidence is
-      2.1-C1.
-- **External evidence:** WebSocket batching (P-4) meets its target on the
-      designated host. SIMD and frame batching landed; evidence is 2.1-C1.
-- **External evidence:** Compression pooling (P-5) exceeds 400K RPS on
-      `json-comp` with P99 below 50 ms. Per-worker codecs and
-      `Response.end_gzip` landed; evidence is 2.1-C1.
+- [x] P-3 through P-5 shipped pipelining, SIMD WebSocket batching and
+      per-worker codecs with `Response.end_gzip` (see [changelog](CHANGELOG.md)).
+- [ ] Verification needs a named quiet host for 2.1-C1. Require baseline
+      above 3.5M RPS, pipeline above 10M RPS, the agreed WebSocket workload
+      and target, `json-comp` above 400K RPS with p99 below 50 ms and
+      `latency-1m` p99 at or below 160 us. Retain P-6 buffer sizes until
+      transport measures pressure.
 - [x] H2 window work (P-7) is closed as measured, not needed; H3 transmit
-      GSO is implemented and unit-tested. Receive GRO is 2.1-C2.
+      GSO is implemented and unit-tested. See Linux GRO evidence under v2.2.0.
 - [x] Multi-port startup barrier (P-8) removes port 8080 reset races.
 - [x] TRACE routing (P-9) is available in `Router`/`App`, the client, the C
       ABI, HTTP/2, HTTP/3, OpenAPI, and the live HTTP/3 compliance gate;
       TRACE is opt-in and documented.
-- **External evidence:** `latency-1m` P99 remains at or below 160 us.
-      Evidence is 2.1-C1.
 
 ### v2.1.0 checklist (Timer Engine and Deadlines)
 
+- [x] Section 7 records the libxev migration and closure of 2.1-H1 through H3.
 - [x] Timing wheel (T-1, T-2) passes millisecond precision tests.
 - [x] `/delay/{ms}` (T-3) implementation and unit coverage are present.
 - [x] Idle and header read timeouts (T-4) reap inactive connections.
-- **External evidence:** HttpArena `async` adapter activation (2.2-C3) and
-      quiet-host evidence (2.2-C1) remain user/designated-host tasks.
+- [ ] The [2026-11-11 adapter](benchmarks/results/httparena_adapter_v1/2026_11_11/README.md)
+      has local validation. HttpArena activation and an official `async`
+      run remain open alongside the quiet-host checks above.
+- **Deferred** Transport needs multi-process ownership tests for listener
+      handoff (A-4). DX retains shared credentials, opt-in TRACE and the
+      C endpoint policy until a concrete consumer and compatibility review
+      justify reopening C5.
 
 ### v2.1.5 checklist (API Hardening and Worker Manager)
 
@@ -7194,27 +7217,38 @@ End of Part II.
 
 ### v2.2.0 checklist (Streaming and Static Assets)
 
-- [x] Chunked and multipart streaming (S-1, S-2) handles 100 MB streams.
-      H1/TLS live uploads and H2/H3 live socket-pair proofs pass; multipart has
-      a 100 MB logical test.
-- [x] `sendfile(2)` and kTLS (S-3, S-4) pass `static-h2`, `static-h3`,
-      `static-tls`. Plaintext sendfile and framed static delivery pass; kTLS
-      remains the v3.5.0 SB-31 boundary and the external `static-*` profiles are
-      re-declared in the [deliberate boundaries](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap#deliberate-boundaries).
-- [x] 100 KiB TLS echo (S-5) passes HttpArena `8gbit`. The TLS echo proof
-      passes; the external `8gbit` run is re-declared in the [deliberate boundaries](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap#deliberate-boundaries).
-- [x] lsquic fork migration (2.2-C9): pin `85bd081c` and remove the overlay and
-      patch are done; the HTTP/3 cross-implementation gate passes in CI.
-- [x] h1spec fork migration (2.2-C10): pin `999ba9e8` and remove the CI patch
-      are done; the h1spec gate passes in CI.
-- [x] `patches/` and `vendor/lsquic_overlay` are absent from the tracked tree,
-      package paths, cache keys, and build graph (2.2-C11).
-- [x] ADR 0001 implementation (2.2-C12) is explicitly re-deferred with a
-      dated trigger; the capability bits and `SECURITY.md` match the actual
-      wire behavior.
-- [x] Fork archives and second-machine resolution cover libxev, lsquic, and
-      h1spec (2.2-C13). Final archives and second-machine resolution are
-      re-declared as release-owner actions in the [deliberate boundaries](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap#deliberate-boundaries).
+- [x] S-1 and S-2 cover live H1/TLS uploads, H2/H3 socket-pair
+      streaming and a logical 100 MB multipart test.
+- [x] S-3 through S-5 cover plaintext `sendfile(2)`, bounded framed static
+      delivery and local 100 KiB TLS POST echo (section 8.1).
+- [ ] Retain official HttpArena `static-h2`, `static-h3`, `static-tls` and
+      `8gbit` results. Crypto and transport keep kTLS behind audited record
+      and key handoff including KeyUpdate (SB-31). Splice requires measured benefit.
+- [x] Linux GRO passed both backend regressions and expanded HTTP/3 checks
+      in the [2026-11-11 protocol run](benchmarks/results/protocol_v2_3/2026_11_11/README.md).
+      Section 8.2 records the cluster, parking, storage, response and header
+      extractions. Module owners review remaining coupling before splitting files.
+- [x] C9 through C11 migrated lsquic and h1spec and removed the overlay
+      and local patches. The [fork ledger](docs/dependency_forks.md) records
+      lsquic `e0901494` (superseding `85bd081c`) and h1spec `999ba9e8`.
+- [ ] Transport and build owners must reconcile XEV-008 separately from
+      queued completions. [Pinned poll handling](https://github.com/farbenbuilds/libxev/blob/b2b9304825fc8fe3c42a32d5308a554633bc8abf/src/backend/io_uring.zig#L692)
+      still uses `unexpectedErrno`. Require typed cancellation and lifecycle
+      regressions on both Linux backends.
+- [x] C12 retained [27 independent WebTransport candidate cases](benchmarks/results/webtransport_independent_client_v1/2026_11_17/README.md)
+      on 2026-11-17. Production capabilities remain disabled.
+- [ ] QUIC and build owners must compare LSQ-003 through LSQ-022 with
+      the final pins. Account for overlapping QPACK and path fixes in
+      LSQ-024 and LSQ-027. Require reviewed protected histories, four
+      synchronized manifests and normal-build interop, loss and lifecycle
+      runs before activation. Respect the [pause on GitHub checks](tasks/v2_3_scope.md).
+- [ ] C13 remains open. The [2026-11-11 archives](benchmarks/results/dependency_archives_v2_3/2026_11_11/README.md)
+      predate current pins. Build owners must archive final libxev, lsquic,
+      h1spec and companion histories and prove fresh second-machine resolution.
+      Verification needs native macOS and Windows release runs plus fresh,
+      separate Linux and macOS H2 cohorts (M5). Retain plaintext and TLS
+      repeats at 64/256/512/1,024/2,048 connections with one and eight
+      streams, listener shutdown, CPU, RSS and p99 evidence.
 
 ### v2.3.0 checklist (`uz.sql`)
 
@@ -7259,7 +7293,16 @@ End of Part II.
       the HTTP socket stack, kernel or PostgreSQL server allocations. The
       scope of the result is retained in the
       [ownership proof](benchmarks/results/sql_zig_allocation_ownership_v1/2026_11_19/README.md).
-- [ ] Complete the total request-path allocation proof, including native C/TLS.
+- [ ] The [frozen ledger](tasks/v2_3_scope.md) remains at **63/70**.
+      The [2026-11-11 HttpArena revision](benchmarks/results/httparena_adapter_v1/2026_11_11/README.md)
+      lacks `crud`. R1 and R2 require external activation and a separate real
+      `async-db` result above 300K RPS. The best retained median is 60,779.
+      The World waiver does not extend to this run. R5 through R7 retain
+      release, normal-build acceptance and fork publication obligations.
+- [ ] SQL and crypto owners must prove zero control and request-path
+      allocations including native C/TLS under unchanged accounting (R3/R4).
+      Only the user may resume the name-cache failure campaign, ASN.1
+      decoder work and TLS snapshots.
       The strict TLS gate remains unresolved. Recorded Daybreak-dependent
       work remains [deferred for the user](tasks/next_version.md); no
       PostgreSQL allocation exception or complete allocation pass is claimed.
@@ -7277,9 +7320,9 @@ End of Part II.
 - [x] `/fortunes` (H-4) renders with exact byte accuracy against the pinned
       PostgreSQL seed and passes the
       [HttpArena validation checks](benchmarks/results/template_fortunes_v1/2026_12_01/README.md).
-- [ ] The upstream HttpArena adapter subscribes to `fortunes` after the
-      maintainer publishes the 2.4.0 release and the adapter pins it.
-      The [adapter proposal](benchmarks/httparena_fortunes_adapter.patch)
+- [ ] Require the merged adapter pin and official `fortunes` run.
+      The [v2.4.0 source](https://github.com/farbenbuilds/uWebZockets/commit/ed77811dff72edc5973a916a25ade7a51f185297)
+      is tagged. The [adapter proposal](benchmarks/httparena_fortunes_adapter.patch)
       passes local seeded validation with the 2.4.0 source.
 
 ### v2.5.0 checklist (`uz.proto` and gRPC)
@@ -7288,27 +7331,33 @@ End of Part II.
 - [x] gRPC framing and trailers (R-2, R-3) conform to the specification.
 - [x] Unary and streaming modes (R-4) map cancellation and status correctly.
       Live grpcurl and H2 lifecycle tests cover both transports.
-- [x] `unary-grpc` and `unary-grpc-tls` (R-5) pass all iterations locally.
+- [x] `unary-grpc` and `unary-grpc-tls` (R-5) passed all 12 local timed
+      iterations on the pre-migration worktree (2026-12-02).
       See the [validation and measurement record](benchmarks/results/grpc_httparena_v1/2026_12_02/README.md).
 - [ ] Activate both HttpArena profiles upstream with a published release pin.
       The [adapter proposal](benchmarks/httparena_grpc_adapter.patch) is ready
-      for the external review and designated-host run.
-- [ ] `docs/proto.md` and `docs/grpc.md` are published.
-      The [Protobuf](docs/proto.md) and [gRPC](docs/grpc.md) contracts are in
-      the repository.
+      for external review. Retain designated-host results for both profiles.
+- [x] `docs/proto.md` and `docs/grpc.md` are published in the
+      [v2.5.0 tree](https://github.com/farbenbuilds/uWebZockets/tree/d051f4a65aab5c21207765782f097a1292f1a6fb/docs).
+- [ ] Release owner to verify wiki discoverability separately. The
+      [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap)
+      mentions both modules but wiki snapshot `01b3587` lacks standalone pages.
 - [x] R-6.1: `zig-0-17` installed, `zig-0.16` removed, `skills-lock.json` and
       agent prompts updated in the separate compiler migration. The pinned
       replacement skill passed a fresh frozen-lock restore.
-- [ ] R-6: Zig 0.17.1 toolchain pin and migration gates are green.
-      The maintained-fork candidate is
-      `b2b9304825fc8fe3c42a32d5308a554633bc8abf`. Integrating the compiler pin
-      requires this commit on the protected `farbenbuilds/libxev` branch
-      `uwz/zig-0.17`, followed by online provenance and release CI checks.
+- [x] Zig 0.17.1 and libxev `b2b93048` shipped in the [tagged manifest](https://github.com/farbenbuilds/uWebZockets/blob/d051f4a65aab5c21207765782f097a1292f1a6fb/build.zig.zon).
+      The [fork ledger](docs/dependency_forks.md) records publication on
+      `uwz/zig-0.17`. See the [v2.5.0 Publish run](https://github.com/farbenbuilds/uWebZockets/actions/runs/47443621583).
+- [ ] R-6 stays open. Build and release owners must attach protected-branch
+      provenance and match the tagged CI evidence against section 11,
+      including the Nix build, sanitizer and MSan smoke, cross-target,
+      consumer, fuzz, native runtime, compliance and benchmark checks.
+      The tagged workflow left Windows runtime manual (see M4 under v1.9.0).
 
 ### v2.5.5 checklist (Follow-up Closure)
 
-- [ ] 11.1.0 preflight: `untangle-codebase` installed, `skills-lock.json` and
-      agent prompts updated, one untangle pass recorded.
+- [x] 11.1.0 preflight records the `untangle-codebase` install, lock,
+      four role prompts and earlier pass. Milestone verification is separate.
 - [ ] M0 baseline: main at the v2.5.0 release commit; 2.1.6 immutable;
       current libxev pin; clean worktree.
 - [ ] M1 XEV-006: timer timespec carry fixed in the libxev fork; scheduler
