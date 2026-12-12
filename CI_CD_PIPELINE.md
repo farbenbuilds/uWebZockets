@@ -182,7 +182,9 @@ build, and a full-suite run. The decision is repeated in
 [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap).
 
 The fuzz job runs Zig's native fuzzer for 100,000 iterations over bounded
-HTTP, multipart streaming, HTTP/3 metadata, WebSocket extension, and zslay receive-state targets.
+HTTP, multipart streaming, HTTP/3 metadata, WebSocket extension and
+incremental frame inputs. The WebSocket receive target drives Tachyon's
+transitive `tachyon.zslay.Conn` parser through staged reads.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
 It separately compiles the nine sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
@@ -228,7 +230,9 @@ merged index to `tests/autobahn/reports/servers/index.json`; any failed,
 The workflow uploads `tests/autobahn/reports/` even when a batch or the
 baseline check fails. The configuration selects groups 1-7 and 9-13 with no
 exclusions. RFC 7692 groups 12 and 13 pass through negotiated
-no-context-takeover per-message deflate; no case is excluded or suppressed.
+permessage-deflate with no context takeover in either direction. Unit
+tests also cover bounded zlib sends for 9–14 bit server windows, Tachyon
+at 15 bits and libdeflate decoding of the RFC 7692 BFINAL example.
 
 ## h1spec compliance
 

@@ -1,62 +1,26 @@
-/// Incremental UTF-8 continuation state between frame fragments.
-pub const State = struct {
-    remaining: u3 = 0,
-    lower: u8 = 0x80,
-    upper: u8 = 0xbf,
-};
+/// Incremental UTF-8 validation across TCP reads and continuations.
+pub const State = @import("tachyon").Utf8State;
+pub const is_complete = State.is_complete;
 
-/// Validates one byte chunk and returns the next state, or null on failure.
+/// Reject impossible prefixes immediately, before a peer sends the final byte.
 pub fn validate_chunk(state: State, input: []const u8) ?State {
-    var next = state;
-
-    for (input) |byte| {
-        if (next.remaining != 0) {
-            if (byte < next.lower or byte > next.upper) return null;
-            next.remaining -= 1;
-            next.lower = 0x80;
-            next.upper = 0xbf;
-            continue;
-        }
-
-        if (byte <= 0x7f) continue;
-        if (byte >= 0xc2 and byte <= 0xdf) {
-            next.remaining = 1;
-            continue;
-        }
-        if (byte == 0xe0) {
-            next.remaining = 2;
-            next.lower = 0xa0;
-            continue;
-        }
-        if ((byte >= 0xe1 and byte <= 0xec) or (byte >= 0xee and byte <= 0xef)) {
-            next.remaining = 2;
-            continue;
-        }
-        if (byte == 0xed) {
-            next.remaining = 2;
-            next.upper = 0x9f;
-            continue;
-        }
-        if (byte == 0xf0) {
-            next.remaining = 3;
-            next.lower = 0x90;
-            continue;
-        }
-        if (byte >= 0xf1 and byte <= 0xf3) {
-            next.remaining = 3;
-            continue;
-        }
-        if (byte == 0xf4) {
-            next.remaining = 3;
-            next.upper = 0x8f;
-            continue;
-        }
-        return null;
-    }
-    return next;
+    const next = state.feed(input) catch return null;
+    return if (valid_prefix(next)) next else null;
 }
 
-/// Reports whether the state ends on a complete code point.
-pub fn is_complete(state: State) bool {
-    return state.remaining == 0;
+/// Tachyon defers range checks on incomplete code points until completion.
+pub fn valid_prefix(next: State) bool {
+    if (next.carry_len == 0) return true;
+    if (next.carry[0] < 0xc2 or next.carry[0] > 0xf4) return false;
+    if (next.carry_len == 1) return true;
+    const second = next.carry[1];
+    if (second & 0xc0 != 0x80) return false;
+    switch (next.carry[0]) {
+        0xe0 => if (second < 0xa0) return false,
+        0xed => if (second >= 0xa0) return false,
+        0xf0 => if (second < 0x90) return false,
+        0xf4 => if (second >= 0x90) return false,
+        else => {},
+    }
+    return true;
 }

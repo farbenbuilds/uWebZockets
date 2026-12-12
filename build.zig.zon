@@ -4,10 +4,10 @@
     .fingerprint = 0xbbf152173cd23d48,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // farbenbuilds/zslay
-        .zslay = .{
-            .url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.6.0.tar.gz",
-            .hash = "zslay-0.6.0-OB-IfP4mBAB_l82D5YPdIT-5yMMFbKz4JlCYXFyFLzL5",
+        // farbenbuilds/tachyon 0.1.5, including its staged RFC 6455 parser.
+        .tachyon = .{
+            .url = "git+https://github.com/farbenbuilds/tachyon#eb44601db2618e284da8d53cc2d058e99f9b5133",
+            .hash = "tachyon-0.1.5-YdCJDp09BQBkpNJdo2-UDOrda04HCv_szqDOX78S_EMd",
         },
 
         // farbenbuilds/libxev — downstream integration branch uwz/zig-0.17.

@@ -33,7 +33,6 @@ const streaming_request_module = @import("../http/streaming_request.zig");
 const dev_log = @import("../observability/dev_log.zig");
 const metrics = @import("../observability/metrics.zig");
 const module_options = @import("module_options");
-const zslay = @import("zslay");
 
 const log = std.log.scoped(.tcp);
 
@@ -976,12 +975,7 @@ pub const TcpConnection = struct {
                         .behavior = ws_behavior,
                     };
 
-                    self.ws.z_conn = zslay.Conn.init(&self.ws.tx_nodes, .{
-                        .role = .server,
-                        .max_frame_len = ws_behavior.max_frame_size,
-                        .max_message_len = ws_behavior.max_message_size,
-                        .allow_rsv1 = ws_behavior.compression == .permessage_deflate,
-                    }) catch {
+                    self.ws.init_protocol() catch {
                         try response.end("500 Internal Server Error", "Invalid WebSocket limits");
                         return;
                     };

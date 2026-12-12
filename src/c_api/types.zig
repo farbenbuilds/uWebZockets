@@ -8,7 +8,7 @@ const app_module = @import("../router/app.zig");
 const radix = @import("../router/radix.zig");
 const Request = @import("../http/request.zig").Request;
 const WebSocket = @import("../ws/socket.zig").WebSocket;
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 
 pub const max_connections = 1024;
 pub const max_c_routes = 64;
@@ -64,7 +64,7 @@ pub const WsUpgradeSlot = *const fn (*const Request) bool;
 pub const WsEventSlot = *const fn (*WebSocket) void;
 
 /// Internal trampoline slot receiving one decoded WebSocket message.
-pub const WsMessageSlot = *const fn (*WebSocket, []const u8, zslay.Opcode) void;
+pub const WsMessageSlot = *const fn (*WebSocket, []const u8, tachyon.OpCode) void;
 
 /// Fixed synchronous HTTP trampoline table indexed by route registration order.
 pub const HttpHandlerTable = [max_c_routes]radix.Handler;

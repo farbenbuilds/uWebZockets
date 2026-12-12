@@ -175,7 +175,7 @@ HTTP request accumulator --> strict parser --> middleware --> radix route
                              WebSocket upgrade
                                       |
                                       v
-                          zslay frame state machine
+                       Tachyon frame and message handling
                                       |
                      SIMD unmask + streaming UTF-8
                                       |
@@ -316,24 +316,29 @@ workers keep independent response buffers.
 
 ## WebSocket
 
-zslay 0.6.0 validates frame structure and size limits, negotiates RSV1 only
-for permessage-deflate routes, and provides the pure close-payload validator. µWebZockets adds strict server-side handshake
-validation, fragmented-message assembly, streaming UTF-8 validation, close-code
-handling, SIMD unmasking, and bounded writes. Control frames use a 125-byte
-inline buffer. Message storage is provided by the owning
-application and reused for the connection lifetime. Application message slices
-are callback-scoped and outgoing text, control, and close frames are validated
-before entering the transport queue.
+Tachyon 0.1.5 provides handshake helpers, frame encoding, close validation
+and message policy. HTTP/1.1 upgrades and HTTP/2 extended CONNECT share the
+same bounded server setup. The socket uses Tachyon's transitive
+`tachyon.zslay.Conn` for staged header and payload reads so it can process
+partial frames without blocking. There is no direct zslay dependency.
+`tachyon.stream.ReaderState` tracks fragments and validates message events.
+µWebZockets unmasks chunks in place, carries incomplete UTF-8 between reads
+and buffers control frames separately in 125 bytes. Application message
+slices remain valid only during the callback.
 
-RFC 7692 is opt-in through `WsBehavior.compression`. Extension negotiation is a
-pure bounded parser that ignores malformed alternatives independently and
-always selects client/server no-context-takeover. Full-window messages use
-libdeflate; negotiated 9-14 bit server windows use preinitialized zlib streams
-backed by fixed arenas. Incoming 8-15 bit client windows are decoded by the
-bounded libdeflate path. Compressed input and decompressed output are capped by
-per-connection receive scratch, send scratch, and message slices, so expansion
-never causes a hot-path allocation and an outbound callback cannot corrupt an
-in-progress compressed receive.
+HTTP/1.1 routes opt into permessage-deflate with `WsBehavior.compression`.
+Both peers use no context takeover. Only the first data frame may set RSV1.
+Tachyon encodes 15-bit server windows and empty messages. For nonempty
+9-14 bit sends, Tachyon 0.1.5 emits stored blocks that can overflow the
+frame or queue even on repetitive data. Each worker instead resets a
+preinitialized raw zlib stream for the negotiated window.
+
+Tachyon inflates 8-15 bit client windows. For the BFINAL form in RFC 7692
+section 7.2.3.4, a bounded libdeflate decoder checks exact consumption
+before the stripped empty block header. The socket validates text after
+inflation. Separate receive, send and message buffers bound expansion and
+let callbacks send without overwriting input. Workers allocate codec state
+at startup, with no per-message allocation.
 
 Pub/sub copies topic names into fixed internal storage, caps subscriptions, and
 removes connection references during close. Published message bytes are never
@@ -475,7 +480,7 @@ does not instrument Zig code or execute the complete C ABI test graph.
 
 The Nix flake pins Nixpkgs 26.05, seeds Zig package dependencies
 deterministically, and defines native and musl compile checks. `build.zig.zon`
-pins zslay, libxev, BoringSSL, lsquic, ls-qpack, ls-hpack, libdeflate, and zlib
+pins Tachyon, libxev, BoringSSL, lsquic, ls-qpack, ls-hpack, libdeflate, and zlib
 by immutable URL or commit plus Zig package hash.
 
 The [fork policy](docs/dependency_forks.md) records the current libxev, lsquic,

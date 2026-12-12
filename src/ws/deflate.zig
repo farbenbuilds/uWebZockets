@@ -1,301 +1,161 @@
 const std = @import("std");
+const tachyon = @import("tachyon");
 const c = @import("c");
 
-// A sync-flushed per-message stream is not final. Restore its stripped tail,
-// then append a final empty block so libdeflate can process it as one block.
-const sync_flush_tail = [_]u8{ 0x00, 0x00, 0xff, 0xff };
-const final_empty_block = [_]u8{ 0x01, 0x00, 0x00, 0xff, 0xff };
-/// Scratch bytes reserved after a compressed message for decode finalization.
-pub const decode_tail_len = sync_flush_tail.len + final_empty_block.len;
-
-/// Scratch sizing that would wrap a `usize`.
-pub const ScratchBoundError = error{SizeOverflow};
-
-/// Worst-case paired scratch needed for any negotiated window, without a context.
-///
-/// Over-approximates libdeflate's `n + 5 * ceil(n / 5000)` bound and zlib's
-/// `n + (n >> 12) + (n >> 14) + (n >> 25) + 13` bound, plus the decode tail.
-/// The startup slab planner uses this to size per-connection scratch before any
-/// compression context exists.
-pub fn worst_case_scratch_bound(input_len: usize) ScratchBoundError!usize {
-    const eighth = input_len / 8 + @intFromBool(input_len % 8 != 0);
-    const sixty_fourth = input_len / 64 + @intFromBool(input_len % 64 != 0);
-
-    var total = std.math.add(usize, input_len, eighth) catch return error.SizeOverflow;
-    total = std.math.add(usize, total, sixty_fourth) catch return error.SizeOverflow;
-    total = std.math.add(usize, total, 64) catch return error.SizeOverflow;
-    total = std.math.add(usize, total, decode_tail_len) catch return error.SizeOverflow;
-    return total;
+/// Both the startup slab and lazy route registration use the codec's bound.
+pub fn worst_case_scratch_bound(input_len: usize) error{SizeOverflow}!usize {
+    return tachyon.max_compressed_len(input_len) catch return error.SizeOverflow;
 }
 
-/// Setup and bounded per-message compression failures.
-pub const Error = error{
-    OutOfMemory,
-    InitFailed,
-    SizeOverflow,
-    BufferTooSmall,
-    InvalidCompressedData,
-    OutputTooLarge,
+const min_window = 9;
+const full_window = 15;
+
+fn overlaps(a: []const u8, b: []const u8) bool {
+    if (a.len == 0 or b.len == 0) return false;
+    return @intFromPtr(a.ptr) < @intFromPtr(b.ptr) + b.len and
+        @intFromPtr(b.ptr) < @intFromPtr(a.ptr) + a.len;
+}
+
+/// Separate codec storage stays at a stable address when the app moves.
+const Storage = struct {
+    encoder: tachyon.DeflaterStorage,
+    decoder: tachyon.InflaterStorage,
+    narrow: [full_window - min_window]c.z_stream,
+
+    fn init_narrow(self: *Storage) !void {
+        var initialized: usize = 0;
+        errdefer self.end_narrow(initialized);
+        for (&self.narrow, min_window..) |*stream, bits| {
+            stream.* = std.mem.zeroes(c.z_stream);
+            const window: c_int = @intCast(bits);
+            // Allocate zlib state once here. Reset between messages discards history.
+            if (c.deflateInit2(stream, 6, c.Z_DEFLATED, -window, 8, c.Z_DEFAULT_STRATEGY) != c.Z_OK)
+                return error.InitFailed;
+            initialized += 1;
+        }
+    }
+
+    fn end_narrow(self: *Storage, count: usize) void {
+        for (self.narrow[0..count]) |*stream| _ = c.deflateEnd(stream);
+    }
 };
 
-/// Reusable per-message DEFLATE engines allocated during application setup.
-///
-/// Compression and decompression use only caller-owned buffers after `init`.
+/// One worker processes one complete message at a time. No handle or history
+/// survives a message, including after a malformed stream or a short output.
 pub const Context = struct {
-    compressor: *c.libdeflate_compressor,
-    decompressor: *c.libdeflate_decompressor,
-    window_compressors: [window_compressor_count]WindowCompressor,
+    storage: *Storage,
+    final_decoder: *c.libdeflate_decompressor,
 
-    /// Allocates reusable compression engines for window sizes 9 through 15.
-    pub fn init(level: i32) Error!Context {
-        const compressor = c.libdeflate_alloc_compressor(level) orelse return error.InitFailed;
-        errdefer c.libdeflate_free_compressor(compressor);
-
-        const decompressor = c.libdeflate_alloc_decompressor() orelse return error.InitFailed;
-        errdefer c.libdeflate_free_decompressor(decompressor);
-
-        var window_compressors: [window_compressor_count]WindowCompressor = undefined;
-        var initialized: usize = 0;
-        errdefer {
-            while (initialized != 0) {
-                initialized -= 1;
-                window_compressors[initialized].deinit();
-            }
-        }
-        while (initialized < window_compressors.len) : (initialized += 1) {
-            const window_bits: u4 = @intCast(min_window_bits + initialized);
-            window_compressors[initialized] = try WindowCompressor.init(window_bits, level);
-        }
-
+    pub fn init() !Context {
+        const storage = try std.heap.c_allocator.create(Storage);
+        errdefer std.heap.c_allocator.destroy(storage);
+        try storage.init_narrow();
+        errdefer storage.end_narrow(storage.narrow.len);
         return .{
-            .compressor = compressor,
-            .decompressor = decompressor,
-            .window_compressors = window_compressors,
+            .storage = storage,
+            .final_decoder = c.libdeflate_alloc_decompressor() orelse return error.InitFailed,
         };
     }
 
-    /// Releases every compression engine and invalidates the context.
     pub fn deinit(self: *Context) void {
-        for (&self.window_compressors) |*compressor| compressor.deinit();
-        c.libdeflate_free_decompressor(self.decompressor);
-        c.libdeflate_free_compressor(self.compressor);
+        c.libdeflate_free_decompressor(self.final_decoder);
+        self.storage.end_narrow(self.storage.narrow.len);
+        std.heap.c_allocator.destroy(self.storage);
         self.* = undefined;
     }
 
-    /// Returns worst-case scratch bytes for any supported negotiated window.
-    pub fn scratch_bound(self: *const Context, input_len: usize) Error!usize {
-        if (input_len > std.math.maxInt(c_ulong)) return error.SizeOverflow;
-
-        var compressed_bound = c.libdeflate_deflate_compress_bound(self.compressor, input_len);
-        for (&self.window_compressors) |*compressor| {
-            const window_bound: usize = @intCast(c.deflateBound(
-                &compressor.storage.stream,
-                @intCast(input_len),
-            ));
-            compressed_bound = @max(compressed_bound, window_bound);
-        }
-        return std.math.add(usize, compressed_bound, decode_tail_len) catch error.SizeOverflow;
-    }
-
-    /// Compresses one no-context-takeover message into `scratch`.
-    ///
-    /// The returned slice borrows `scratch` and includes a compatibility byte
-    /// used to expose a non-final RFC 7692 payload.
-    pub fn compress_message(
-        self: *Context,
-        input: []const u8,
-        scratch: []u8,
-    ) Error![]const u8 {
-        if (scratch.len == 0) return error.BufferTooSmall;
-
-        const compressed_len = c.libdeflate_deflate_compress(
-            self.compressor,
-            input.ptr,
-            input.len,
-            scratch.ptr,
-            scratch.len - 1,
-        );
-        if (compressed_len == 0) return error.BufferTooSmall;
-
-        scratch[compressed_len] = 0;
-        return scratch[0 .. compressed_len + 1];
-    }
-
-    /// Compresses one message using a negotiated 9-through-15-bit window.
     pub fn compress_message_window(
         self: *Context,
         input: []const u8,
         scratch: []u8,
         window_bits: u4,
-    ) Error![]const u8 {
-        if (window_bits == 15) return self.compress_message(input, scratch);
-        if (window_bits < min_window_bits or window_bits > max_zlib_window_bits) {
-            return error.InvalidCompressedData;
-        }
+    ) ![]const u8 {
+        if (window_bits < min_window) return error.InvalidCompressedData;
+        // Tachyon 0.1.5 stores nonempty narrow messages verbatim, which can
+        // overflow a frame or write ring even for highly compressible input.
+        if (window_bits < full_window and input.len != 0)
+            return self.compress_narrow(input, scratch, window_bits);
 
-        const index = @as(usize, window_bits) - min_window_bits;
-        return self.window_compressors[index].compress_message(input, scratch);
+        var encoder = try tachyon.Deflater.init(&self.storage.encoder, .{
+            .window_bits = window_bits,
+            .no_context_takeover = true,
+        });
+        return encoder.compress(input, scratch) catch |err| switch (err) {
+            error.OutputTooShort => error.BufferTooSmall,
+            else => err,
+        };
     }
 
-    /// Decompresses one message into bounded caller storage.
-    ///
-    /// `input` must begin at `scratch.ptr`; decode finalization bytes are
-    /// appended in place. Exhausting `output` reports `OutputTooLarge`.
-    pub fn decompress_message(
+    fn compress_narrow(
         self: *Context,
         input: []const u8,
         scratch: []u8,
+        window_bits: u4,
+    ) ![]const u8 {
+        const storage = std.mem.asBytes(self.storage);
+        if (overlaps(input, scratch) or overlaps(input, storage) or overlaps(scratch, storage))
+            return error.AliasedBuffer;
+        if (scratch.len < try worst_case_scratch_bound(input.len)) return error.BufferTooSmall;
+
+        const stream = &self.storage.narrow[window_bits - min_window];
+        if (c.deflateReset(stream) != c.Z_OK) return error.InitFailed;
+        var remaining = input;
+        var written: usize = 0;
+        while (written < scratch.len) {
+            const in_len: c_uint = @intCast(@min(remaining.len, std.math.maxInt(c_uint)));
+            const out_len: c_uint = @intCast(@min(scratch.len - written, std.math.maxInt(c_uint)));
+            stream.next_in = @constCast(remaining.ptr);
+            stream.avail_in = in_len;
+            stream.next_out = scratch[written..].ptr;
+            stream.avail_out = out_len;
+            const flush = remaining.len == in_len;
+            const result = c.deflate(stream, if (flush) c.Z_SYNC_FLUSH else c.Z_NO_FLUSH);
+            if (result != c.Z_OK) return error.InvalidCompressedData;
+            remaining = remaining[in_len - stream.avail_in ..];
+            written += out_len - stream.avail_out;
+            if (!flush or stream.avail_out == 0) continue;
+            if (remaining.len != 0 or !std.mem.endsWith(u8, scratch[0..written], &tachyon.sync_tail))
+                return error.InvalidCompressedData;
+            return scratch[0 .. written - tachyon.sync_tail.len];
+        }
+        return error.BufferTooSmall;
+    }
+
+    pub fn decompress_message_window(
+        self: *Context,
+        input: []const u8,
         output: []u8,
-    ) Error![]u8 {
-        if (input.len > scratch.len) return error.BufferTooSmall;
-        if (input.ptr != scratch.ptr) return error.InvalidCompressedData;
-        if (decode_tail_len > scratch.len - input.len) return error.BufferTooSmall;
+        window_bits: u4,
+    ) ![]const u8 {
+        var decoder = try tachyon.Inflater.init(&self.storage.decoder, .{
+            .window_bits = window_bits,
+            .no_context_takeover = true,
+        });
+        return decoder.decompress(input, output) catch |err| switch (err) {
+            error.MessageTooLarge => error.OutputTooLarge,
+            error.InvalidCompressedData => self.decode_final_block(input, output),
+            else => err,
+        };
+    }
 
-        var tail_offset = input.len;
-        @memcpy(scratch[tail_offset .. tail_offset + sync_flush_tail.len], &sync_flush_tail);
-        tail_offset += sync_flush_tail.len;
-        @memcpy(scratch[tail_offset .. tail_offset + final_empty_block.len], &final_empty_block);
-        tail_offset += final_empty_block.len;
-
+    // Tachyon 0.1.5 rejects BFINAL. RFC 7692 section 7.2.3.4 permits a
+    // finished stream followed by the stripped empty stored block header.
+    // Require exact consumption so trailing garbage cannot pass as padding.
+    fn decode_final_block(self: *Context, input: []const u8, output: []u8) ![]const u8 {
+        if (input.len < 2 or input[input.len - 1] != 0) return error.InvalidCompressedData;
         var consumed: usize = 0;
-        var output_len: usize = 0;
+        var written: usize = 0;
         const result = c.libdeflate_deflate_decompress_ex(
-            self.decompressor,
-            scratch.ptr,
-            tail_offset,
+            self.final_decoder,
+            input.ptr,
+            input.len - 1,
             output.ptr,
             output.len,
             &consumed,
-            &output_len,
+            &written,
         );
-
-        return switch (result) {
-            c.LIBDEFLATE_SUCCESS => output[0..output_len],
-            c.LIBDEFLATE_INSUFFICIENT_SPACE => error.OutputTooLarge,
-            else => error.InvalidCompressedData,
-        };
+        if (result == c.LIBDEFLATE_INSUFFICIENT_SPACE) return error.OutputTooLarge;
+        if (result != c.LIBDEFLATE_SUCCESS or consumed != input.len - 1) return error.InvalidCompressedData;
+        return output[0..written];
     }
 };
-
-const min_window_bits: usize = 9;
-const max_zlib_window_bits: u4 = 14;
-const window_compressor_count = @as(usize, max_zlib_window_bits) - min_window_bits + 1;
-const zlib_arena_capacity = 384 * 1024;
-const zlib_alignment = @alignOf(std.c.max_align_t);
-
-const ZlibArena = struct {
-    bytes: [zlib_arena_capacity]u8 align(zlib_alignment) = undefined,
-    used: usize = 0,
-};
-
-const ZlibStorage = struct {
-    stream: c.z_stream = std.mem.zeroes(c.z_stream),
-    arena: ZlibArena = .{},
-};
-
-const WindowCompressor = struct {
-    storage: *ZlibStorage,
-
-    fn init(window_bits: u4, level: i32) Error!WindowCompressor {
-        const storage = std.heap.page_allocator.create(ZlibStorage) catch return error.OutOfMemory;
-        errdefer std.heap.page_allocator.destroy(storage);
-        storage.* = .{};
-        storage.stream.zalloc = zlib_alloc;
-        storage.stream.zfree = zlib_free;
-        storage.stream.@"opaque" = &storage.arena;
-
-        const result = c.deflateInit2(
-            &storage.stream,
-            level,
-            c.Z_DEFLATED,
-            -@as(c_int, window_bits),
-            8,
-            c.Z_DEFAULT_STRATEGY,
-        );
-        if (result != c.Z_OK) return error.InitFailed;
-        return .{ .storage = storage };
-    }
-
-    fn deinit(self: *WindowCompressor) void {
-        _ = c.deflateEnd(&self.storage.stream);
-        std.heap.page_allocator.destroy(self.storage);
-        self.* = undefined;
-    }
-
-    fn compress_message(
-        self: *WindowCompressor,
-        input: []const u8,
-        output: []u8,
-    ) Error![]const u8 {
-        const stream = &self.storage.stream;
-        if (c.deflateReset(stream) != c.Z_OK) return error.InitFailed;
-
-        var input_offset: usize = 0;
-        var output_offset: usize = 0;
-        while (input_offset < input.len) {
-            if (output_offset == output.len) return error.BufferTooSmall;
-            const input_len: c_uint = @intCast(@min(
-                input.len - input_offset,
-                std.math.maxInt(c_uint),
-            ));
-            const output_len: c_uint = @intCast(@min(
-                output.len - output_offset,
-                std.math.maxInt(c_uint),
-            ));
-            stream.next_in = @ptrCast(@constCast(input[input_offset..].ptr));
-            stream.avail_in = input_len;
-            stream.next_out = @ptrCast(output[output_offset..].ptr);
-            stream.avail_out = output_len;
-
-            const result = c.deflate(stream, c.Z_NO_FLUSH);
-            if (result != c.Z_OK) return error.InvalidCompressedData;
-            input_offset += input_len - stream.avail_in;
-            output_offset += output_len - stream.avail_out;
-            if (stream.avail_in != 0 and stream.avail_out != 0) {
-                return error.InvalidCompressedData;
-            }
-        }
-
-        while (true) {
-            if (output_offset == output.len) return error.BufferTooSmall;
-            const output_len: c_uint = @intCast(@min(
-                output.len - output_offset,
-                std.math.maxInt(c_uint),
-            ));
-            stream.next_in = null;
-            stream.avail_in = 0;
-            stream.next_out = @ptrCast(output[output_offset..].ptr);
-            stream.avail_out = output_len;
-
-            const result = c.deflate(stream, c.Z_SYNC_FLUSH);
-            if (result != c.Z_OK) return error.InvalidCompressedData;
-            output_offset += output_len - stream.avail_out;
-            if (stream.avail_out != 0) break;
-        }
-
-        if (output_offset < sync_flush_tail.len) return error.InvalidCompressedData;
-        const payload_len = output_offset - sync_flush_tail.len;
-        if (!std.mem.eql(u8, output[payload_len..output_offset], &sync_flush_tail)) {
-            return error.InvalidCompressedData;
-        }
-        return output[0..payload_len];
-    }
-};
-
-fn zlib_alloc(user_data: ?*anyopaque, item_count: c_uint, item_size: c_uint) callconv(.c) ?*anyopaque {
-    const arena: *ZlibArena = @ptrCast(@alignCast(user_data orelse return null));
-    const byte_count = std.math.mul(
-        usize,
-        @as(usize, item_count),
-        @as(usize, item_size),
-    ) catch return null;
-    const start = std.mem.alignForward(usize, arena.used, zlib_alignment);
-    if (start > arena.bytes.len or byte_count > arena.bytes.len - start) return null;
-
-    const end = start + byte_count;
-    @memset(arena.bytes[start..end], 0);
-    arena.used = end;
-    return arena.bytes[start..end].ptr;
-}
-
-fn zlib_free(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {}

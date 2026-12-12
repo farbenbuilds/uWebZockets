@@ -10,10 +10,10 @@ const Request = support.http_request.Request;
 const Response = support.http_response.Response;
 const mask = support.ws_mask;
 const utf8 = support.ws_utf8;
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 
 test "ws: scalar and SIMD masking paths are equivalent" {
-    const key: zslay.MaskingKey = .{ 0x12, 0x34, 0x56, 0x78 };
+    const key: tachyon.MaskingKey = .{ 0x12, 0x34, 0x56, 0x78 };
     const input = "unaligned masking payload spanning several vectors";
     var scalar: [input.len]u8 = input.*;
     var simd: [input.len]u8 = input.*;
@@ -169,17 +169,17 @@ test "ws: upgrade rejects compression when its buffers are unavailable" {
 }
 
 test "ws: zslay server rejects unmasked client frames" {
-    var nodes: [2]zslay.FrameNode = undefined;
-    var conn = try zslay.Conn.init(&nodes, .{
+    var nodes: [2]tachyon.zslay.FrameNode = undefined;
+    var conn = try tachyon.zslay.Conn.init(&nodes, .{
         .role = .server,
         .max_frame_len = 1024,
         .max_message_len = 1024,
     });
-    var header: zslay.FrameHeaderBuffer = undefined;
-    const header_len = try zslay.encode_header(&header, .{
+    var header: tachyon.zslay.FrameHeaderBuffer = undefined;
+    const header_len = try tachyon.zslay.encode_header(&header, .{
         .payload_len = 0,
         .mask = false,
-        .opcode = @backingInt(zslay.Opcode.text),
+        .opcode = @backingInt(tachyon.OpCode.text),
         .rsv3 = false,
         .rsv2 = false,
         .rsv1 = false,
@@ -192,18 +192,18 @@ test "ws: zslay server rejects unmasked client frames" {
 }
 
 test "ws: zslay enforces frame limits from extended headers" {
-    var nodes: [2]zslay.FrameNode = undefined;
-    var conn = try zslay.Conn.init(&nodes, .{
+    var nodes: [2]tachyon.zslay.FrameNode = undefined;
+    var conn = try tachyon.zslay.Conn.init(&nodes, .{
         .role = .server,
         .max_frame_len = 1024,
         .max_message_len = 1024,
     });
-    var header: zslay.FrameHeaderBuffer = undefined;
+    var header: tachyon.zslay.FrameHeaderBuffer = undefined;
     const masking_key = [_]u8{ 1, 2, 3, 4 };
-    const header_len = try zslay.encode_header(&header, .{
+    const header_len = try tachyon.zslay.encode_header(&header, .{
         .payload_len = 126,
         .mask = true,
-        .opcode = @backingInt(zslay.Opcode.binary),
+        .opcode = @backingInt(tachyon.OpCode.binary),
         .rsv3 = false,
         .rsv2 = false,
         .rsv1 = false,
@@ -212,7 +212,7 @@ test "ws: zslay enforces frame limits from extended headers" {
 
     var offset: usize = 0;
     while (offset < header_len) {
-        try std.testing.expectEqual(zslay.RxAction.need_header, try conn.advance_rx());
+        try std.testing.expectEqual(tachyon.zslay.RxAction.need_header, try conn.advance_rx());
         const destination = conn.get_header_buffer();
         const copy_len = @min(destination.len, header_len - offset);
         @memcpy(destination[0..copy_len], header[offset .. offset + copy_len]);
@@ -326,17 +326,12 @@ fn init_pubsub_socket(socket: *WebSocket, conn: *TcpConnection, write_queue: []u
         // Keep frames in the ring instead of arming a socket write.
         .is_writing = true,
     };
-    // zslay keeps a pointer to the socket's tx_nodes, so initialize in place.
     socket.* = .{
         .conn = conn,
         .behavior = .{ .max_frame_size = 64, .max_message_size = 64 },
         .initialized = true,
     };
-    socket.z_conn = try zslay.Conn.init(&socket.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 64,
-        .max_message_len = 64,
-    });
+    try socket.init_protocol();
 }
 
 test "ws: pubsub defers reentrant removals until the publish frame ends" {
@@ -488,9 +483,9 @@ test "ws: fragmented message completes with an empty continuation" {
     const Capture = struct {
         var calls: usize = 0;
         var message_len: usize = 0;
-        var opcode: zslay.Opcode = .continuation;
+        var opcode: tachyon.OpCode = .continuation;
 
-        fn on_message(_: *WebSocket, message: []const u8, message_opcode: zslay.Opcode) void {
+        fn on_message(_: *WebSocket, message: []const u8, message_opcode: tachyon.OpCode) void {
             calls += 1;
             message_len = message.len;
             opcode = message_opcode;
@@ -516,16 +511,12 @@ test "ws: fragmented message completes with an empty continuation" {
         },
         .initialized = true,
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = message_size,
-        .max_message_len = message_size,
-    });
+    try ws.init_protocol();
 
-    var wire: [zslay.MaxFrameHeaderLen + fragment_size]u8 = undefined;
+    var wire: [tachyon.MaxHeadSize + fragment_size]u8 = undefined;
     for (0..message_size / fragment_size) |fragment_index| {
-        const opcode: zslay.Opcode = if (fragment_index == 0) .text else .continuation;
-        const header_len = try zslay.encode_header(
+        const opcode: tachyon.OpCode = if (fragment_index == 0) .text else .continuation;
+        const header_len = try tachyon.zslay.encode_header(
             &wire,
             .{
                 .payload_len = 126,
@@ -544,12 +535,12 @@ test "ws: fragmented message completes with an empty continuation" {
         ws.on_data(wire[0 .. header_len + fragment_size]);
     }
 
-    const final_header_len = try zslay.encode_header(
+    const final_header_len = try tachyon.zslay.encode_header(
         &wire,
         .{
             .payload_len = 0,
             .mask = true,
-            .opcode = @backingInt(zslay.Opcode.continuation),
+            .opcode = @backingInt(tachyon.OpCode.continuation),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -562,14 +553,14 @@ test "ws: fragmented message completes with an empty continuation" {
 
     try std.testing.expectEqual(@as(usize, 1), Capture.calls);
     try std.testing.expectEqual(message_size, Capture.message_len);
-    try std.testing.expectEqual(zslay.Opcode.text, Capture.opcode);
+    try std.testing.expectEqual(tachyon.OpCode.text, Capture.opcode);
 }
 
 test "ws: invalid UTF-8 is terminal and suppresses later dispatch" {
     const Capture = struct {
         var calls: usize = 0;
 
-        fn on_message(_: *WebSocket, _: []const u8, _: zslay.Opcode) void {
+        fn on_message(_: *WebSocket, _: []const u8, _: tachyon.OpCode) void {
             calls += 1;
         }
     };
@@ -592,22 +583,18 @@ test "ws: invalid UTF-8 is terminal and suppresses later dispatch" {
         },
         .initialized = true,
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 64,
-        .max_message_len = 64,
-    });
+    try ws.init_protocol();
 
     const masking_key = [_]u8{ 1, 2, 3, 4 };
     var wire: [16]u8 = undefined;
 
     // A complete masked text frame whose payload is invalid UTF-8.
-    const invalid_len = try zslay.encode_header(
+    const invalid_len = try tachyon.zslay.encode_header(
         &wire,
         .{
             .payload_len = 1,
             .mask = true,
-            .opcode = @backingInt(zslay.Opcode.text),
+            .opcode = @backingInt(tachyon.OpCode.text),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -625,12 +612,12 @@ test "ws: invalid UTF-8 is terminal and suppresses later dispatch" {
     try std.testing.expectEqual(@as(usize, 0), Capture.calls);
 
     // A valid frame after the failure must never reach the application.
-    const valid_len = try zslay.encode_header(
+    const valid_len = try tachyon.zslay.encode_header(
         &wire,
         .{
             .payload_len = 1,
             .mask = true,
-            .opcode = @backingInt(zslay.Opcode.text),
+            .opcode = @backingInt(tachyon.OpCode.text),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -708,52 +695,44 @@ test "deflate: accepts client window 8 and bounds decoded output" {
         0x28, 0xd1, 0x4d, 0x1e, 0x44, 0x62, 0x00, 0x00,
     };
 
-    var context = try deflate.Context.init(6);
+    var context = try deflate.Context.init();
     defer context.deinit();
-    var scratch: [compressed.len + deflate.decode_tail_len]u8 = undefined;
+    var scratch: [compressed.len]u8 = undefined;
     @memcpy(scratch[0..compressed.len], &compressed);
     var output: [expected.len]u8 = undefined;
-    const restored = try context.decompress_message(
-        scratch[0..compressed.len],
-        &scratch,
-        &output,
-    );
+    const restored = try context.decompress_message_window(scratch[0..compressed.len], &output, 8);
     try std.testing.expectEqualStrings(expected, restored);
 
     @memcpy(scratch[0..compressed.len], &compressed);
     var bounded_output: [expected.len - 1]u8 = undefined;
     try std.testing.expectError(
         error.OutputTooLarge,
-        context.decompress_message(
-            scratch[0..compressed.len],
-            &scratch,
-            &bounded_output,
-        ),
+        context.decompress_message_window(scratch[0..compressed.len], &bounded_output, 8),
     );
 }
 
 test "deflate: per-message round trip uses caller-owned storage" {
-    var context = try deflate.Context.init(6);
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     const input = @import("test_support").repeat_fixture("bounded per-message deflate payload", 8);
-    const bound = try context.scratch_bound(input.len);
+    const bound = try deflate.worst_case_scratch_bound(input.len);
     const scratch = try std.testing.allocator.alloc(u8, bound);
     defer std.testing.allocator.free(scratch);
     const output = try std.testing.allocator.alloc(u8, input.len);
     defer std.testing.allocator.free(output);
 
-    const compressed = try context.compress_message(input, scratch);
-    const restored = try context.decompress_message(compressed, scratch, output);
+    const compressed = try context.compress_message_window(input, scratch, 15);
+    const restored = try context.decompress_message_window(compressed, output, 15);
     try std.testing.expectEqualStrings(input, restored);
 }
 
-test "deflate: negotiated small windows use preallocated zlib streams" {
-    var context = try deflate.Context.init(6);
+test "deflate: negotiated small windows round trip" {
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     const input = @import("test_support").repeat_fixture("small-window payload", 32);
-    const bound = try context.scratch_bound(input.len);
+    const bound = try deflate.worst_case_scratch_bound(input.len);
     const scratch = try std.testing.allocator.alloc(u8, bound);
     defer std.testing.allocator.free(scratch);
     const output = try std.testing.allocator.alloc(u8, input.len);
@@ -762,30 +741,30 @@ test "deflate: negotiated small windows use preallocated zlib streams" {
     var window_bits: u4 = 9;
     while (window_bits <= 14) : (window_bits += 1) {
         const compressed = try context.compress_message_window(input, scratch, window_bits);
-        const restored = try context.decompress_message(compressed, scratch, output);
+        const restored = try context.decompress_message_window(compressed, output, 15);
         try std.testing.expectEqualStrings(input, restored);
     }
 }
 
 test "deflate: expansion is bounded by output capacity" {
-    var context = try deflate.Context.init(6);
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     const input = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const bound = try context.scratch_bound(input.len);
+    const bound = try deflate.worst_case_scratch_bound(input.len);
     const scratch = try std.testing.allocator.alloc(u8, bound);
     defer std.testing.allocator.free(scratch);
 
-    const compressed = try context.compress_message(input, scratch);
+    const compressed = try context.compress_message_window(input, scratch, 15);
     var output: [4]u8 = undefined;
     try std.testing.expectError(
         error.OutputTooLarge,
-        context.decompress_message(compressed, scratch, &output),
+        context.decompress_message_window(compressed, &output, 15),
     );
 }
 
 test "deflate: malformed input is rejected" {
-    var context = try deflate.Context.init(6);
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     var scratch: [64]u8 = undefined;
@@ -793,7 +772,7 @@ test "deflate: malformed input is rejected" {
     var output: [64]u8 = undefined;
     try std.testing.expectError(
         error.InvalidCompressedData,
-        context.decompress_message(scratch[0..4], &scratch, &output),
+        context.decompress_message_window(scratch[0..4], &output, 15),
     );
 }
 
@@ -873,20 +852,16 @@ test "ws: peer close completes the HTTP/1 close handshake after flush" {
         .behavior = .{ .max_frame_size = 64, .max_message_size = 64 },
         .initialized = true,
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 64,
-        .max_message_len = 64,
-    });
+    try ws.init_protocol();
 
     const masking_key = [_]u8{ 1, 2, 3, 4 };
     var wire: [16]u8 = undefined;
-    const header_len = try zslay.encode_header(
+    const header_len = try tachyon.zslay.encode_header(
         &wire,
         .{
             .payload_len = 2,
             .mask = true,
-            .opcode = @backingInt(zslay.Opcode.close),
+            .opcode = @backingInt(tachyon.OpCode.close),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = false,
@@ -944,14 +919,14 @@ fn compression_connection(
 /// Serializes one masked client frame, optionally with the negotiated RSV1 bit.
 fn write_masked_client_frame(
     wire: []u8,
-    opcode: zslay.Opcode,
+    opcode: tachyon.OpCode,
     payload: []const u8,
     fin: bool,
     rsv1: bool,
-    masking_key: zslay.MaskingKey,
+    masking_key: tachyon.MaskingKey,
 ) !usize {
     std.debug.assert(payload.len < 126);
-    const header_len = try zslay.encode_header_with_options(
+    const header_len = try tachyon.zslay.encode_header_with_options(
         wire,
         .{
             .payload_len = @intCast(payload.len),
@@ -972,13 +947,13 @@ fn write_masked_client_frame(
 }
 
 /// Loads one encoded masked header through zslay's staged header read.
-fn load_masked_header(conn: *zslay.Conn, header: []const u8) !void {
+fn load_masked_header(conn: *tachyon.zslay.Conn, header: []const u8) !void {
     std.debug.assert(header.len >= 2);
-    try std.testing.expectEqual(zslay.RxAction.need_header, try conn.advance_rx());
+    try std.testing.expectEqual(tachyon.zslay.RxAction.need_header, try conn.advance_rx());
     @memcpy(conn.get_header_buffer(), header[0..2]);
     try conn.advance_header_read(2);
     if (header.len == 2) return;
-    try std.testing.expectEqual(zslay.RxAction.need_header, try conn.advance_rx());
+    try std.testing.expectEqual(tachyon.zslay.RxAction.need_header, try conn.advance_rx());
     @memcpy(conn.get_header_buffer(), header[2..]);
     try conn.advance_header_read(header.len - 2);
 }
@@ -987,8 +962,8 @@ test "ws: compressed send falls back to the raw payload at the frame limit" {
     var write_queue: [512]u8 = undefined;
     var message_buffer: [256]u8 = undefined;
     var compression_buffer: [256]u8 = undefined;
-    var compression_output: [256]u8 = undefined;
-    var context = try deflate.Context.init(6);
+    var compression_output: [try deflate.worst_case_scratch_bound(256)]u8 = undefined;
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     var tcp_conn = compression_connection(
@@ -1004,12 +979,7 @@ test "ws: compressed send falls back to the raw payload at the frame limit" {
         .initialized = true,
         .permessage_deflate = .{},
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 64,
-        .max_message_len = 256,
-        .allow_rsv1 = true,
-    });
+    try ws.init_protocol();
 
     var payload: [64]u8 = undefined;
     fill_incompressible(&payload);
@@ -1033,8 +1003,8 @@ test "ws: compressed send rejects a payload no frame can carry" {
     var write_queue: [512]u8 = undefined;
     var message_buffer: [256]u8 = undefined;
     var compression_buffer: [256]u8 = undefined;
-    var compression_output: [256]u8 = undefined;
-    var context = try deflate.Context.init(6);
+    var compression_output: [try deflate.worst_case_scratch_bound(256)]u8 = undefined;
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     var tcp_conn = compression_connection(
@@ -1050,12 +1020,7 @@ test "ws: compressed send rejects a payload no frame can carry" {
         .initialized = true,
         .permessage_deflate = .{},
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 64,
-        .max_message_len = 256,
-        .allow_rsv1 = true,
-    });
+    try ws.init_protocol();
 
     var payload: [65]u8 = undefined;
     fill_incompressible(&payload);
@@ -1068,8 +1033,8 @@ test "ws: compressed send still marks RSV1 when the compressed form fits" {
     var write_queue: [512]u8 = undefined;
     var message_buffer: [256]u8 = undefined;
     var compression_buffer: [256]u8 = undefined;
-    var compression_output: [256]u8 = undefined;
-    var context = try deflate.Context.init(6);
+    var compression_output: [try deflate.worst_case_scratch_bound(256)]u8 = undefined;
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     var tcp_conn = compression_connection(
@@ -1085,12 +1050,7 @@ test "ws: compressed send still marks RSV1 when the compressed form fits" {
         .initialized = true,
         .permessage_deflate = .{},
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 256,
-        .max_message_len = 256,
-        .allow_rsv1 = true,
-    });
+    try ws.init_protocol();
 
     const payload = @import("test_support").repeat_fixture("compressible payload ", 4);
     try ws.send(payload, .binary);
@@ -1099,14 +1059,14 @@ test "ws: compressed send still marks RSV1 when the compressed form fits" {
 }
 
 test "ws: zslay RSV1 stays strict unless the connection negotiates it" {
-    var header: zslay.FrameHeaderBuffer = undefined;
+    var header: tachyon.zslay.FrameHeaderBuffer = undefined;
     const masking_key = [_]u8{ 1, 2, 3, 4 };
-    const header_len = try zslay.encode_header_with_options(
+    const header_len = try tachyon.zslay.encode_header_with_options(
         &header,
         .{
             .payload_len = 0,
             .mask = true,
-            .opcode = @backingInt(zslay.Opcode.text),
+            .opcode = @backingInt(tachyon.OpCode.text),
             .rsv3 = false,
             .rsv2 = false,
             .rsv1 = true,
@@ -1117,8 +1077,8 @@ test "ws: zslay RSV1 stays strict unless the connection negotiates it" {
         .{ .allow_rsv1 = true },
     );
 
-    var strict_nodes: [1]zslay.FrameNode = undefined;
-    var strict = try zslay.Conn.init(&strict_nodes, .{
+    var strict_nodes: [1]tachyon.zslay.FrameNode = undefined;
+    var strict = try tachyon.zslay.Conn.init(&strict_nodes, .{
         .role = .server,
         .max_frame_len = 64,
         .max_message_len = 64,
@@ -1126,15 +1086,15 @@ test "ws: zslay RSV1 stays strict unless the connection negotiates it" {
     try load_masked_header(&strict, header[0..header_len]);
     try std.testing.expectError(error.ProtocolError, strict.advance_rx());
 
-    var negotiated_nodes: [1]zslay.FrameNode = undefined;
-    var negotiated = try zslay.Conn.init(&negotiated_nodes, .{
+    var negotiated_nodes: [1]tachyon.zslay.FrameNode = undefined;
+    var negotiated = try tachyon.zslay.Conn.init(&negotiated_nodes, .{
         .role = .server,
         .max_frame_len = 64,
         .max_message_len = 64,
         .allow_rsv1 = true,
     });
     try load_masked_header(&negotiated, header[0..header_len]);
-    try std.testing.expectEqual(zslay.RxAction.emit_frame, try negotiated.advance_rx());
+    try std.testing.expectEqual(tachyon.zslay.RxAction.emit_frame, try negotiated.advance_rx());
 }
 
 test "ws: compressed RSV1 frames require negotiated permessage-deflate" {
@@ -1148,22 +1108,22 @@ test "ws: compressed RSV1 frames require negotiated permessage-deflate" {
             message_len = 0;
         }
 
-        fn on_message(_: *WebSocket, payload: []const u8, _: zslay.Opcode) void {
+        fn on_message(_: *WebSocket, payload: []const u8, _: tachyon.OpCode) void {
             calls += 1;
             message_len = payload.len;
             @memcpy(message[0..payload.len], payload);
         }
     };
 
-    var context = try deflate.Context.init(6);
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     const payload = "negotiated RSV1 compressed payload";
-    var compression_output: [256]u8 = undefined;
+    var compression_output: [try deflate.worst_case_scratch_bound(256)]u8 = undefined;
     const compressed = try context.compress_message_window(payload, &compression_output, 15);
 
     const masking_key = [_]u8{ 1, 2, 3, 4 };
-    var wire: [zslay.MaxFrameHeaderLen + 128]u8 = undefined;
+    var wire: [tachyon.MaxHeadSize + 128]u8 = undefined;
 
     var write_queue: [512]u8 = undefined;
     var message_buffer: [256]u8 = undefined;
@@ -1186,12 +1146,7 @@ test "ws: compressed RSV1 frames require negotiated permessage-deflate" {
         .initialized = true,
         .permessage_deflate = .{},
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 256,
-        .max_message_len = 256,
-        .allow_rsv1 = true,
-    });
+    try ws.init_protocol();
 
     Capture.reset();
     const accepted_len = try write_masked_client_frame(
@@ -1229,7 +1184,7 @@ test "ws: compressed RSV1 frames require negotiated permessage-deflate" {
         },
         .initialized = true,
     };
-    rejected.z_conn = try zslay.Conn.init(&rejected.tx_nodes, .{
+    rejected.z_conn = try tachyon.zslay.Conn.init(&rejected.tx_nodes, .{
         .role = .server,
         .max_frame_len = 256,
         .max_message_len = 256,
@@ -1259,7 +1214,7 @@ test "ws: RSV1 continuation frames are rejected after negotiation" {
     const Capture = struct {
         var calls: usize = 0;
 
-        fn on_message(_: *WebSocket, _: []const u8, _: zslay.Opcode) void {
+        fn on_message(_: *WebSocket, _: []const u8, _: tachyon.OpCode) void {
             calls += 1;
         }
     };
@@ -1267,8 +1222,8 @@ test "ws: RSV1 continuation frames are rejected after negotiation" {
     var write_queue: [512]u8 = undefined;
     var message_buffer: [256]u8 = undefined;
     var compression_buffer: [256]u8 = undefined;
-    var compression_output: [256]u8 = undefined;
-    var context = try deflate.Context.init(6);
+    var compression_output: [try deflate.worst_case_scratch_bound(256)]u8 = undefined;
+    var context = try deflate.Context.init();
     defer context.deinit();
 
     var tcp_conn = compression_connection(
@@ -1288,15 +1243,10 @@ test "ws: RSV1 continuation frames are rejected after negotiation" {
         .initialized = true,
         .permessage_deflate = .{},
     };
-    ws.z_conn = try zslay.Conn.init(&ws.tx_nodes, .{
-        .role = .server,
-        .max_frame_len = 256,
-        .max_message_len = 256,
-        .allow_rsv1 = true,
-    });
+    try ws.init_protocol();
 
     const masking_key = [_]u8{ 1, 2, 3, 4 };
-    var wire: [zslay.MaxFrameHeaderLen + 128]u8 = undefined;
+    var wire: [tachyon.MaxHeadSize + 128]u8 = undefined;
 
     // A fragmented compressed message may set RSV1 only on the first frame.
     const start_len = try write_masked_client_frame(
@@ -1326,4 +1276,300 @@ test "ws: RSV1 continuation frames are rejected after negotiation" {
         @as(u16, 1002),
         std.mem.readInt(u16, write_queue[2..4], .big),
     );
+}
+
+test "opcode_abi_consumer" {
+    const api = support.public_api;
+    const wire = @import("tachyon");
+    try std.testing.expect(api.Opcode == wire.OpCode);
+    for ([_]api.Opcode{ .continuation, .text, .binary, .close, .ping, .pong }, [_]u8{ 0, 1, 2, 8, 9, 10 }) |op, value| {
+        try std.testing.expectEqual(value, wire.opcode_to_u8(op));
+    }
+}
+
+test "fragmented_masked_ping_utf8" {
+    const Capture = struct {
+        var delivered = false;
+        fn receive(_: *WebSocket, payload: []const u8, op: @import("tachyon").OpCode) void {
+            delivered = op == .text and std.mem.eql(u8, payload, "\xe2\x82\xac");
+        }
+    };
+    var queue: [128]u8 = undefined;
+    var message: [64]u8 = undefined;
+    var conn: TcpConnection = undefined;
+    var ws: WebSocket = undefined;
+    try init_pubsub_socket(&ws, &conn, &queue);
+    conn.ws_message_buffer = &message;
+    ws.behavior.message = Capture.receive;
+    var wire: [64]u8 = undefined;
+    const key = [4]u8{ 1, 2, 3, 4 };
+    var len = try write_masked_client_frame(&wire, .text, "\xe2", false, false, key);
+    len += try write_masked_client_frame(wire[len..], .ping, "p", true, false, key);
+    len += try write_masked_client_frame(wire[len..], .continuation, "\x82\xac", true, false, key);
+    for (wire[0..len]) |*byte| ws.on_data(byte[0..1]);
+    try std.testing.expectEqualStrings("\x8a\x01p", queue[0..3]);
+    try std.testing.expect(Capture.delivered);
+}
+
+test "pmd_windows_caps_alias" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var scratch: [2048]u8 = undefined;
+    var out: [32]u8 = undefined;
+    const msg = "stored block";
+    for (9..16) |bits| {
+        const compressed = try ctx.compress_message_window(msg, &scratch, @intCast(bits));
+        try std.testing.expectError(error.AliasedBuffer, ctx.decompress_message_window(compressed, &scratch, 8));
+        try std.testing.expectError(error.OutputTooLarge, ctx.decompress_message_window(compressed, out[0 .. msg.len - 1], 8));
+        try std.testing.expectEqualStrings(msg, try ctx.decompress_message_window(compressed, out[0..msg.len], 8));
+    }
+}
+
+test "pmd_windows_caps_alias RFC 7692 section 7.2.3.4 final block" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    const hello = "\xf3\x48\xcd\xc9\xc9\x07\x00\x00";
+    var out: [5]u8 = undefined;
+    try std.testing.expectEqualStrings("Hello", try ctx.decompress_message_window(hello, &out, 15));
+    try std.testing.expectError(error.OutputTooLarge, ctx.decompress_message_window(hello, out[0..4], 15));
+    try std.testing.expectError(error.InvalidCompressedData, ctx.decompress_message_window(hello ++ "\x01", &out, 15));
+    try std.testing.expectError(error.InvalidCompressedData, ctx.decompress_message_window(hello ++ "\x00", &out, 15));
+}
+
+test "pmd_windows_caps_alias narrow expansion keeps data and control independent" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var queue: [256]u8 = undefined;
+    var message: [64]u8 = undefined;
+    var incoming: [128]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(64)]u8 = undefined;
+    var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+    var ws = WebSocket{
+        .conn = &conn,
+        .behavior = .{ .max_frame_size = 64, .max_message_size = 64 },
+        .initialized = true,
+        .permessage_deflate = .{ .server_max_window_bits = 9, .client_max_window_bits = 8 },
+    };
+    try ws.init_protocol();
+    // Distinct ASCII bytes force expansion even with distance-limited compression.
+    for (&message, 32..) |*byte, value| byte.* = @intCast(value);
+    try ws.send(&message, .text);
+    try std.testing.expectEqualStrings("\x81\x40", queue[0..2]);
+    try std.testing.expectEqualStrings(&message, queue[2..66]);
+    try ws.send("ping", .ping);
+    try std.testing.expectEqualStrings("\x89\x04ping", queue[66..72]);
+    try std.testing.expectError(error.AliasedBuffer, ctx.compress_message_window(outgoing[0..2], &outgoing, 9));
+    try std.testing.expectError(error.InvalidCompressedData, ctx.compress_message_window("x", &outgoing, 8));
+}
+
+test "pmd_windows_caps_alias inflated UTF-8 and message caps precede delivery" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    const oversized = support.repeat_fixture("a", 128);
+    for ([_][]const u8{ "\xc0\x80", oversized }, [_]u16{ 1007, 1009 }) |invalid, code| {
+        var queue: [128]u8 = undefined;
+        var message: [64]u8 = undefined;
+        var incoming: [128]u8 = undefined;
+        var outgoing: [try deflate.worst_case_scratch_bound(128)]u8 = undefined;
+        var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+        var ws = WebSocket{
+            .conn = &conn,
+            .behavior = .{ .max_frame_size = 64, .max_message_size = 64 },
+            .initialized = true,
+            .permessage_deflate = .{},
+        };
+        try ws.init_protocol();
+        const compressed = try ctx.compress_message_window(invalid, &outgoing, 15);
+        try std.testing.expect(compressed.len < 64);
+        var wire: [128]u8 = undefined;
+        const len = try write_masked_client_frame(&wire, .text, compressed, true, true, .{ 1, 2, 3, 4 });
+        ws.on_data(wire[0..len]);
+        try std.testing.expect(ws.failed and ws.close_sent);
+        try std.testing.expectEqual(code, std.mem.readInt(u16, queue[2..4], .big));
+    }
+}
+
+test "handshake: overlong window parameters are ignored" {
+    try std.testing.expect(handshake.negotiate_permessage_deflate("permessage-deflate; server_max_window_bits=015") == null);
+}
+
+test "fragmented_masked_ping_utf8 partial compressed data survives a ping" {
+    const Capture = struct {
+        var delivered = false;
+        fn receive(ws: *WebSocket, payload: []const u8, op: tachyon.OpCode) void {
+            ws.send(payload, op) catch return;
+            delivered = op == .text and std.mem.eql(u8, payload, "Hello");
+        }
+    };
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var queue: [256]u8 = undefined;
+    var message: [64]u8 = undefined;
+    var incoming: [128]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(64)]u8 = undefined;
+    var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+    var ws = WebSocket{
+        .conn = &conn,
+        .behavior = .{ .message = Capture.receive, .max_frame_size = 64, .max_message_size = 64 },
+        .initialized = true,
+        .permessage_deflate = .{},
+    };
+    try ws.init_protocol();
+    const key = [4]u8{ 1, 2, 3, 4 };
+    var wire: [128]u8 = undefined;
+    var len = try write_masked_client_frame(&wire, .text, "\xf3\x48", false, true, key);
+    len += try write_masked_client_frame(wire[len..], .ping, "p", true, false, key);
+    for (wire[0..len]) |*byte| ws.on_data(byte[0..1]);
+    try std.testing.expect(ws.reader.is_compressed());
+    try std.testing.expectEqualStrings("\x8a\x01p", queue[0..3]);
+    len = try write_masked_client_frame(&wire, .continuation, "\xcd\xc9\xc9\x07\x00\x00", true, false, key);
+    for (wire[0..len]) |*byte| ws.on_data(byte[0..1]);
+    try std.testing.expect(ws.reader.is_idle());
+    try std.testing.expect(Capture.delivered);
+    try std.testing.expectEqual(@as(u8, 0xc1), queue[3]);
+}
+
+test "ws review: compressible messages cross the frame cap with every negotiated server window" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var message: [128]u8 = @splat('a');
+    var incoming: [128]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(128)]u8 = undefined;
+    var queue: [256]u8 = undefined;
+    for (9..16) |bits| {
+        var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+        var ws = WebSocket{
+            .conn = &conn,
+            .behavior = .{ .max_frame_size = 64, .max_message_size = 128 },
+            .initialized = true,
+            .permessage_deflate = .{ .server_max_window_bits = @intCast(bits) },
+        };
+        try ws.init_protocol();
+        try ws.send(&message, .text);
+        try std.testing.expectEqual(@as(u8, 0xc1), queue[0]);
+        try std.testing.expect(queue[1] <= 64);
+        try std.testing.expectEqual(@as(usize, queue[1]) + 2, conn.write_len);
+        const decoded = try ctx.decompress_message_window(queue[2..conn.write_len], &incoming, @intCast(bits));
+        try std.testing.expectEqualStrings(&message, decoded);
+        const first = conn.write_len;
+        try ws.send(&message, .text);
+        try std.testing.expectEqualStrings(queue[0..first], queue[first..conn.write_len]);
+    }
+}
+
+test "ws review: impossible nonfinal text prefixes immediately close with 1007" {
+    for ([_]u8{ 0xc0, 0xc1, 0xf5, 0xf6, 0xf7, 0xf8, 0xff, 0x80 }) |lead| {
+        var queue: [128]u8 = undefined;
+        var message: [64]u8 = undefined;
+        var conn: TcpConnection = undefined;
+        var ws: WebSocket = undefined;
+        try init_pubsub_socket(&ws, &conn, &queue);
+        conn.ws_message_buffer = &message;
+        var wire = [_]u8{ 0x01, 0x81, 0, 0, 0, 0, lead };
+        ws.on_data(&wire);
+        try std.testing.expect(ws.failed and ws.close_sent);
+        try std.testing.expectEqual(@as(u16, 1007), std.mem.readInt(u16, queue[2..4], .big));
+    }
+}
+
+test "ws review: valid incomplete UTF-8 boundaries can finish in later reads" {
+    for ([_][]const u8{ "\xc2\x80", "\xdf\xbf", "\xe0\xa0\x80", "\xed\x9f\xbf", "\xf0\x90\x80\x80", "\xf4\x8f\xbf\xbf" }) |bytes| {
+        var state: utf8.State = .{};
+        for (bytes) |*byte| state = utf8.validate_chunk(state, byte[0..1]) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(utf8.is_complete(state));
+    }
+}
+
+test "ws review: exact fit selects RSV1 and overflow leaves the queue unchanged" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var message: [128]u8 = @splat('a');
+    var noise: [128]u8 = undefined;
+    fill_incompressible(&noise);
+    var incoming: [128]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(128)]u8 = undefined;
+    var queue: [256]u8 = undefined;
+    for (9..16) |bits| {
+        const window: u4 = @intCast(bits);
+        try std.testing.expectError(error.BufferTooSmall, ctx.compress_message_window(&message, outgoing[0 .. outgoing.len - 1], window));
+        try std.testing.expectEqualStrings("\x00", try ctx.compress_message_window("", outgoing[0..1], window));
+        const compressed = try ctx.compress_message_window(&message, &outgoing, window);
+        try std.testing.expect(compressed.len > 1 and compressed.len < 64);
+        if (window == 9) try std.testing.expectEqual(@as(usize, 6), compressed.len);
+        var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+        var ws = WebSocket{
+            .conn = &conn,
+            .behavior = .{ .max_frame_size = compressed.len, .max_message_size = 128 },
+            .initialized = true,
+            .permessage_deflate = .{ .server_max_window_bits = window },
+        };
+        try ws.init_protocol();
+        try ws.send(&message, .binary);
+        try std.testing.expectEqual(@as(u8, 0xc2), queue[0]);
+        try std.testing.expectEqual(compressed.len + 2, conn.write_len);
+        const written = conn.write_len;
+        try std.testing.expectError(error.PayloadTooLarge, ws.send(&noise, .binary));
+        ws.behavior.max_frame_size -= 1;
+        try ws.init_protocol();
+        try std.testing.expectError(error.PayloadTooLarge, ws.send(&message, .binary));
+        try std.testing.expectEqual(written, conn.write_len);
+        try std.testing.expectError(error.AliasedBuffer, ctx.compress_message_window(outgoing[0..128], &outgoing, window));
+    }
+}
+
+test "ws review: reject restricted second bytes even on a split frame" {
+    for ([_][2]u8{ .{ 0xe0, 0x9f }, .{ 0xed, 0xa0 }, .{ 0xf0, 0x8f }, .{ 0xf4, 0x90 } }) |prefix| {
+        var queue: [128]u8 = undefined;
+        var message: [64]u8 = undefined;
+        var conn: TcpConnection = undefined;
+        var ws: WebSocket = undefined;
+        try init_pubsub_socket(&ws, &conn, &queue);
+        conn.ws_message_buffer = &message;
+        var wire = [_]u8{ 0x01, 0x83, 0, 0, 0, 0, prefix[0], prefix[1] };
+        ws.on_data(wire[0..7]);
+        try std.testing.expect(!ws.failed);
+        ws.on_data(wire[7..]);
+        try std.testing.expect(ws.failed and ws.close_sent);
+        try std.testing.expectEqual(@as(u16, 1007), std.mem.readInt(u16, queue[2..4], .big));
+    }
+}
+
+test "ws review: native masking handles misaligned vector tails at position wrap" {
+    var direct: [130]u8 = @splat(0x55);
+    var reference = direct;
+    const key = [4]u8{ 7, 9, 11, 13 };
+    for ([_]usize{ 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129 }) |len| {
+        const pos = std.math.maxInt(u64) - @as(u64, @intCast(len % 4));
+        mask.apply(direct[1..][0..len], key, pos);
+        mask.apply_scalar(reference[1..][0..len], key, pos);
+        try std.testing.expectEqualSlices(u8, &reference, &direct);
+    }
+}
+
+test "ws review: narrow window chat message fits the ring including its frame header" {
+    var ctx = try deflate.Context.init();
+    defer ctx.deinit();
+    var message: [32768]u8 = @splat('a');
+    var incoming: [message.len]u8 = undefined;
+    var outgoing: [try deflate.worst_case_scratch_bound(message.len)]u8 = undefined;
+    var queue: [message.len]u8 = undefined;
+    var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
+    var ws = WebSocket{
+        .conn = &conn,
+        .behavior = .{ .max_frame_size = message.len, .max_message_size = message.len },
+        .initialized = true,
+        .permessage_deflate = .{ .server_max_window_bits = 9 },
+    };
+    try ws.init_protocol();
+    try ws.send(&message, .text);
+    try std.testing.expectEqualStrings("\xc1\x2f", queue[0..2]);
+    try std.testing.expectEqual(@as(usize, 49), conn.write_len);
+    try std.testing.expectEqualStrings(&message, try ctx.decompress_message_window(queue[2..49], &incoming, 9));
+    conn.write_len = queue.len - 48;
+    try std.testing.expectError(error.WouldBlock, ws.send(&message, .text));
+    try std.testing.expectEqual(queue.len - 48, conn.write_len);
+    conn.write_len -= 1;
+    try ws.send(&message, .text);
+    try std.testing.expectEqual(queue.len, conn.write_len);
+    try std.testing.expectEqualStrings(queue[0..49], queue[queue.len - 49 ..]);
 }

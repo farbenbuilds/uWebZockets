@@ -78,6 +78,7 @@ extern fn uwz_async_response_end_with_headers(
     CSlice,
     CSlice,
 ) callconv(.c) c_int;
+extern fn uwz_websocket_send(?*anyopaque, CSlice, c_int) callconv(.c) c_int;
 extern fn uwz_websocket_subscribe(?*anyopaque, CSlice) callconv(.c) c_int;
 
 test "C request parameter access preserves borrowed captures" {
@@ -331,4 +332,15 @@ fn c_slice(value: []const u8) CSlice {
 fn bytes(value: CSlice) []const u8 {
     if (value.length == 0) return "";
     return value.data[0..value.length];
+}
+
+test "opcode_abi_consumer C sends retain text and binary wire values" {
+    var queue: [64]u8 = undefined;
+    var conn = TcpConnection{ .socket = undefined, .write_queue = &queue, .is_writing = true };
+    var socket = WebSocket{ .conn = &conn, .initialized = true };
+    try socket.init_protocol();
+    try std.testing.expectEqual(ok, uwz_websocket_send(&socket, c_slice("t"), 1));
+    try std.testing.expectEqual(ok, uwz_websocket_send(&socket, c_slice("b"), 2));
+    try std.testing.expectEqual(invalid_argument, uwz_websocket_send(&socket, c_slice(""), 9));
+    try std.testing.expectEqualStrings("\x81\x01t\x82\x01b", queue[0..conn.write_len]);
 }

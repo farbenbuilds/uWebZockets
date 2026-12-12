@@ -1,6 +1,6 @@
 const std = @import("std");
 const WebSocket = @import("socket.zig").WebSocket;
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 
 /// Maximum number of active topic names.
 pub const max_topics = 1024;
@@ -194,7 +194,7 @@ pub const PubSubEngine = struct {
         const head = self.topic_heads[topic_id];
         if (head == no_link) return 0;
         const last = self.topic_tails[topic_id];
-        const opcode: zslay.Opcode = if (is_text) .text else .binary;
+        const opcode: tachyon.OpCode = if (is_text) .text else .binary;
 
         self.publish_depth += 1;
         defer self.end_publish();
