@@ -76,33 +76,43 @@ pub const CertificatePaths = struct {
     private_key: [:0]const u8,
 };
 
-/// Default configuration startup modes shared by Zig and the C ABI.
-pub const CreateMode = enum {
-    plain,
-    tls,
-    http3,
-    tls_ephemeral,
-    http3_ephemeral,
-};
-
 /// Build directly in the owner's storage. On failure the storage is uninitialized.
-/// The mode is comptime so each constructor retains its own error set.
-pub fn init_in_place(
+pub fn init_in_place(comptime AppType: type, instance: *AppType, io: std.Io) !void {
+    try AppType.init_configured_into(instance, io, std.heap.page_allocator, AppType.default_config);
+}
+
+pub fn init_https_in_place(
     comptime AppType: type,
     instance: *AppType,
     io: std.Io,
-    comptime mode: CreateMode,
-    paths: if (mode == .tls or mode == .http3) CertificatePaths else void,
+    paths: CertificatePaths,
 ) !void {
-    try AppType.init_configured_into(instance, io, std.heap.page_allocator, AppType.default_config);
+    try init_in_place(AppType, instance, io);
     errdefer instance.deinit();
-    switch (mode) {
-        .plain => {},
-        .tls => instance.tls_ctx = try TlsContext.init(paths.certificate, paths.private_key),
-        .http3 => try instance.enable_http3(paths.certificate, paths.private_key),
-        .tls_ephemeral => instance.tls_ctx = try TlsContext.init_ephemeral(.{}),
-        .http3_ephemeral => try instance.enable_http3_ephemeral(),
-    }
+    instance.tls_ctx = try TlsContext.init(paths.certificate, paths.private_key);
+}
+
+pub fn init_http3_in_place(
+    comptime AppType: type,
+    instance: *AppType,
+    io: std.Io,
+    paths: CertificatePaths,
+) !void {
+    try init_in_place(AppType, instance, io);
+    errdefer instance.deinit();
+    try instance.enable_http3(paths.certificate, paths.private_key);
+}
+
+pub fn init_https_ephemeral_in_place(comptime AppType: type, instance: *AppType, io: std.Io) !void {
+    try init_in_place(AppType, instance, io);
+    errdefer instance.deinit();
+    instance.tls_ctx = try TlsContext.init_ephemeral(.{});
+}
+
+pub fn init_http3_ephemeral_in_place(comptime AppType: type, instance: *AppType, io: std.Io) !void {
+    try init_in_place(AppType, instance, io);
+    errdefer instance.deinit();
+    try instance.enable_http3_ephemeral();
 }
 
 /// Releases any configured App after its loop and all borrowers have drained.
@@ -333,7 +343,7 @@ pub fn configured_app_with_route_params(
         /// Initializes a plaintext application and its single fixed-capacity slab.
         pub fn init(io: std.Io) !Self {
             var instance: Self = undefined;
-            try init_in_place(Self, &instance, io, .plain, {});
+            try init_in_place(Self, &instance, io);
             return instance;
         }
 
@@ -549,7 +559,7 @@ pub fn configured_app_with_route_params(
         /// certificate files exist.
         pub fn init_https(io: std.Io, cert_path: [:0]const u8, key_path: [:0]const u8) !Self {
             var instance: Self = undefined;
-            try init_in_place(Self, &instance, io, .tls, .{
+            try init_https_in_place(Self, &instance, io, .{
                 .certificate = cert_path,
                 .private_key = key_path,
             });
@@ -583,7 +593,7 @@ pub fn configured_app_with_route_params(
         /// certificate files exist.
         pub fn init_http3(io: std.Io, cert_path: [:0]const u8, key_path: [:0]const u8) !Self {
             var instance: Self = undefined;
-            try init_in_place(Self, &instance, io, .http3, .{
+            try init_http3_in_place(Self, &instance, io, .{
                 .certificate = cert_path,
                 .private_key = key_path,
             });
@@ -608,7 +618,7 @@ pub fn configured_app_with_route_params(
         /// exist; production deployments must pass real paths to `init_https`.
         pub fn init_https_ephemeral(io: std.Io) !Self {
             var instance: Self = undefined;
-            try init_in_place(Self, &instance, io, .tls_ephemeral, {});
+            try init_https_ephemeral_in_place(Self, &instance, io);
             return instance;
         }
 
@@ -616,7 +626,7 @@ pub fn configured_app_with_route_params(
         /// self-signed certificates for `localhost`, `127.0.0.1`, and `::1`.
         pub fn init_http3_ephemeral(io: std.Io) !Self {
             var instance: Self = undefined;
-            try init_in_place(Self, &instance, io, .http3_ephemeral, {});
+            try init_http3_ephemeral_in_place(Self, &instance, io);
             return instance;
         }
 

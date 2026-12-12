@@ -128,7 +128,13 @@ pub const CApp = struct {
     middleware_count: usize = 0,
 };
 
-pub const CreateMode = app_module.CreateMode;
+pub const CreateMode = enum {
+    plain,
+    tls,
+    http3,
+    tls_ephemeral,
+    http3_ephemeral,
+};
 
 /// C-compatible WebSocket callback and limit configuration.
 pub const CWebSocketBehavior = extern struct {
