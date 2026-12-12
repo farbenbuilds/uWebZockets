@@ -71,6 +71,10 @@ jobs:
         shell: pwsh
         run: if ((zig version) -ne "0.17.1") { exit 1 }
 
+      - name: Compile Windows runtime tests
+        shell: pwsh
+        run: zig build test-compile --summary all
+
       - name: Run Windows test suite
         shell: pwsh
-        run: zig build test --summary all
+        run: zig build test --summary all --test-timeout 120s
