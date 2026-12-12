@@ -135,7 +135,7 @@ pub const Context = struct {
         };
     }
 
-    // Tachyon 0.1.5 rejects BFINAL. RFC 7692 section 7.2.3.4 permits a
+    // Tachyon rejects BFINAL. RFC 7692 section 7.2.3.4 permits a
     // finished stream followed by the stripped empty stored block header.
     // Require exact consumption so trailing garbage cannot pass as padding.
     fn decode_final_block(self: *Context, input: []const u8, output: []u8) ![]const u8 {

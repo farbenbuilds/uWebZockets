@@ -316,7 +316,7 @@ workers keep independent response buffers.
 
 ## WebSocket
 
-Tachyon 0.1.5 provides handshake helpers, frame encoding, close validation
+Tachyon 0.1.6 provides handshake helpers, frame encoding, close validation
 and message policy. HTTP/1.1 upgrades and HTTP/2 extended CONNECT share the
 same bounded server setup. The socket uses Tachyon's transitive
 `tachyon.zslay.Conn` for staged header and payload reads so it can process

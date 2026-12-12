@@ -550,7 +550,7 @@ release closes and which boundaries are deliberate or blocked upstream.
 [![h1spec Compliance](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml)
 [![Benchmark](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml)
 
-Tachyon 0.1.5 provides WebSocket framing, handshake helpers and message
+Tachyon 0.1.6 provides WebSocket framing, handshake helpers and message
 validation. Its transitive zslay parser handles incremental reads. Optional
 permessage-deflate supports server windows of 9–15 bits and client windows
 of 8–15 bits without context takeover or per-message allocation. See the

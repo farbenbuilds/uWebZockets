@@ -4,7 +4,7 @@
 
 | Component | Version or revision | License |
 | --- | --- | --- |
-| Tachyon | 0.1.5 (4a44c0c4535c28270742f0733d13f817abcb9b3a) | MIT |
+| Tachyon | 0.1.6 (6c65e09b50ee847afb1c78d4a54dfc66f0c58bd7) | MIT |
 | zslay (via Tachyon) | 0.6.1 | MIT |
 | libxev | b2b9304825fc8fe3c42a32d5308a554633bc8abf (farbenbuilds fork `uwz/zig-0.17`, base 451a2bc03644c2b70fb28a808313d12989bfa8e3) | MIT |
 | BoringSSL | 0.20261020.0 (d3bf4795ad5b79d646cddf2fec687da5b9b502db) | ISC-style and component licenses |

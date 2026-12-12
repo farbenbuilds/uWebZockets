@@ -97,7 +97,7 @@ frames, spec grounding, proof, adversarial review, and measured paths.
    close. Published bytes are never retained after the callback returns.
 10. No allocation in frame parse, unmask, UTF-8, or dispatch paths. No OOP, no
     hidden state, no emojis, no camelCase identifiers, no comments that
-    restate the code. Keep Tachyon 0.1.5 pinned by commit across dependency
+    restate the code. Keep Tachyon 0.1.6 pinned by commit across dependency
     views and keep zslay transitive. Follow the release process for updates.
 11. The Autobahn baseline is exact: all 517 selected cases, 514 `OK` and 3
     `INFORMATIONAL`, groups 12 and 13 included, with no exclusions and no

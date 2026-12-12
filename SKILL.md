@@ -26,7 +26,7 @@ fits the current step and never stack processes that do not apply.
   downstream forks. Upstream is read-only, pins use full 40-hex commits or
   submodule gitlinks, and local `patches/` plus `vendor/lsquic_overlay` are
   deleted ([policy](docs/dependency_forks.md)).
-- Use Tachyon 0.1.5 (`farbenbuilds/tachyon`) for WebSocket handshake helpers,
+- Use Tachyon 0.1.6 (`farbenbuilds/tachyon`) for WebSocket handshake helpers,
   framing and message policy. Access its transitive `tachyon.zslay.Conn` for
   staged reads. Keep input and output disjoint and bounded. Preserve no
   context takeover and no per-message allocation. Follow the
