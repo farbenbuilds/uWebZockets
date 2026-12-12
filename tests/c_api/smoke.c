@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <process.h>
+#include <windows.h>
 #define close_socket(s) closesocket(s)
 #define get_pid() ((unsigned int)_getpid())
 #else
@@ -19,6 +20,28 @@
 
 #include <stdint.h>
 #include <string.h>
+
+#ifdef _WIN32
+/* Bypass stdio buffers and locks so a stuck smoke leaves its last phase. */
+static void smoke_log(const char *message)
+{
+    DWORD written;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, (DWORD) strlen(message), &written, NULL);
+}
+
+/* The standalone process exits with main, including on assertion failures. */
+static DWORD WINAPI watchdog(void *unused)
+{
+    (void) unused;
+    Sleep(60000);
+    smoke_log("C smoke timeout after 60 seconds\n");
+    TerminateProcess(GetCurrentProcess(), 124);
+    return 0;
+}
+#define smoke_phase(name) smoke_log("C smoke phase: " name "\n")
+#else
+#define smoke_phase(name) ((void) 0)
+#endif
 
 struct lifecycle_context {
     uwz_app **app;
@@ -46,13 +69,16 @@ static void route_handler(
     struct lifecycle_context *context = user_data;
 
     (void) request;
+    smoke_phase("handler");
     context->called = true;
     context->response_result = uwz_response_end(
         response,
         make_slice("200 OK"),
         make_slice("ok")
     );
+    smoke_phase("shutdown");
     context->shutdown_result = uwz_app_shutdown(*context->app);
+    smoke_phase("destroy in handler");
     context->destroy_result = uwz_app_destroy(context->app);
 }
 
@@ -87,6 +113,13 @@ int main(void)
 #ifdef _WIN32
     SOCKET client = INVALID_SOCKET;
     WSADATA wsa_data;
+    HANDLE timer = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+    if (timer == NULL) {
+        smoke_log("C smoke watchdog creation failed\n");
+        return 101;
+    }
+    CloseHandle(timer);
+    smoke_phase("startup");
     if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0)
         return 100;
 #else
@@ -194,8 +227,10 @@ int main(void)
         sent += (size_t) written;
     }
 
+    smoke_phase("run");
     if (uwz_app_run(app) != UWZ_OK)
         return 12;
+    smoke_phase("run returned");
     if (!context.called || context.response_result != UWZ_OK)
         return 13;
     if (context.shutdown_result != UWZ_OK)
@@ -207,6 +242,7 @@ int main(void)
 #ifdef _WIN32
     WSACleanup();
 #endif
+    smoke_phase("destroy");
     if (uwz_app_destroy(&app) != UWZ_OK || app != NULL)
         return 17;
     return 0;
