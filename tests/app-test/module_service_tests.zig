@@ -146,6 +146,8 @@ fn long_readiness(_: *anyopaque) ?[]const u8 {
 const TestApp = support.app.configured_app_with_timeout(1, 1024, 4096, 0);
 const xev = @import("xev");
 
+const PollOutcome = enum { canceled, expired };
+
 const LoopProbe = struct {
     app: *TestApp,
     wakeup: ?xev.Async = null,
@@ -162,8 +164,14 @@ const LoopProbe = struct {
     observed_worker_index: usize = 0,
     start_thread: ?std.Thread.Id = null,
     stop_thread: ?std.Thread.Id = null,
-    cancel_lifecycle_poll: bool = false,
+    poll_outcome: ?PollOutcome = null,
+    poll_ticks: usize = 0,
+    poll_drained_at_stop: bool = false,
     poll_cancel_requested: bool = false,
+    canceled_ticks: usize = 0,
+    removal_callbacks: usize = 0,
+    removal_result: xev.CancelError!void = {},
+    timer_completion: xev.Completion = .{},
     cancel_completion: xev.Completion = .{},
     complete_readiness: bool = false,
     startup_completed: bool = false,
@@ -185,7 +193,7 @@ const LoopProbe = struct {
         self.wakeup = xev.Async.init() catch return error.Unexpected;
         self.active = true;
         self.wakeup.?.wait(self.app.loop.get_xev_loop(), &self.completion, LoopProbe, self, on_wakeup);
-        if (self.cancel_lifecycle_poll or self.complete_readiness or self.asynchronous_failure) self.wakeup.?.notify() catch return error.Unexpected;
+        if (self.complete_readiness or self.asynchronous_failure) self.wakeup.?.notify() catch return error.Unexpected;
         if (self.request_stop) self.app.request_shutdown();
     }
 
@@ -194,6 +202,7 @@ const LoopProbe = struct {
         self.stops += 1;
         self.stop_thread = std.Thread.getCurrentId();
         self.stopping = true;
+        self.poll_drained_at_stop = !self.app.service_timer_active and self.app.service_completion.state() == .dead;
         self.stop_drained_http = self.app.pool.count_active() == 0;
         if (self.app.scheduler) |*scheduler| self.stop_drained_http = self.stop_drained_http and !scheduler.active;
         for (self.app.listeners[0..self.app.listener_count]) |*listener| {
@@ -213,18 +222,66 @@ const LoopProbe = struct {
         if (!self.stopping) {
             if (self.complete_readiness) self.startup_completed = true;
             if (self.asynchronous_failure) self.startup_failed = true;
-            if (self.cancel_lifecycle_poll and !self.poll_cancel_requested) {
-                self.poll_cancel_requested = true;
-                self.app.service_timer.?.cancel(self.app.loop.get_xev_loop(), &self.app.service_completion, &self.cancel_completion, LoopProbe, self, on_poll_canceled);
-            }
+            if (self.poll_outcome) |outcome| self.remove_poll(outcome);
             return .rearm;
         }
         self.active = false;
         return .disarm;
     }
 
-    fn on_poll_canceled(_: ?*LoopProbe, _: *xev.Loop, _: *xev.Completion, result: xev.CancelError!void) xev.CallbackAction {
-        result catch @panic("test lifecycle poll cancellation failed");
+    fn remove_poll(self: *LoopProbe, outcome: PollOutcome) void {
+        const loop = self.app.loop.get_xev_loop();
+        const timer = self.app.service_timer.?;
+        std.debug.assert(!self.poll_cancel_requested);
+        std.debug.assert(!self.app.service_timer_active);
+        std.debug.assert(self.app.service_completion.state() == .dead);
+        self.poll_cancel_requested = true;
+        var target = &self.app.service_completion;
+        if (outcome == .canceled) {
+            // Park a separate target for removal. Never race the 1 ms service deadline.
+            target = &self.timer_completion;
+            timer.run(loop, target, std.time.ms_per_day, LoopProbe, self, on_timer_canceled);
+            xev.submit(loop) catch |err| @panic(@errorName(err));
+        }
+        timer.cancel(loop, target, &self.cancel_completion, LoopProbe, self, on_poll_canceled);
+    }
+
+    fn on_timer_canceled(
+        user_data: ?*LoopProbe,
+        loop: *xev.Loop,
+        _: *xev.Completion,
+        result: xev.Timer.RunError!void,
+    ) xev.CallbackAction {
+        const self = user_data.?;
+        if (result) @panic("expected canceled timer") else |err| {
+            if (err != error.Canceled) @panic(@errorName(err));
+        }
+        self.canceled_ticks += 1;
+        // Deliver the cancellation through the registered service callback, after
+        // its first tick disarmed. Only this transition may initiate shutdown.
+        const poll = &self.app.service_completion;
+        std.debug.assert(poll.state() == .dead);
+        std.debug.assert(!self.app.shutting_down);
+        const action = if (comptime xev.dynamic) switch (poll.value) {
+            inline else => |*inner, tag| inner.callback(inner.userdata, &@field(loop.backend, @tagName(tag)), inner, .{ .timer = .cancel }),
+        } else poll.callback(poll.userdata, loop, poll, .{ .timer = .cancel });
+        std.debug.assert(action == .disarm);
+        std.debug.assert(self.app.shutting_down);
+        return .disarm;
+    }
+
+    fn on_poll_canceled(
+        user_data: ?*LoopProbe,
+        _: *xev.Loop,
+        _: *xev.Completion,
+        result: xev.CancelError!void,
+    ) xev.CallbackAction {
+        const self = user_data.?;
+        self.removal_callbacks += 1;
+        self.removal_result = result;
+        if (self.poll_outcome == .canceled) result catch |err| @panic(@errorName(err));
+        // An expired timer cannot deliver cancellation to start shutdown.
+        if (self.poll_outcome == .expired) self.app.request_shutdown();
         return .disarm;
     }
 
@@ -236,7 +293,12 @@ const LoopProbe = struct {
             self.readiness_observed = true;
             self.app.request_shutdown();
         }
-        return if (self.cancel_lifecycle_poll) "waiting for lifecycle poll cancellation" else null;
+        // Leave the first poll disarmed before the wakeup submits removal.
+        if (self.poll_outcome != null) {
+            self.poll_ticks += 1;
+            self.wakeup.?.notify() catch @panic("test module wakeup failed");
+        }
+        return null;
     }
 
     fn failure(context: *anyopaque) ?service.ServiceError {
@@ -292,17 +354,46 @@ test "modules: App startup rollback drains pending tasks and preserves the owner
     try std.testing.expectEqual(@as(usize, 1), failed.deinits);
 }
 
+test "modules: lifecycle_expiry_before_cancel_drains" {
+    // kqueue and IOCP can enqueue a second timer callback for a dead target.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    try check_lifecycle_drain(.expired);
+}
+
 test "modules: canceled lifecycle poll still drains core completions before module stop" {
+    try check_lifecycle_drain(.canceled);
+}
+
+fn check_lifecycle_drain(outcome: PollOutcome) !void {
     var app = try TestApp.init(std.testing.io);
-    var probe = LoopProbe{ .app = &app, .request_stop = false, .cancel_lifecycle_poll = true };
+    var probe = LoopProbe{ .app = &app, .request_stop = false, .poll_outcome = outcome };
     defer app.deinit();
     try app.provide(probe.hooks("poll_failure"));
     try app.listen("127.0.0.1", 0);
     try app.run();
     try std.testing.expect(probe.poll_cancel_requested);
+    try std.testing.expectEqual(1, probe.poll_ticks);
+    try std.testing.expectEqual(1, probe.removal_callbacks);
+    try std.testing.expectEqual(@intFromBool(outcome == .canceled), probe.canceled_ticks);
+    if (outcome == .expired and std.mem.eql(u8, @tagName(xev.backend()), "io_uring")) {
+        try std.testing.expectError(error.NotFound, probe.removal_result);
+    } else {
+        try probe.removal_result;
+    }
+    try std.testing.expect(app.shutting_down);
+    try std.testing.expect(probe.poll_drained_at_stop);
+    try std.testing.expect(!app.service_timer_active);
+    try std.testing.expect(app.service_completion.state() == .dead);
+    try std.testing.expect(probe.timer_completion.state() == .dead);
+    try std.testing.expect(probe.cancel_completion.state() == .dead);
+    try std.testing.expect(probe.start_bound);
     try std.testing.expect(probe.stop_drained_http);
     try std.testing.expect(!probe.active);
-    try std.testing.expectEqual(@as(usize, 1), probe.stops);
+    try std.testing.expectEqual(1, probe.starts);
+    try std.testing.expectEqual(1, probe.stops);
+    try std.testing.expectEqual(0, probe.deinits);
+    app.deinit();
+    try std.testing.expectEqual(1, probe.deinits);
 }
 
 test "modules: asynchronous readiness defers ready output and owns listener address" {
