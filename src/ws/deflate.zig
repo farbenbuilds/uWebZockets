@@ -10,6 +10,12 @@ pub fn worst_case_scratch_bound(input_len: usize) error{SizeOverflow}!usize {
 const min_window = 9;
 const full_window = 15;
 
+fn overlaps(a: []const u8, b: []const u8) bool {
+    if (a.len == 0 or b.len == 0) return false;
+    return @intFromPtr(a.ptr) < @intFromPtr(b.ptr) + b.len and
+        @intFromPtr(b.ptr) < @intFromPtr(a.ptr) + a.len;
+}
+
 /// Separate codec storage stays at a stable address when the app moves.
 const Storage = struct {
     encoder: tachyon.DeflaterStorage,
@@ -65,6 +71,11 @@ pub const Context = struct {
         window_bits: u4,
     ) ![]const u8 {
         if (window_bits < min_window) return error.InvalidCompressedData;
+        // Tachyon 0.1.5 stores nonempty narrow messages verbatim, which can
+        // overflow a frame or write ring even for highly compressible input.
+        if (window_bits < full_window and input.len != 0)
+            return self.compress_narrow(input, scratch, window_bits);
+
         var encoder = try tachyon.Deflater.init(&self.storage.encoder, .{
             .window_bits = window_bits,
             .no_context_takeover = true,
@@ -75,20 +86,17 @@ pub const Context = struct {
         };
     }
 
-    /// Tachyon emits stored blocks for narrow windows. If even the raw message
-    /// exceeds the frame cap, try a distance-limited stream before rejecting it.
-    pub fn compress_for_frame(
+    fn compress_narrow(
         self: *Context,
         input: []const u8,
         scratch: []u8,
         window_bits: u4,
-        frame_cap: u64,
     ) ![]const u8 {
-        const candidate = try self.compress_message_window(input, scratch, window_bits);
-        if (candidate.len <= frame_cap or input.len <= frame_cap or window_bits == full_window)
-            return candidate;
+        const storage = std.mem.asBytes(self.storage);
+        if (overlaps(input, scratch) or overlaps(input, storage) or overlaps(scratch, storage))
+            return error.AliasedBuffer;
+        if (scratch.len < try worst_case_scratch_bound(input.len)) return error.BufferTooSmall;
 
-        // The primary codec has checked window bounds, capacity and aliasing.
         const stream = &self.storage.narrow[window_bits - min_window];
         if (c.deflateReset(stream) != c.Z_OK) return error.InitFailed;
         var remaining = input;

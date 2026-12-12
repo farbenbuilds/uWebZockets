@@ -727,7 +727,7 @@ test "deflate: per-message round trip uses caller-owned storage" {
     try std.testing.expectEqualStrings(input, restored);
 }
 
-test "deflate: negotiated small windows use Tachyon stored blocks" {
+test "deflate: negotiated small windows round trip" {
     var context = try deflate.Context.init();
     defer context.deinit();
 
@@ -1351,7 +1351,8 @@ test "pmd_windows_caps_alias narrow expansion keeps data and control independent
         .permessage_deflate = .{ .server_max_window_bits = 9, .client_max_window_bits = 8 },
     };
     try ws.init_protocol();
-    @memset(&message, 'a');
+    // Distinct ASCII bytes force expansion even with distance-limited compression.
+    for (&message, 32..) |*byte, value| byte.* = @intCast(value);
     try ws.send(&message, .text);
     try std.testing.expectEqualStrings("\x81\x40", queue[0..2]);
     try std.testing.expectEqualStrings(&message, queue[2..66]);
@@ -1490,7 +1491,9 @@ test "ws review: exact fit selects RSV1 and overflow leaves the queue unchanged"
     var queue: [256]u8 = undefined;
     for (9..16) |bits| {
         const window: u4 = @intCast(bits);
-        const compressed = try ctx.compress_for_frame(&message, &outgoing, window, 64);
+        try std.testing.expectError(error.BufferTooSmall, ctx.compress_message_window(&message, outgoing[0 .. outgoing.len - 1], window));
+        try std.testing.expectEqualStrings("\x00", try ctx.compress_message_window("", outgoing[0..1], window));
+        const compressed = try ctx.compress_message_window(&message, &outgoing, window);
         try std.testing.expect(compressed.len > 1 and compressed.len < 64);
         if (window == 9) try std.testing.expectEqual(@as(usize, 6), compressed.len);
         var conn = compression_connection(&queue, &message, &incoming, &outgoing, &ctx);
@@ -1510,7 +1513,7 @@ test "ws review: exact fit selects RSV1 and overflow leaves the queue unchanged"
         try ws.init_protocol();
         try std.testing.expectError(error.PayloadTooLarge, ws.send(&message, .binary));
         try std.testing.expectEqual(written, conn.write_len);
-        try std.testing.expectError(error.AliasedBuffer, ctx.compress_for_frame(outgoing[0..128], &outgoing, window, 64));
+        try std.testing.expectError(error.AliasedBuffer, ctx.compress_message_window(outgoing[0..128], &outgoing, window));
     }
 }
 
