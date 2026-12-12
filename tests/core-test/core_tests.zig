@@ -228,6 +228,7 @@ test "core: scheduler does not rearm after a callback stops it" {
 
     try std.testing.expect(callback_state.fired);
     try std.testing.expect(!active_after_callback);
+    try std.testing.expect(!scheduler.failed);
     try std.testing.expect(!scheduler.active);
     try std.testing.expect(!future_fired);
 }
@@ -1003,4 +1004,55 @@ test "timer: stop from inside the tick callback terminates the timer" {
     try std.testing.expectEqual(@as(usize, 1), Stop.ticks);
     try std.testing.expect(!stopping_timer.active);
     try std.testing.expect(stopping_timer.stopping);
+}
+
+test "core: darwin_reset_keeps_unknown_fault_visible" {
+    try std.testing.expect(!tcp.should_warn_read_error(error.ConnectionResetByPeer));
+    try std.testing.expect(!tcp.should_warn_read_error(error.EOF));
+    try std.testing.expect(tcp.should_warn_read_error(error.Unexpected));
+    try std.testing.expect(tcp.should_warn_read_error(error.PermissionDenied));
+}
+
+test "core: timer_failure_visible_at_shutdown" {
+    const TestApp = support.app.app(1);
+    var server = try TestApp.init(std.testing.io);
+    defer server.deinit();
+    server.scheduler = try timer.Scheduler.init(std.testing.io);
+    const scheduler = &server.scheduler.?;
+    scheduler.start(&server.loop);
+    scheduler.active = true;
+    scheduler.record_tick_error(error.Unexpected);
+    try std.testing.expect(!scheduler.active);
+    try std.testing.expectError(error.TimerFailed, server.shutdown());
+
+    var fired = false;
+    var node: support.timer_wheel.TimerNode = .{};
+    timer.sleep(scheduler, &node, 1, &fired, mark_fired);
+    scheduler.start(&server.loop);
+    try std.testing.expect(!scheduler.active);
+    try std.testing.expect(scheduler.cancel(&node));
+    try std.testing.expectError(error.TimerFailed, server.shutdown());
+}
+
+test "core: timer_failure_visible_at_shutdown cancellation and reinit" {
+    const TestApp = support.app.app(1);
+    var server = try TestApp.init(std.testing.io);
+    defer server.deinit();
+    server.scheduler = try timer.Scheduler.init(std.testing.io);
+    const scheduler = &server.scheduler.?;
+    scheduler.record_tick_error(error.Unexpected);
+    try std.testing.expect(scheduler.failed);
+    scheduler.deinit();
+    server.scheduler = null;
+    server.scheduler = try timer.Scheduler.init(std.testing.io);
+    scheduler.start(&server.loop);
+    var fired = false;
+    var node: support.timer_wheel.TimerNode = .{};
+    timer.sleep(scheduler, &node, 1, &fired, mark_fired);
+    try loop.run(&server.loop);
+    try std.testing.expect(fired);
+    scheduler.active = true;
+    scheduler.record_tick_error(error.Canceled);
+    try std.testing.expect(!scheduler.active);
+    try server.shutdown();
 }

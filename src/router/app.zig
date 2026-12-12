@@ -580,10 +580,12 @@ pub fn configured_app_with_route_params(
             if (self.running) {
                 std.debug.panic("cannot deinitialize an application from its event loop", .{});
             }
-            self.shutdown() catch |err| {
+            self.shutdown() catch |err| switch (err) {
+                // TimerFailed is reported only after every completion has drained.
+                error.TimerFailed => {},
                 // Returning would leave kernel completions pointing at storage
                 // the caller is about to release.
-                std.debug.panic("application shutdown failed: {}", .{err});
+                else => std.debug.panic("application shutdown failed: {}", .{err}),
             };
 
             self.services.deinit();
@@ -648,6 +650,7 @@ pub fn configured_app_with_route_params(
         /// Stops recurring work and drains completions that borrow application
         /// slabs.
         ///
+        /// A drained application reports TimerFailed if its scheduler failed.
         /// Loop-thread only: from a callback it begins shutdown and lets the
         /// active run drain; from outside a run it drives the loop itself.
         /// Cross-thread callers must use `request_shutdown`, which marshals the
@@ -798,6 +801,10 @@ pub fn configured_app_with_route_params(
         fn verify_shutdown(self: *const Self) !void {
             try self.verify_core_shutdown();
             if (self.services.started != 0 or self.service_timer_active) return error.ShutdownIncomplete;
+            // Service polling needs the drain check to succeed even on a failed wheel.
+            if (self.scheduler) |*scheduler| {
+                if (scheduler.failed) return error.TimerFailed;
+            }
         }
 
         fn verify_core_shutdown(self: *const Self) !void {
