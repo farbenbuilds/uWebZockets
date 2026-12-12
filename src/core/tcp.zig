@@ -2685,6 +2685,11 @@ pub fn read_start(conn: *TcpConnection, loop: *Loop) void {
     conn.arm_read();
 }
 
+/// A backend may collapse unrelated faults into Unexpected, including on Darwin.
+pub fn should_warn_read_error(err: anyerror) bool {
+    return err != error.EOF and err != error.ConnectionResetByPeer;
+}
+
 fn on_read_complete(
     user_data: ?*TcpConnection,
     loop: *xev.Loop,
@@ -2707,7 +2712,7 @@ fn on_read_complete(
     }
 
     const bytes_read = result catch |err| {
-        if (err != error.EOF and err != error.ConnectionResetByPeer) {
+        if (should_warn_read_error(err)) {
             log.warn("read error: {}", .{err});
         }
         close_connection(conn);

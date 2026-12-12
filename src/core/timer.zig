@@ -124,6 +124,8 @@ pub const Scheduler = struct {
     loop: ?*xev.Loop = null,
     active: bool = false,
     stopping: bool = false,
+    /// A failed driver stays disarmed until the scheduler is reinitialized.
+    failed: bool = false,
 
     /// Creates a scheduler anchored to the current monotonic millisecond.
     pub fn init(io: std.Io) !Scheduler {
@@ -201,7 +203,7 @@ pub const Scheduler = struct {
 
     fn arm_on(self: *Scheduler, loop: *xev.Loop, completion: *xev.Completion) void {
         std.debug.assert(completion == &self.completion);
-        if (self.stopping or self.active) return;
+        if (self.failed or self.stopping or self.active) return;
         if (self.wheel.next_deadline() == null) return;
         self.active = true;
         const now_ns: u64 = @intCast(@max(
@@ -211,15 +213,21 @@ pub const Scheduler = struct {
         self.timer.run(loop, completion, tick_delay_ms(now_ns), Scheduler, self, on_tick);
     }
 
+    /// Records a terminal driving timer result before the callback disarms.
+    pub fn record_tick_error(self: *Scheduler, err: xev.Timer.RunError) void {
+        self.active = false;
+        if (err != error.Canceled) self.failed = true;
+    }
+
     fn on_tick(
         user_data: ?*Scheduler,
         loop: *xev.Loop,
         completion: *xev.Completion,
-        result: anyerror!void,
+        result: xev.Timer.RunError!void,
     ) xev.CallbackAction {
         const self = user_data.?;
         result catch |err| {
-            self.active = false;
+            self.record_tick_error(err);
             if (err != error.Canceled) log.err("timer wheel error: {}", .{err});
             return .disarm;
         };
@@ -232,7 +240,6 @@ pub const Scheduler = struct {
         // guard before reuse so a deadline scheduled during advance cannot arm
         // a second completion, then arm the next relative tick once.
         self.active = false;
-        if (self.stopping or self.wheel.next_deadline() == null) return .disarm;
         self.arm_on(loop, completion);
         return .disarm;
     }
