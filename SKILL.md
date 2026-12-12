@@ -26,8 +26,11 @@ fits the current step and never stack processes that do not apply.
   downstream forks. Upstream is read-only, pins use full 40-hex commits or
   submodule gitlinks, and local `patches/` plus `vendor/lsquic_overlay` are
   deleted ([policy](docs/dependency_forks.md)).
-- **Parsing**: Leverage the pinned `farbenbuilds/zslay` 0.2.1 frame state
-  machine and keep µWebZockets' handshake, message, and UTF-8 limits explicit.
+- Use Tachyon 0.1.5 (`farbenbuilds/tachyon`) for WebSocket handshake helpers,
+  framing and message policy. Access its transitive `tachyon.zslay.Conn` for
+  staged reads. Keep input and output disjoint and bounded. Preserve no
+  context takeover and no per-message allocation. Follow the
+  [codec and window rules](CODEBASE.md#websocket).
 - **Zig 0.17 Primitives (`zig-0-17`)**: Strictly adhere to the supported `std.Io` interfaces. The repository floor is Zig 0.17.1; the skill's 0.17.0 title covers the 0.17.x API family and its vendored file is never hand-edited.
 - **TigerStyle (`zig-tiger-style`)**: Safety > Performance > Developer Experience. Simple explicit control flow, split compound conditions and assertions, positive invariants, bounded loops and recursion, in-place initialization for large structs, and explicit capacity and bounds. `CODING_CONVENTION.md` section 9 records the alignment and the repository overrides that win: `snake_case` naming, no OOP, and functional purity.
 

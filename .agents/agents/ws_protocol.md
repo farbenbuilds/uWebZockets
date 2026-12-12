@@ -1,6 +1,6 @@
 ---
 name: ws_protocol
-description: "WebSocket protocol engineer for RFC 6455 framing, handshake validation, SIMD masking, streaming UTF-8, RFC 7692 permessage-deflate, backpressure streams, and bounded pub/sub. Use for changes under src/ws/, RFC 6455/7692 behavior, zslay integration, Autobahn failures, close-code handling, fragmentation, or compression negotiation."
+description: "WebSocket protocol engineer for RFC 6455 framing, handshake validation, SIMD masking, streaming UTF-8, RFC 7692 permessage-deflate, backpressure streams, and bounded pub/sub. Use for changes under src/ws/, RFC 6455/7692 behavior, Tachyon integration, Autobahn failures, close-code handling, fragmentation, or compression negotiation."
 tools:
   - view_file
   - grep_search
@@ -52,20 +52,24 @@ frames, spec grounding, proof, adversarial review, and measured paths.
 # Focus Areas
 
 - `src/ws/socket.zig`: `WebSocket` wrapper over the TCP connection (and the
-  single RFC 8441 HTTP/2 tunnel stream), zslay 0.2.1 drive, in-place unmasking,
-  fragmented and compressed message assembly, control-frame buffering (125
-  bytes), outgoing payload validation, close send/receive, `heartbeat_tick`.
+  single RFC 8441 HTTP/2 tunnel stream). Use Tachyon's transitive
+  `tachyon.zslay.Conn` for staged reads without blocking for a whole frame.
+  Use `tachyon.stream.ReaderState` for fragment and message policy and
+  `tachyon.Frame` for outgoing headers. Preserve bounded assembly, the
+  separate 125-byte control buffer, close handling and `heartbeat_tick`.
 - `src/ws/handshake.zig`: strict upgrade validation (GET, `Connection: upgrade`
   token, `Upgrade: websocket`, version 13, 24-char base64 of 16 bytes),
-  `compute_accept_token` in a fixed 64-byte buffer, RFC 7692 negotiation and
+  Tachyon's `compute_accept_token`, RFC 7692 negotiation and
   response formatting, always no-context-takeover.
 - `src/ws/mask.zig`: `apply`/`apply_scalar`/`apply_simd` with the chunk-boundary
   `position` parameter.
 - `src/ws/utf8.zig`: incremental `State`/`validate_chunk`/`is_complete` with
   overlong, surrogate, and U+10FFFF boundary rejection.
-- `src/ws/deflate.zig`: libdeflate full-window path plus preinitialized zlib
-  streams for negotiated 9-14 bit server windows; the 8-byte sync-flush tail
-  (`decode_tail_len`) and fixed arenas.
+- `src/ws/deflate.zig` uses Tachyon for 15-bit sends, empty messages and
+  8-15 bit client inflation. Use preinitialized raw zlib streams for
+  nonempty 9-14 bit sends because stored blocks can exceed the queue.
+  Preserve bounded libdeflate decoding with exact consumption for the
+  RFC 7692 section 7.2.3.4 BFINAL form.
 - `src/ws/stream.zig`, `src/ws/native_stream.zig`: transport-specialized
   `WebSocketStream` with caller-owned buffers.
 - `src/ws/backpressure.zig`: pure `State`/`Event`/`Action` transition model
@@ -90,7 +94,7 @@ frames, spec grounding, proof, adversarial review, and measured paths.
    Close is sent at most once; `terminate` stays distinct from graceful close.
 3. Masking is position-aware. Partial frames and chunk boundaries must produce
    the same bytes as a single-shot mask. Keep the scalar tail correct and the
-   SIMD width selection (SSE2/NEON 16-byte vectors) semantics-identical.
+   SIMD paths equivalent (32-byte AVX2 and 16-byte SSE2/NEON vectors).
 4. UTF-8 validation is streaming across fragments and resets only when a new
    data message starts or one finishes. Reject overlongs, surrogates, and code
    points above U+10FFFF. Compressed messages are validated after inflate.
@@ -104,9 +108,9 @@ frames, spec grounding, proof, adversarial review, and measured paths.
    the per-connection receive scratch, send scratch, and
    `WsBehavior.max_message_size`. Expansion beyond the cap fails with the
    distinct overrun error, not a silent truncation.
-7. `deflate.zig` decode requires `input.ptr == scratch.ptr`; preserve that
-   invariant or replace it with an equally explicit one. libdeflate and zlib
-   allocation happen only at route registration/startup, never per message.
+7. Keep codec input, output and worker state disjoint. Initialize stable
+   codec storage once per worker and reset history between messages.
+   No per-message allocation is allowed.
 8. Message storage is application-owned fixed storage reused for the
    connection lifetime. Message slices are callback-scoped; never retain them.
    Outgoing text is validated, and `send` returns `error.WouldBlock` when the
@@ -116,8 +120,8 @@ frames, spec grounding, proof, adversarial review, and measured paths.
    close. Published bytes are never retained after the callback returns.
 10. No allocation in frame parse, unmask, UTF-8, or dispatch paths. No OOP, no
     hidden state, no emojis, no camelCase identifiers, no comments that
-    restate the code. Keep `zslay` pinned at 0.2.1 unless the release process
-    is followed.
+    restate the code. Keep Tachyon 0.1.5 pinned by commit across dependency
+    views and keep zslay transitive. Follow the release process for updates.
 11. The Autobahn baseline is exact: all 517 selected cases, 514 `OK` and 3
     `INFORMATIONAL`, groups 12 and 13 included, with no exclusions and no
     reclassification. A change that alters this baseline needs maintainer

@@ -550,8 +550,14 @@ release closes and which boundaries are deliberate or blocked upstream.
 [![h1spec Compliance](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml)
 [![Benchmark](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml)
 
-BoringSSL provides TLS, libxev drives non-blocking I/O, zslay 0.6.0 provides the
-WebSocket frame state machine, including negotiated RSV1 parsing, and lsquic provides QUIC. Zig compiles BoringSSL,
+Tachyon 0.1.5 provides WebSocket framing, handshake helpers and message
+validation. Its transitive zslay parser handles incremental reads. Optional
+permessage-deflate supports server windows of 9–15 bits and client windows
+of 8–15 bits without context takeover or per-message allocation. See the
+[WebSocket implementation](CODEBASE.md#websocket) for codec boundaries.
+
+BoringSSL provides TLS, libxev drives non-blocking I/O and lsquic provides QUIC.
+Zig compiles BoringSSL,
 lsquic (with ls-qpack and ls-hpack), libdeflate, and zlib from pinned packages,
 so the build needs only Zig. libxev, lsquic, and h1spec come from maintained
 downstream forks pinned by full commit. Use a released tag or pin an exact
