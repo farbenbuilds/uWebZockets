@@ -190,7 +190,6 @@ test "iocp-retire: closing inside accept disarms the listener and EOF releases o
 extern "ws2_32" fn shutdown(socket: usize, how: c_int) callconv(.winapi) c_int;
 
 const WebSocket = support.ws_socket.WebSocket;
-const zslay = @import("zslay");
 
 extern "ws2_32" fn accept(socket: usize, address: ?*sockaddr, length: ?*c_int) callconv(.winapi) usize;
 extern "ws2_32" fn send(socket: usize, bytes: [*]const u8, length: c_int, flags: c_int) callconv(.winapi) c_int;
@@ -201,7 +200,7 @@ const InlineClose = struct {
     released_after_handler: bool = false,
     releases: usize = 0,
 
-    fn message(ws: *WebSocket, data: []const u8, opcode: zslay.Opcode) void {
+    fn message(ws: *WebSocket, data: []const u8, opcode: support.public_api.Opcode) void {
         std.debug.assert(opcode == .text and std.mem.eql(u8, data, "x"));
         terminate(ws);
     }
@@ -260,7 +259,7 @@ fn check_inline_close(operation: Operation) !void {
     switch (operation) {
         .read => {
             conn.ws.behavior.message = InlineClose.message;
-            conn.ws.z_conn = try zslay.Conn.init(&conn.ws.tx_nodes, .{
+            conn.ws.z_conn = try .init(&conn.ws.tx_nodes, .{
                 .role = .server,
                 .max_frame_len = 64,
                 .max_message_len = 64,
