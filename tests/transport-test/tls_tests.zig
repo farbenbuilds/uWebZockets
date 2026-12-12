@@ -1,3 +1,4 @@
+const loopback = @import("../support/loopback.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const c = @import("c");
@@ -588,18 +589,33 @@ test "tls: socket plaintext control drains the same 100 KiB streaming pattern" {
 }
 
 test "tls: socket receive timeout returns an error for a silent peer" {
-    const io = std.testing.io;
-    var address = try net.IpAddress.parse("127.0.0.1", 0);
-    var listener = try address.listen(io, .{});
-    defer listener.deinit(io);
-    var remote = try net.IpAddress.parse("127.0.0.1", listener.socket.address.getPort());
-    var client = try remote.connect(io, .{ .mode = .stream });
-    defer client.close(io);
-    var peer = try listener.accept(io);
-    defer peer.close(io);
-    try tcp.set_receive_timeout(client.socket.handle, 50);
+    const sockets = try loopback.pair();
+    defer loopback.close(sockets.client);
+    defer tcp.close_socket(sockets.peer);
+    try tcp.set_receive_timeout(sockets.client, 50);
     var buffer: [1]u8 = undefined;
-    try std.testing.expectError(error.PatternSocketTimeout, read_pattern_socket(client.socket.handle, &buffer));
+    try std.testing.expectError(error.PatternSocketTimeout, read_pattern_socket(sockets.client, &buffer));
+}
+
+test "tls: socket receive delivers data and EOF after peer close" {
+    const sockets = try loopback.pair();
+    defer loopback.close(sockets.client);
+    {
+        defer tcp.close_socket(sockets.peer);
+        try write_socket_request(std.testing.io, sockets.peer, "x");
+    }
+    if (builtin.os.tag == .windows) {
+        var timeout: u32 = 0;
+        var size: c_int = @sizeOf(u32);
+        const result = c.getsockopt(@intFromPtr(sockets.client), c.SOL_SOCKET, c.SO_SNDTIMEO, @ptrCast(&timeout), &size);
+        try std.testing.expectEqual(@as(c_int, 0), result);
+        try std.testing.expectEqual(@as(u32, 5_000), timeout);
+    }
+    try tcp.set_receive_timeout(sockets.client, 50);
+    var buffer: [1]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), try read_pattern_socket(sockets.client, &buffer));
+    try std.testing.expectEqual(@as(u8, 'x'), buffer[0]);
+    try std.testing.expectEqual(@as(usize, 0), try read_pattern_socket(sockets.client, &buffer));
 }
 
 fn expect_socket_pattern(encrypted: bool) !void {
@@ -668,10 +684,8 @@ pub fn create_socket_client_context() !*c.SSL_CTX {
 
 fn read_socket_pattern(port: u16, encrypted: bool) !SocketRecordTrace {
     const io = std.testing.io;
-    var address = try net.IpAddress.parse("127.0.0.1", port);
-    var stream = try address.connect(io, .{ .mode = .stream });
-    defer stream.close(io);
-    const handle = stream.socket.handle;
+    const handle = try loopback.connect(port);
+    defer loopback.close(handle);
     try set_cluster_client_timeout(handle);
     const context = if (encrypted) try create_socket_client_context() else null;
     defer if (context) |ctx| c.SSL_CTX_free(ctx);
@@ -701,8 +715,7 @@ pub fn write_socket_request(io: std.Io, handle: net.Socket.Handle, request: []co
     var offset: usize = 0;
     for (0..16) |_| {
         if (offset == request.len) return;
-        const result = try io.operate(.{ .net_write = .{ .socket_handle = handle, .data = &.{request[offset..]} } });
-        const written = try result.net_write;
+        const written = try loopback.write(io, handle, request[offset..]);
         if (written == 0) return error.RequestWriteStalled;
         offset += written;
     }
@@ -1094,6 +1107,11 @@ fn worker_port(worker: *const ClusterTestApp) !u16 {
 /// Reserves one loopback port, then closes the listener so the cluster can
 /// bind it with SO_REUSEPORT.
 fn reserve_loopback_port() !u16 {
+    if (builtin.os.tag == .windows) {
+        const listener = try loopback.listen_windows();
+        defer loopback.close(listener.handle);
+        return listener.port;
+    }
     var address = try net.IpAddress.parse("127.0.0.1", 0);
     var server = try address.listen(std.testing.io, .{});
     defer server.deinit(std.testing.io);
@@ -1122,10 +1140,9 @@ fn listen_on_reserved_port(group: *ClusterTestApp.cluster(2)) !u16 {
 /// Runs one CA-verified HTTP/1.1 exchange against a cluster worker port.
 fn expect_https_ok(port: u16, ca_path: [:0]const u8) !void {
     const io = std.testing.io;
-    var address = try net.IpAddress.parse("127.0.0.1", port);
-    var stream = try address.connect(io, .{ .mode = .stream });
-    defer stream.close(io);
-    try set_cluster_client_timeout(stream.socket.handle);
+    const stream = try loopback.connect(port);
+    defer loopback.close(stream);
+    try set_cluster_client_timeout(stream);
 
     const client_context = c.SSL_CTX_new(c.TLS_method()) orelse {
         return error.ClientContextCreationFailed;
@@ -1159,18 +1176,18 @@ fn expect_https_ok(port: u16, ca_path: [:0]const u8) !void {
         return error.ClientAlpnConfigurationFailed;
     }
 
-    try drive_client_handshake(io, stream.socket.handle, ssl, network_bio);
+    try drive_client_handshake(io, stream, ssl, network_bio);
     try std.testing.expectEqual(@as(c_long, c.X509_V_OK), c.SSL_get_verify_result(ssl));
     try std.testing.expectEqual(tls.ApplicationProtocol.http1, tls.negotiated_protocol(ssl));
 
     try ssl_write_all(
         io,
-        stream.socket.handle,
+        stream,
         ssl,
         network_bio,
         "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     );
-    try expect_http1_cluster_ok(io, stream.socket.handle, ssl, network_bio);
+    try expect_http1_cluster_ok(io, stream, ssl, network_bio);
 }
 
 /// Reads one HTTP/1.1 response and asserts the cluster route status and body.
@@ -1633,10 +1650,9 @@ test "tls cluster: h2 ALPN negotiates on a TLS cluster worker" {
 /// Drives one verified h2 request against a cluster worker and asserts a 200.
 fn expect_h2_cluster_response(port: u16) !void {
     const io = std.testing.io;
-    var address = try net.IpAddress.parse("127.0.0.1", port);
-    var stream = try address.connect(io, .{ .mode = .stream });
-    defer stream.close(io);
-    try set_cluster_client_timeout(stream.socket.handle);
+    const stream = try loopback.connect(port);
+    defer loopback.close(stream);
+    try set_cluster_client_timeout(stream);
 
     const client_context = c.SSL_CTX_new(c.TLS_method()) orelse {
         return error.ClientContextCreationFailed;
@@ -1666,7 +1682,7 @@ fn expect_h2_cluster_response(port: u16) !void {
         return error.ClientAlpnConfigurationFailed;
     }
 
-    try drive_client_handshake(io, stream.socket.handle, ssl, network_bio);
+    try drive_client_handshake(io, stream, ssl, network_bio);
     try std.testing.expectEqual(tls.ApplicationProtocol.http2, tls.negotiated_protocol(ssl));
 
     var request: [512]u8 = undefined;
@@ -1681,9 +1697,9 @@ fn expect_h2_cluster_response(port: u16) !void {
     block_length = try append_hpack_literal(&block, block_length, ":path", "/");
     block_length = try append_hpack_literal(&block, block_length, "host", "localhost");
     try append_frame(&request, &request_length, .headers, 0x5, 1, block[0..block_length]);
-    try ssl_write_all(io, stream.socket.handle, ssl, network_bio, request[0..request_length]);
+    try ssl_write_all(io, stream, ssl, network_bio, request[0..request_length]);
 
-    try expect_h2_status_200(io, stream.socket.handle, ssl, network_bio);
+    try expect_h2_status_200(io, stream, ssl, network_bio);
 }
 
 /// Attaches a memory BIO pair to `ssl` and returns the network side.
@@ -1737,8 +1753,7 @@ pub fn flush_cluster_bio(io: std.Io, handle: net.Socket.Handle, outgoing: *c.BIO
         const available = buffer[0..@intCast(read)];
         var offset: usize = 0;
         while (offset < available.len) {
-            const result = io.operate(.{ .net_write = .{ .socket_handle = handle, .data = &.{available[offset..]} } }) catch return error.HandshakeIoFailed;
-            const written = result.net_write catch return error.HandshakeIoFailed;
+            const written = loopback.write(io, handle, available[offset..]) catch return error.HandshakeIoFailed;
             if (written == 0) return error.HandshakeIoFailed;
             offset += written;
         }
@@ -1748,9 +1763,11 @@ pub fn flush_cluster_bio(io: std.Io, handle: net.Socket.Handle, outgoing: *c.BIO
 /// Reads ciphertext from the socket into a BIO.
 fn fill_cluster_bio(io: std.Io, handle: net.Socket.Handle, incoming: *c.BIO) !void {
     var buffer: [cluster_tls_bio_capacity]u8 = undefined;
-    var data = [1][]u8{&buffer};
-    const result = io.operate(.{ .net_read = .{ .socket_handle = handle, .data = &data } }) catch return error.HandshakeIoFailed;
-    const read = (result.net_read catch return error.HandshakeIoFailed).data_len;
+    const read = if (builtin.os.tag == .windows) read_pattern_socket(handle, &buffer) catch return error.HandshakeIoFailed else blk: {
+        var data = [1][]u8{&buffer};
+        const result = io.operate(.{ .net_read = .{ .socket_handle = handle, .data = &data } }) catch return error.HandshakeIoFailed;
+        break :blk (result.net_read catch return error.HandshakeIoFailed).data_len;
+    };
     if (read == 0) return error.HandshakeIoFailed;
     var offset: usize = 0;
     while (offset < read) {

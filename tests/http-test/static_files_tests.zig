@@ -3,7 +3,7 @@ const c = @import("c");
 const xev = @import("xev");
 const TestConnection = @import("file_stream_tests.zig").TestConnection;
 const tls_helpers = @import("../transport-test/tls_tests.zig");
-const net = std.Io.net;
+const loopback = @import("../support/loopback.zig");
 const support = @import("test_support");
 const response = support.http_response;
 const Request = support.http_request.Request;
@@ -599,16 +599,15 @@ test "static files: interleaved HTTP3 streams share only the handler read window
 }
 
 const TlsClient = struct {
-    stream: net.Stream,
+    stream: loopback.Handle,
     context: *c.SSL_CTX,
     ssl: *c.SSL,
     bio: *c.BIO,
 
     fn connect(port: u16, h2: bool) !TlsClient {
-        var address = try net.IpAddress.parse("127.0.0.1", port);
-        const stream = try address.connect(std.testing.io, .{ .mode = .stream });
-        errdefer stream.close(std.testing.io);
-        try support.tcp.set_receive_timeout(stream.socket.handle, 5_000);
+        const stream = try loopback.connect(port);
+        errdefer loopback.close(stream);
+        try support.tcp.set_receive_timeout(stream, 5_000);
         const context = try tls_helpers.create_socket_client_context();
         errdefer c.SSL_CTX_free(context);
         const ssl = c.SSL_new(context) orelse return error.ClientSslFailed;
@@ -617,7 +616,7 @@ const TlsClient = struct {
         errdefer _ = c.BIO_free(bio);
         c.SSL_set_connect_state(ssl);
         if (c.SSL_set_alpn_protos(ssl, if (h2) "\x02h2" else "\x08http/1.1", if (h2) 3 else 9) != 0) return error.ClientAlpnFailed;
-        try tls_helpers.drive_client_handshake(std.testing.io, stream.socket.handle, ssl, bio);
+        try tls_helpers.drive_client_handshake(std.testing.io, stream, ssl, bio);
         try std.testing.expectEqual(if (h2) support.tls.ApplicationProtocol.http2 else support.tls.ApplicationProtocol.http1, support.tls.negotiated_protocol(ssl));
         return .{ .stream = stream, .context = context, .ssl = ssl, .bio = bio };
     }
@@ -626,11 +625,11 @@ const TlsClient = struct {
         c.SSL_free(client.ssl);
         _ = c.BIO_free(client.bio);
         c.SSL_CTX_free(client.context);
-        client.stream.close(std.testing.io);
+        loopback.close(client.stream);
     }
 
     fn send(client: *TlsClient, bytes: []const u8) !void {
-        try tls_helpers.ssl_write_all(std.testing.io, client.stream.socket.handle, client.ssl, client.bio, bytes);
+        try tls_helpers.ssl_write_all(std.testing.io, client.stream, client.ssl, client.bio, bytes);
     }
 
     fn read(client: *TlsClient, output: []u8) !usize {
@@ -639,10 +638,10 @@ const TlsClient = struct {
             if (count > 0) return @intCast(count);
             const result = c.SSL_get_error(client.ssl, count);
             if (result != c.SSL_ERROR_WANT_READ and result != c.SSL_ERROR_WANT_WRITE) return error.ResponseTlsFailed;
-            try tls_helpers.flush_cluster_bio(std.testing.io, client.stream.socket.handle, client.bio);
+            try tls_helpers.flush_cluster_bio(std.testing.io, client.stream, client.bio);
             if (result == c.SSL_ERROR_WANT_WRITE) continue;
             var input: [8192]u8 = undefined;
-            const received = try tls_helpers.read_pattern_socket(client.stream.socket.handle, &input);
+            const received = try tls_helpers.read_pattern_socket(client.stream, &input);
             if (received == 0) return error.ResponseTruncated;
             if (c.BIO_write(client.bio, &input, @intCast(received)) != received) return error.ClientBioFull;
         }
