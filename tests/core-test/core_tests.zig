@@ -1023,7 +1023,7 @@ test "core: timer_failure_visible_at_shutdown" {
     scheduler.active = true;
     scheduler.record_tick_error(error.Unexpected);
     try std.testing.expect(!scheduler.active);
-    try std.testing.expectError(error.TimerFailed, server.shutdown());
+    try std.testing.expectError(error.ShutdownIncomplete, server.shutdown());
 
     var fired = false;
     var node: support.timer_wheel.TimerNode = .{};
@@ -1031,7 +1031,7 @@ test "core: timer_failure_visible_at_shutdown" {
     scheduler.start(&server.loop);
     try std.testing.expect(!scheduler.active);
     try std.testing.expect(scheduler.cancel(&node));
-    try std.testing.expectError(error.TimerFailed, server.shutdown());
+    try std.testing.expectError(error.ShutdownIncomplete, server.shutdown());
 }
 
 test "core: timer_failure_visible_at_shutdown cancellation and reinit" {
@@ -1055,4 +1055,36 @@ test "core: timer_failure_visible_at_shutdown cancellation and reinit" {
     scheduler.record_tick_error(error.Canceled);
     try std.testing.expect(!scheduler.active);
     try server.shutdown();
+}
+
+test "core: failed_scheduler_run_reports_shutdown_incomplete" {
+    const TestApp = support.app.app(1);
+    var server = try TestApp.init(std.testing.io);
+    defer server.deinit();
+    server.scheduler = try timer.Scheduler.init(std.testing.io);
+    server.scheduler.?.record_tick_error(error.Unexpected);
+    server.request_shutdown();
+    try std.testing.expectError(error.ShutdownIncomplete, server.run());
+    try std.testing.expectError(error.ShutdownIncomplete, server.shutdown());
+    try std.testing.expectError(error.ShutdownIncomplete, server.shutdown());
+    server.deinit();
+    try std.testing.expect(server.deinitialized);
+}
+
+// Existing consumers can exhaustively handle both inferred error sets.
+fn check_shutdown_errors(comptime Result: type) void {
+    const Errors = @typeInfo(Result).error_union.error_set;
+    for (@typeInfo(Errors).error_set.error_names.?) |name| {
+        if (std.mem.eql(u8, name, "TimerFailed")) @compileError("TimerFailed breaks exhaustive catches");
+    }
+}
+
+test "core: shutdown_error_compatibility shutdown" {
+    const server: *support.app.app(1) = undefined;
+    comptime check_shutdown_errors(@TypeOf(server.shutdown()));
+}
+
+test "core: shutdown_error_compatibility run" {
+    const server: *support.app.app(1) = undefined;
+    comptime check_shutdown_errors(@TypeOf(server.run()));
 }
