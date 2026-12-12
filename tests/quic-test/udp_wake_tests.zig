@@ -345,11 +345,13 @@ test "udp wake: drain waits for a busy epoll close worker" {
         if (deadline.durationFromNow(std.testing.io).raw.nanoseconds <= 0) break;
         try fixture.tick(1);
     }
-    try std.testing.expect(t.close_started and !t.close_complete);
+    try std.testing.expect(t.close_started);
+    try std.testing.expect(!t.close_complete);
     try std.testing.expect(t.close_completion.state() == .active);
     try std.testing.expect(!t.read_cancel_active);
     try std.testing.expect(!t.is_drained());
-    try std.testing.expect(!t.timer_active and !t.timer_cancel_active);
+    try std.testing.expect(!t.timer_active);
+    try std.testing.expect(!t.timer_cancel_active);
     const fd = xev.udp_fd(t.socket);
     try std.testing.expectEqual(linux.E.SUCCESS, descriptor_status(fd));
     gate.pending.set(std.testing.io);
