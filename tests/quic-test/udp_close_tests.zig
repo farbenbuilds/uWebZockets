@@ -75,7 +75,8 @@ fn exercise_close(pool: ?*xev.ThreadPool, phase: Shutdown) !void {
     try std.testing.expectEqual(1, transport.engine.starts);
     try std.testing.expectEqual(1, transport.engine.cooldowns);
     try std.testing.expectEqual(phase == .processing, transport.engine.stopped_inside);
-    try std.testing.expect(transport.close_started and transport.close_complete);
+    try std.testing.expect(transport.close_started);
+    try std.testing.expect(transport.close_complete);
 
     if (pool == null and xev.backend() == .epoll) {
         try std.testing.expectEqual(linux.E.SUCCESS, fd_status(fd));
