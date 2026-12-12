@@ -277,8 +277,11 @@ toolchain builds the pinned dependencies.
 The native workflows install the pinned Zig release. macOS runs the full
 suite with `zig build test --summary all`. On `windows-2025`, the runtime job
 first runs `zig build test-compile --summary all` in the default mode, then
-`zig build test --summary all --test-timeout 120s`. The timeout applies to
-each Zig test. The job retains its 120-minute limit.
+`zig build test --summary all --test-timeout 120s`. The default build omits
+SQL, so the job then runs
+`zig build test-unit -Dsql=true -Dtest-filter=sql-iocp --summary all --test-timeout 120s`.
+The four IOCP cancellation tests use loopback sockets without a database
+service. The timeout applies to each Zig test. The job retains its 120-minute limit.
 A separate Windows job compiles the safe test and C ABI graph and builds
 the fast static libraries. Both workflows run on pull requests to any
 branch and support manual dispatch. Publish calls them for matching release
