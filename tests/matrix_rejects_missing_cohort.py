@@ -142,6 +142,63 @@ class Matrix(unittest.TestCase):
         self.assertEqual(result.returncode, 0 if valid else 1, result.stderr)
         if valid:
             self.assertIn("tls_cluster_c2048_m8", result.stdout)
+        return result.stdout
+
+    def test_linux_quota_pair(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            left = root / "plaintext_cluster_metadata.txt"
+            right = root / "tls_cluster_metadata.txt"
+            fixture(root, "plaintext-cluster")
+            fixture(root, "tls-cluster")
+            originals = [(path, path.read_text()) for path in (left, right)]
+            for a, b, valid in (
+                ("unknown", "unknown", True),
+                ("unlimited", "unlimited", True),
+                ("unknown", "unlimited", False),
+                ("2.000 cores", "unknown", False),
+                ("2.000 cores", "1.000 cores", False),
+                ("invalid", "invalid", False),
+            ):
+                with self.subTest(a=a, b=b):
+                    for (path, text), value in zip(originals, (a, b), strict=True):
+                        path.write_text(text.replace("2.000 cores", value))
+                    report = self.check(root, valid)
+                    if a == b == "unknown":
+                        self.assertIn("CPU quota unavailable", report)
+            for path, text in originals:
+                path.write_text(text.replace("physical_cores=4", "physical_cores=unknown"))
+            self.check(root, True)
+            left.write_text(originals[0][1])
+            self.check(root, False)
+
+    def test_process_cgroup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            membership = root / "membership"
+            membership.write_text("0::/jobs/worker\n")
+            group = root / "jobs/worker"
+            group.mkdir(parents=True)
+
+            def check(value):
+                output = subprocess.check_output(
+                    ["sh", CHECK.with_name("h2_cpu_quota.sh"), membership, root], text=True
+                )
+                self.assertEqual(output.strip(), value)
+
+            check("unknown")
+            (group / "cpu.max").write_text("max 100000\n")
+            check("unlimited")
+            (group.parent / "cpu.max").write_text("150000 100000\n")
+            check("1.500 cores")
+            (group / "cpu.max").write_text("50000 100000\n")
+            check("0.500 cores")
+            membership.write_text("3:cpu,cpuacct:/worker\n0::/\n")
+            legacy = root / "cpu/worker"
+            legacy.mkdir(parents=True)
+            (legacy / "cpu.cfs_quota_us").write_text("200000\n")
+            (legacy / "cpu.cfs_period_us").write_text("100000\n")
+            check("2.000 cores")
 
     def test_review_evidence(self):
         with tempfile.TemporaryDirectory() as directory:

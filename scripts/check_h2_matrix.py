@@ -287,8 +287,6 @@ def report(root):
                 "hostname",
                 "cpu_model",
                 "nproc",
-                "physical_cores",
-                "cpu_quota",
                 "output_directory",
                 "platform",
                 "kernel",
@@ -298,8 +296,14 @@ def report(root):
                 "h2load_version",
             )
         ]
+        require(all(v and v != "unknown" for v in host), "missing host, backend or toolchain")
+        # These observations can be unavailable, but must still match across runs.
+        cores = meta["physical_cores"]
+        quota = meta["cpu_quota"]
+        host.append("Physical cores unavailable" if cores == "unknown" else f"Physical cores {cores}")
+        host.append("CPU quota unavailable" if quota == "unknown" else f"CPU quota {quota}")
         require(
-            all(v and v != "unknown" for v in host) and identity in (None, host),
+            identity in (None, host),
             "missing or mixed host, backend or toolchain",
         )
         identity = host

@@ -96,33 +96,6 @@ listener_owned()
     fi
 }
 
-cpu_quota()
-{
-    if [ -r /sys/fs/cgroup/cpu.max ]; then
-        quota_line=$(cat /sys/fs/cgroup/cpu.max)
-        set -- $quota_line
-        if [ "${1:-}" = "max" ]; then
-            printf '%s\n' "unlimited"
-        else
-            printf '%s %s\n' "$1" "$2" | awk '{printf "%.3f cores\n", $1 / $2}'
-        fi
-        return
-    fi
-
-    if [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ] && [ -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]; then
-        quota_value=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us)
-        period_value=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us)
-        if [ "$quota_value" -lt 0 ]; then
-            printf '%s\n' "unlimited"
-        else
-            printf '%s %s\n' "$quota_value" "$period_value" | awk '{printf "%.3f cores\n", $1 / $2}'
-        fi
-        return
-    fi
-
-    printf '%s\n' "unknown"
-}
-
 case "$label" in
     '' | *[!a-z0-9_-]*)
         fail "benchmark label must contain only lowercase letters, digits, dashes, or underscores"
@@ -326,7 +299,7 @@ case "$platform" in
         fi
         smt_state=$(cat /sys/devices/system/cpu/smt/active 2>/dev/null || printf 'unknown')
         cpu_governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || printf 'unknown')
-        cpu_quota_value=$(cpu_quota)
+        cpu_quota_value=$(sh "$script_directory/h2_cpu_quota.sh" /proc/self/cgroup /sys/fs/cgroup)
         cpu_observation=process_cpu_seconds
         ;;
 esac
