@@ -1298,11 +1298,20 @@ test "client IOCP deadline wins before queued connect and slot reuse" {
     try std.testing.expect(pending);
     try expired.expect_failure(.timeout);
 
-    // A zero read deadline tears down inside on_connect with a queued read
-    // and a live connect timer. Neither callback may reach the prior request.
+    // The existing timer stays armed through connect. Its next wake observes
+    // the zero read deadline and starts teardown after clearing timer_active.
     var next = DrainCapture{ .owner = &instance };
     try instance.fetch(request, .{ .port = peer.port, .read_timeout_ms = 0 }, &next, DrainCapture.record);
+    const loop = instance.loop.get_xev_loop();
+    while (slot.connect_active) try loop.run(.once);
+    const sending = slot.phase == .sending and slot.read_active and slot.write_active and
+        slot.timer_active and !slot.timer_cancel_active;
+    while (slot.active and slot.phase != .teardown) try loop.run(.once);
+    const timed_out = slot.phase == .teardown and !slot.timer_active and !slot.timer_cancel_active and
+        slot.read_active and slot.read_cancel_active;
     try instance.run();
+    try std.testing.expect(sending);
+    try std.testing.expect(timed_out);
     try next.expect_failure(.timeout);
     try expired.expect_failure(.timeout);
 }
