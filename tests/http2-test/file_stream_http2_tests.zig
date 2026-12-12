@@ -5,7 +5,7 @@ const support = @import("test_support");
 const response = support.http_response;
 const http2 = support.http2;
 const tls_helpers = @import("../transport-test/tls_tests.zig");
-const net = std.Io.net;
+const loopback = @import("../support/loopback.zig");
 
 /// Counts only file effects while preserving the real positional I/O backend.
 const FileIo = struct {
@@ -50,7 +50,7 @@ const TestConnection = struct {
     loop: support.loop.Loop = undefined,
     connection: support.tcp.TcpConnection = undefined,
     listener: support.tcp.TcpServer = undefined,
-    peer: ?net.Stream = null,
+    peer: ?loopback.Handle = null,
     accepted: bool = false,
     bundle: support.tcp.Http2Session.Bundle(.{ .header_block_size = 1024, .request_header_size = 1024, .body_size = 128 }) = .{},
     router_bundle: support.radix.DefaultBundle = .{},
@@ -78,19 +78,18 @@ const TestConnection = struct {
         state.router = try support.radix.Router.init(state.router_bundle.storage());
         state.connection.router = &state.router;
         support.tcp.accept_start(&state.listener, &state.loop);
-        var address = try net.IpAddress.parse("127.0.0.1", try support.tcp.listener_port(&state.listener));
-        state.peer = try address.connect(std.testing.io, .{ .mode = .stream });
+        state.peer = try loopback.connect(try support.tcp.listener_port(&state.listener));
         errdefer {
-            state.peer.?.close(std.testing.io);
+            loopback.close(state.peer.?);
             state.peer = null;
         }
         // Wake deferred accept without waiting for its timeout; teardown discards this byte.
-        try tls_helpers.write_socket_request(std.testing.io, state.peer.?.socket.handle, "x");
+        try tls_helpers.write_socket_request(std.testing.io, state.peer.?, "x");
         var rounds: usize = 0;
         while (!state.accepted and rounds < 8) : (rounds += 1) try state.loop.xev_loop.run(.once);
         if (!state.accepted) return error.FileFixtureAcceptMissing;
         support.tcp.close_server(&state.listener, &state.loop);
-        try support.tcp.set_receive_timeout(state.peer.?.socket.handle, 25);
+        try support.tcp.set_receive_timeout(state.peer.?, 25);
         var handshake: [64]u8 = undefined;
         @memcpy(handshake[0..http2.client_preface.len], http2.client_preface);
         var length: usize = http2.client_preface.len;
@@ -113,7 +112,7 @@ const TestConnection = struct {
         support.tcp.close_server(&state.listener, &state.loop);
         state.loop.xev_loop.run(.until_done) catch @panic("file fixture close did not drain");
         support.tcp.deinit_server(&state.listener);
-        if (state.peer) |peer| peer.close(std.testing.io);
+        if (state.peer) |peer| loopback.close(peer);
         support.loop.deinit(&state.loop);
     }
 };
@@ -172,7 +171,7 @@ fn drain(fixture: *TestConnection, scratch: []u8) !void {
 
 fn capture(fixture: *TestConnection, output: []u8, length: *usize) !void {
     while (length.* < output.len) {
-        const count = tls_helpers.read_pattern_socket(fixture.peer.?.socket.handle, output[length.*..]) catch |err| switch (err) {
+        const count = tls_helpers.read_pattern_socket(fixture.peer.?, output[length.*..]) catch |err| switch (err) {
             error.PatternSocketTimeout => return,
             else => return err,
         };
@@ -646,16 +645,15 @@ const TlsRunner = struct {
 };
 
 const TlsClient = struct {
-    stream: net.Stream,
+    stream: loopback.Handle,
     context: *c.SSL_CTX,
     ssl: *c.SSL,
     bio: *c.BIO,
 
     fn connect(port: u16) !TlsClient {
-        var address = try net.IpAddress.parse("127.0.0.1", port);
-        const stream = try address.connect(std.testing.io, .{ .mode = .stream });
-        errdefer stream.close(std.testing.io);
-        try support.tcp.set_receive_timeout(stream.socket.handle, 5_000);
+        const stream = try loopback.connect(port);
+        errdefer loopback.close(stream);
+        try support.tcp.set_receive_timeout(stream, 5_000);
         const context = try tls_helpers.create_socket_client_context();
         errdefer c.SSL_CTX_free(context);
         const ssl = c.SSL_new(context) orelse return error.ClientSslFailed;
@@ -664,7 +662,7 @@ const TlsClient = struct {
         errdefer _ = c.BIO_free(bio);
         c.SSL_set_connect_state(ssl);
         if (c.SSL_set_alpn_protos(ssl, "\x02h2", 3) != 0) return error.ClientAlpnFailed;
-        try tls_helpers.drive_client_handshake(std.testing.io, stream.socket.handle, ssl, bio);
+        try tls_helpers.drive_client_handshake(std.testing.io, stream, ssl, bio);
         try std.testing.expectEqual(support.tls.ApplicationProtocol.http2, support.tls.negotiated_protocol(ssl));
         return .{ .stream = stream, .context = context, .ssl = ssl, .bio = bio };
     }
@@ -673,11 +671,11 @@ const TlsClient = struct {
         c.SSL_free(client.ssl);
         _ = c.BIO_free(client.bio);
         c.SSL_CTX_free(client.context);
-        client.stream.close(std.testing.io);
+        loopback.close(client.stream);
     }
 
     fn send(client: *TlsClient, bytes: []const u8) !void {
-        try tls_helpers.ssl_write_all(std.testing.io, client.stream.socket.handle, client.ssl, client.bio, bytes);
+        try tls_helpers.ssl_write_all(std.testing.io, client.stream, client.ssl, client.bio, bytes);
     }
 
     fn read(client: *TlsClient, output: []u8) !usize {
@@ -686,10 +684,10 @@ const TlsClient = struct {
             if (count > 0) return @intCast(count);
             const result = c.SSL_get_error(client.ssl, count);
             if (result != c.SSL_ERROR_WANT_READ and result != c.SSL_ERROR_WANT_WRITE) return error.ResponseTlsFailed;
-            try tls_helpers.flush_cluster_bio(std.testing.io, client.stream.socket.handle, client.bio);
+            try tls_helpers.flush_cluster_bio(std.testing.io, client.stream, client.bio);
             if (result == c.SSL_ERROR_WANT_WRITE) continue;
             var input: [8192]u8 = undefined;
-            const received = try tls_helpers.read_pattern_socket(client.stream.socket.handle, &input);
+            const received = try tls_helpers.read_pattern_socket(client.stream, &input);
             if (received == 0) return error.ResponseTruncated;
             if (c.BIO_write(client.bio, &input, @intCast(received)) != received) return error.ClientBioFull;
         }
