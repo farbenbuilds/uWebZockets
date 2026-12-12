@@ -1374,3 +1374,14 @@ test "pmd_windows_caps_alias" {
         try std.testing.expectEqualStrings(msg,try ctx.decompress_message_window(compressed,out[0..msg.len],8));
     }
 }
+
+test "pmd_windows_caps_alias RFC 7692 section 7.2.3.4 final block" {
+    var ctx = try deflate.Context.init(6);
+    defer ctx.deinit();
+    const hello = "\xf3\x48\xcd\xc9\xc9\x07\x00\x00";
+    var out: [5]u8 = undefined;
+    try std.testing.expectEqualStrings("Hello",try ctx.decompress_message_window(hello,&out,15));
+    try std.testing.expectError(error.OutputTooLarge,ctx.decompress_message_window(hello,out[0..4],15));
+    try std.testing.expectError(error.InvalidCompressedData,ctx.decompress_message_window(hello ++ "\x01",&out,15));
+    try std.testing.expectError(error.InvalidCompressedData,ctx.decompress_message_window(hello ++ "\x00",&out,15));
+}
