@@ -1327,3 +1327,50 @@ test "ws: RSV1 continuation frames are rejected after negotiation" {
         std.mem.readInt(u16, write_queue[2..4], .big),
     );
 }
+
+test "opcode_abi_consumer" {
+    const api = support.public_api;
+    const wire = @import("tachyon");
+    try std.testing.expect(api.Opcode == wire.OpCode);
+    for ([_]api.Opcode{ .continuation, .text, .binary, .close, .ping, .pong }, [_]u8{0,1,2,8,9,10}) |op, value| {
+        try std.testing.expectEqual(value, wire.opcode_to_u8(op));
+    }
+}
+
+test "fragmented_masked_ping_utf8" {
+    const Capture = struct {
+        var delivered = false;
+        fn receive(_: *WebSocket, payload: []const u8, op: @import("tachyon").OpCode) void {
+            delivered = op == .text and std.mem.eql(u8, payload, "\xe2\x82\xac");
+        }
+    };
+    var queue: [128]u8 = undefined;
+    var message: [64]u8 = undefined;
+    var conn: TcpConnection = undefined;
+    var ws: WebSocket = undefined;
+    try init_pubsub_socket(&ws, &conn, &queue);
+    conn.ws_message_buffer = &message;
+    ws.behavior.message = Capture.receive;
+    var wire: [64]u8 = undefined;
+    const key = [4]u8{1,2,3,4};
+    var len = try write_masked_client_frame(&wire,.text,"\xe2",false,false,key);
+    len += try write_masked_client_frame(wire[len..],.ping,"p",true,false,key);
+    len += try write_masked_client_frame(wire[len..],.continuation,"\x82\xac",true,false,key);
+    for (wire[0..len]) |*byte| ws.on_data(byte[0..1]);
+    try std.testing.expectEqualStrings("\x8a\x01p", queue[0..3]);
+    try std.testing.expect(Capture.delivered);
+}
+
+test "pmd_windows_caps_alias" {
+    var ctx = try deflate.Context.init(6);
+    defer ctx.deinit();
+    var scratch: [2048]u8 = undefined;
+    var out: [32]u8 = undefined;
+    const msg = "stored block";
+    for (9..16) |bits| {
+        const compressed = try ctx.compress_message_window(msg,&scratch,@intCast(bits));
+        try std.testing.expectError(error.AliasedBuffer,ctx.decompress_message_window(compressed, &scratch,8));
+        try std.testing.expectError(error.OutputTooLarge,ctx.decompress_message_window(compressed,out[0..msg.len-1],8));
+        try std.testing.expectEqualStrings(msg,try ctx.decompress_message_window(compressed,out[0..msg.len],8));
+    }
+}
