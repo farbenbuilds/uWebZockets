@@ -148,6 +148,21 @@ pub fn inject(
     unit_test_step.dependOn(template_checks);
     test_compile_step.dependOn(template_checks);
 
+    const mixed = b.createModule(.{
+        .root_source_file = b.path("tests/c_api/mixed.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    mixed.addImport("tachyon", tachyon);
+    mixed.linkLibrary(library);
+    dependencies.link(mixed);
+    sanitizer.attach(mixed);
+    const consumer = b.addExecutable(.{ .name = "mixed_consumer", .root_module = mixed });
+    const run_mixed = sanitizers.add_run_artifact(b, consumer, sanitizer.run);
+    b.step("test-mixed", "Link Zig Tachyon with the C archive").dependOn(&run_mixed.step);
+    test_step.dependOn(&run_mixed.step);
+    test_compile_step.dependOn(&consumer.step);
+
     add_autobahn_verify(b, target, optimize, test_step, test_compile_step);
     add_c_api_smoke(
         b,
