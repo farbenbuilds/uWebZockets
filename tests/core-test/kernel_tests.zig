@@ -20,12 +20,18 @@ test "kernel: validate_umem accepts page-aligned power-of-two regions" {
     const umem = try std.heap.page_allocator.alignedAlloc(
         u8,
         .fromByteUnits(std.heap.page_size_min),
-        6 * 4096,
+        6 * std.heap.page_size_min,
     );
     defer std.heap.page_allocator.free(umem);
 
-    try std.testing.expectEqual(@as(u32, 12), try transport.validate_umem(umem, 2048));
-    try std.testing.expectEqual(@as(u32, 6), try transport.validate_umem(umem, 4096));
+    const frames_per_page = std.heap.page_size_min / 4096;
+    try std.testing.expectEqual(@as(u32, 12 * frames_per_page), try transport.validate_umem(umem, 2048));
+    try std.testing.expectEqual(@as(u32, 6 * frames_per_page), try transport.validate_umem(umem, 4096));
+    try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(umem[0 .. umem.len - 2048], 2048));
+    // A complete 4 KiB chunk can still be shorter than one platform page.
+    if (std.heap.page_size_min > 4096) {
+        try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(umem[0..4096], 4096));
+    }
     try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(umem, 0));
     try std.testing.expectError(error.InvalidConfiguration, transport.validate_umem(umem, 3000));
 }

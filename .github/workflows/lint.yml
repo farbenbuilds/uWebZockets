@@ -20,22 +20,22 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
 
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
 
-      - name: Ensure ripgrep
+      - name: Ensure ripgrep and PyYAML
         shell: bash
         run: |
-          if ! command -v rg >/dev/null 2>&1; then
+          if ! command -v rg >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import yaml'; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq ripgrep
+            sudo apt-get install -y -qq ripgrep python3-yaml
           fi
 
       - name: Verify the Zig toolchain
@@ -43,6 +43,14 @@ jobs:
 
       - name: Run Zig fmt
         run: zig fmt --check build.zig build.zig.zon builds src examples tests fuzz
+
+      - name: Check action pins and Dependabot coverage
+        run: /usr/bin/python3 scripts/actions_inventory_complete.py
+
+      - name: Check native runtime release gates
+        run: |
+          /usr/bin/python3 scripts/publish_requires_native_runtimes.py
+          /usr/bin/python3 -B scripts/test_publish_requires_native_runtimes.py
 
       - name: Check repository conventions
         run: sh scripts/check_conventions.sh
