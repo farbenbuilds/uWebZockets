@@ -134,3 +134,54 @@ test "iocp-retire: active TCP read" {
 test "iocp-retire: queued TCP write" {
     try check_connection(.write);
 }
+
+/// The callback can synchronously return the slot to a new owner.
+const Reuse = struct {
+    event_loop: *loop.Loop,
+    server: *tcp.TcpServer,
+    conn: tcp.TcpConnection = .{ .socket = undefined },
+    releases: usize = 0,
+
+    fn accepted(socket: xev.TCP, context: ?*anyopaque) void {
+        const state: *Reuse = @ptrCast(@alignCast(context.?));
+        state.conn.socket = socket;
+        state.conn.pool_ptr = state;
+        state.conn.on_close_cb = released;
+        tcp.read_start(&state.conn, state.event_loop);
+        tcp.close_server(state.server, state.event_loop);
+    }
+
+    fn released(context: *anyopaque, conn: *tcp.TcpConnection) void {
+        const state: *Reuse = @ptrCast(@alignCast(context));
+        state.releases += 1;
+        // A second release would consume the new owner's callback.
+        conn.pool_ptr = context;
+        conn.on_close_cb = released;
+    }
+};
+
+test "iocp-retire: closing inside accept disarms the listener and EOF releases once" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var server: tcp.TcpServer = undefined;
+    var state = Reuse{ .event_loop = &event_loop, .server = &server };
+    server = try tcp.init_server("127.0.0.1", 0, Reuse.accepted, &state);
+    defer tcp.deinit_server(&server);
+    const port = try tcp.listener_port(&server);
+    const address = sockaddr.in{
+        .port = std.mem.nativeToBig(u16, port),
+        .addr = std.mem.nativeToBig(u32, 0x7f000001),
+    };
+    const socket = try xev.TCP.init(try std.Io.net.IpAddress.parse("127.0.0.1", port));
+    const fd = xev.tcp_fd(socket);
+    defer tcp.close_socket(fd);
+    if (connect(@intFromPtr(fd), @ptrCast(&address), @sizeOf(sockaddr.in)) != 0) return error.ConnectFailed;
+    if (shutdown(@intFromPtr(fd), 1) != 0) return error.ShutdownFailed;
+    tcp.accept_start(&server, &event_loop);
+    try loop.run(&event_loop);
+    try std.testing.expect(server.close_complete);
+    try std.testing.expect(server.accept_completion.state() == .dead);
+    try std.testing.expectEqual(@as(usize, 1), state.releases);
+}
+
+extern "ws2_32" fn shutdown(socket: usize, how: c_int) callconv(.winapi) c_int;
