@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
 set -eu
+export LC_ALL=C
 
 script_directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck disable=SC1091
@@ -71,27 +72,27 @@ sha256_file()
     fi
 }
 
-listener_lines()
-{
-    if [ "$listener_tool" = "ss" ]; then
-        ss -H -ltnp "sport = :$1" 2>/dev/null || true
-    else
-        lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null || true
-    fi
-}
-
 listener_present()
 {
-    listener_lines "$1" | grep -q .
+    if [ "$listener_tool" = "ss" ]; then
+        listeners=$(ss -H -ltnp "sport = :$1") || fail "ss could not inspect TCP port $1"
+    else
+        # lsof returns 1 with no output when the selection is empty.
+        listeners=$(lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>&1) || {
+            [ "$?" -eq 1 ] && [ -z "$listeners" ] || fail "lsof could not inspect TCP port $1: $listeners"
+        }
+    fi
+    [ -n "$listeners" ]
 }
 
 listener_owned()
 {
     if [ "$listener_tool" = "ss" ]; then
-        ss -H -ltnp "sport = :$target_port" 2>/dev/null | grep -Fq "pid=$server_pid,"
+        ss -H -ltnp "sport = :$target_port" >"$listener_file" || return 1
+        grep -Fq "pid=$server_pid," "$listener_file"
     else
-        lsof -nP -iTCP:"$target_port" -sTCP:LISTEN -a -p "$server_pid" 2>/dev/null |
-            grep -q .
+        lsof -nP -iTCP:"$target_port" -sTCP:LISTEN -a -p "$server_pid" >"$listener_file" || return 1
+        awk -v pid="$server_pid" '$2 == pid { owned = 1 } END { exit !owned }' "$listener_file"
     fi
 }
 
@@ -235,6 +236,7 @@ if [ "$max_clients" -lt "$peak_connections" ]; then
 fi
 mkdir -p "$output_directory"
 metadata_file="$output_directory/${label}_metadata.txt"
+listener_file="$output_directory/${label}_listener.txt"
 server_log="$output_directory/${label}_server.log"
 expected_body="$output_directory/${label}_expected_body.bin"
 cpu_file="$output_directory/${label}_cpu_rss.tsv"
@@ -336,7 +338,7 @@ esac
     printf 'mode=%s\n' "$mode"
     printf 'server_binary=%s\n' "$server_binary"
     printf 'server_command=%s\n' "$server_binary"
-    printf 'hostname=%s\n' "$(hostname 2>/dev/null || printf 'unknown')"
+    printf 'hostname=%s\n' "$(uname -n 2>/dev/null || printf 'unknown')"
     printf 'h2load_version=%s\n' "$h2load_version_line"
     printf 'h2load_extra_args=%s\n' "$extra_args"
     printf 'zig_version=%s\n' "$(zig version 2>/dev/null || printf 'unknown')"
@@ -352,6 +354,9 @@ esac
     printf 'memlock_kb=%s\n' "$(ulimit -l 2>/dev/null || printf 'unknown')"
     printf 'open_files=%s\n' "$fd_limit"
     printf 'open_files_required=%s\n' "$required_fds"
+    printf 'platform=%s\n' "$platform"
+    printf 'threads=%s\n' "$H2LOAD_THREADS"
+    printf 'requests=%s\n' "$H2LOAD_REQUESTS"
     printf 'listener_port=%s\n' "$target_port"
     printf 'listener_tool=%s\n' "$listener_tool"
     printf 'git_revision=%s\n' "$(git -C "$script_directory/.." rev-parse HEAD 2>/dev/null || printf 'unknown')"
@@ -567,7 +572,7 @@ fi
 
 "$server_binary" >"$server_log" 2>&1 &
 server_pid=$!
-start_sampler
+printf 'server_pid=%s\n' "$server_pid" >>"$metadata_file"
 
 ready=false
 attempt=0
@@ -598,6 +603,7 @@ if ! listener_owned; then
     fail "server pid $server_pid does not own the listener on TCP port $target_port"
 fi
 check_server_log readiness
+start_sampler
 
 if ! backend=$(detect_backend); then
     record_failure
@@ -621,16 +627,16 @@ if [ "$mode" = "plaintext-cluster" ]; then
 fi
 body_file="$output_directory/${label}_body.bin"
 # shellcheck disable=SC2086
-if ! curl_http_version=$(curl --silent --show-error --fail $curl_args \
-    "$curl_http2_args" --output "$body_file" --write-out '%{http_version}' "$url"); then
+if ! curl_http_version=$(curl --disable --noproxy '*' --silent --show-error --fail $curl_args \
+    "$curl_http2_args" --output "$body_file" --write-out '%{http_version} %{http_code}' "$url"); then
     record_failure
     fail "response body check failed"
 fi
 case "$curl_http_version" in
-    2 | 2.0) ;;
+    "2 200" | "2.0 200") ;;
     *)
         record_failure
-        fail "response body check negotiated HTTP/$curl_http_version instead of HTTP/2"
+        fail "response body check negotiated HTTP/$curl_http_version instead of HTTP/2 200"
         ;;
 esac
 if ! cmp -s "$body_file" "$expected_body"; then
@@ -826,6 +832,10 @@ fi
 if ! shutdown_server; then
     fail "benchmark server did not shut down cleanly; see $failure_file"
 fi
+if listener_present "$target_port"; then
+    fail "listener still present after shutdown on TCP port $target_port"
+fi
+printf 'listener_released=yes\n' >>"$metadata_file"
 check_server_log shutdown
 printf 'server_log_shutdown=clean\n' >>"$metadata_file"
 printf '%s' "$cohort_medians"

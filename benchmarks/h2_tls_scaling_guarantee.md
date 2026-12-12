@@ -180,6 +180,34 @@ runner refuses an unknown backend, writes the per-cohort medians to
 the final shutdown scan, and keeps platform-specific CPU observations in the
 schema-version-2 sampler TSV.
 
+## Paired matrix evidence
+
+After integrating the timer and libxev changes, manually dispatch the
+`H2 matrix` workflow on the integrated ref. Verify both jobs ran at the
+intended commit. Each job builds once and runs plaintext then TLS on the
+same runner with four unpinned workers and 2,048 client slots. Keep each
+host and backend separate. Hosted runs characterize the observed machine
+and workload only. A failed job's diagnostics cannot fill a table.
+
+To reproduce on a clean native Linux or macOS checkout, provide the listener
+tools above and at least 2,176 open files per process. Use a fresh absolute
+output path outside the checkout. The wrapper generates a temporary local CA
+and leaf for loopback and removes the private keys on exit.
+
+```sh
+nix develop "path:." -c nix shell --no-update-lock-file --inputs-from "path:." \
+  nixpkgs#nghttp2 nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
+  -c sh scripts/run_h2_matrix.sh /tmp/h2-pair
+```
+
+Download each successful artifact into a separate directory or use the
+local `/tmp/h2-pair/results`. Check `manifest.sha256` against `README.md`,
+then compare the SHA-256 of `raw.tar.gz` with the digest in that README.
+Extract the verified archive beside the README to follow its sample links.
+With Python 3.11 or newer, run `python3 scripts/check_h2_matrix.py /path/to/raw`
+to validate both modes and regenerate the table. The deterministic regression
+command is `python3 tests/matrix_rejects_missing_cohort.py`.
+
 ## Committed artifact policy
 
 The runner writes one file per sample for local analysis. Do not commit those
