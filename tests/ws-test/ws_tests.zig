@@ -1609,3 +1609,26 @@ test "deflate: full window fits exact scratch and resets for a fresh peer after 
         try std.testing.expectEqualSlices(u8, message[0..len], decoded);
     }
 }
+
+test "deflate: teardown accepts released streams and rejects inconsistent state" {
+    const c = @import("c");
+    var stream = std.mem.zeroes(c.z_stream);
+    try std.testing.expectEqual(c.Z_OK, c.deflateInit2(&stream, 6, c.Z_DEFLATED, -15, 5, c.Z_DEFAULT_STRATEGY));
+    const unused = c.deflateEnd(&stream);
+    try std.testing.expectEqual(c.Z_OK, unused);
+    try std.testing.expect(deflate.encoder_released(unused));
+
+    try std.testing.expectEqual(c.Z_OK, c.deflateInit2(&stream, 6, c.Z_DEFLATED, -15, 5, c.Z_DEFAULT_STRATEGY));
+    var output: [32]u8 = undefined;
+    stream.next_out = &output;
+    stream.avail_out = output.len;
+    const flushed = c.deflate(&stream, c.Z_SYNC_FLUSH);
+    const unfinished = c.deflateEnd(&stream);
+    try std.testing.expectEqual(c.Z_OK, flushed);
+    try std.testing.expectEqual(c.Z_DATA_ERROR, unfinished);
+    try std.testing.expect(deflate.encoder_released(unfinished));
+
+    const invalid = c.deflateEnd(&stream);
+    try std.testing.expectEqual(c.Z_STREAM_ERROR, invalid);
+    try std.testing.expect(!deflate.encoder_released(invalid));
+}

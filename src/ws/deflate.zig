@@ -17,6 +17,11 @@ fn overlaps(a: []const u8, b: []const u8) bool {
         @intFromPtr(b.ptr) < @intFromPtr(a.ptr) + a.len;
 }
 
+/// Sync flush leaves a non-final stream. zlib frees it and reports Z_DATA_ERROR.
+pub fn encoder_released(status: c_int) bool {
+    return status == c.Z_OK or status == c.Z_DATA_ERROR;
+}
+
 /// Separate codec storage stays at a stable address when the app moves.
 const Storage = struct {
     decoder: tachyon.InflaterStorage,
@@ -38,7 +43,11 @@ const Storage = struct {
     }
 
     fn end_encoders(self: *Storage, count: usize) void {
-        for (self.encoders[0..count]) |*stream| _ = c.deflateEnd(stream);
+        for (self.encoders[0..count]) |*stream| {
+            const status = c.deflateEnd(stream);
+            if (!encoder_released(status))
+                std.log.scoped(.ws).err("deflateEnd failed with status {d}", .{status});
+        }
     }
 };
 
