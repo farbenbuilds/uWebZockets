@@ -61,6 +61,16 @@ jobs:
     needs: metadata
     uses: ./.github/workflows/oss_fuzz.yml
 
+  windows:
+    needs: metadata
+    if: needs.metadata.outputs.release == 'true'
+    uses: ./.github/workflows/windows.yml
+
+  macos:
+    needs: metadata
+    if: needs.metadata.outputs.release == 'true'
+    uses: ./.github/workflows/macos.yml
+
   nix_package:
     name: Build the locked Nix package
     needs: metadata
@@ -189,6 +199,8 @@ jobs:
       - h1spec
       - http3
       - oss_fuzz
+      - windows
+      - macos
       - nix_package
       - verify
     if: needs.metadata.outputs.release == 'true'

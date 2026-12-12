@@ -47,6 +47,9 @@ jobs:
       - name: Check action pins and Dependabot coverage
         run: /usr/bin/python3 scripts/actions_inventory_complete.py
 
+      - name: Check native runtime release gates
+        run: /usr/bin/python3 scripts/publish_requires_native_runtimes.py
+
       - name: Check repository conventions
         run: sh scripts/check_conventions.sh
 
