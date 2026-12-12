@@ -54,10 +54,7 @@ const Fixture = struct {
     expired_with_cancel_pending: bool = false,
 
     fn init(router: *const Router) !Fixture {
-        var loop = if (try select_backend())
-            support.loop.Loop{ .xev_loop = try xev.Loop.init(.{ .entries = 256 }) }
-        else
-            try support.loop.init();
+        var loop = try init_loop();
         errdefer support.loop.deinit(&loop);
         return .{
             .transport = try Transport.init(@ptrFromInt(1), router, "127.0.0.1", 0),
@@ -84,9 +81,12 @@ const Fixture = struct {
 
     fn drain(fixture: *Fixture) !void {
         fixture.transport.shutdown();
-        for (0..attempts) |_| {
-            if (fixture.transport.is_drained()) break;
+        const deadline = watchdog.toTimestamp(std.testing.io).?;
+        while (!fixture.transport.is_drained()) {
+            if (deadline.durationFromNow(std.testing.io).raw.nanoseconds <= 0) break;
             try fixture.tick(1);
+            // A pooled close needs worker time even if no loop events are ready.
+            if (!fixture.transport.is_drained()) try std.Io.sleep(std.testing.io, .fromMicroseconds(100), .awake);
         }
         try std.testing.expect(fixture.transport.is_drained());
         try std.testing.expect(!fixture.transport.timer_active);
@@ -100,22 +100,35 @@ const Fixture = struct {
     }
 };
 
-fn select_backend() !bool {
+fn init_loop() !support.loop.Loop {
     const requested = std.testing.environ.getAlloc(std.testing.allocator, "UWZ_UDP_WAKE_BACKEND") catch |err| switch (err) {
-        error.EnvironmentVariableMissing => return false,
+        error.EnvironmentVariableMissing => return support.loop.init(),
         else => return err,
     };
     defer std.testing.allocator.free(requested);
     if (comptime !xev.dynamic) return error.DynamicBackendRequired;
-    if (std.mem.eql(u8, requested, "epoll")) {
-        if (!xev.prefer(.epoll)) return error.RequestedBackendUnavailable;
-        return true;
-    }
-    if (std.mem.eql(u8, requested, "io_uring")) {
-        if (!xev.prefer(.io_uring)) return error.RequestedBackendUnavailable;
-        return true;
-    }
-    return error.InvalidRequestedBackend;
+    const backend: xev.Backend = if (std.mem.eql(u8, requested, "epoll"))
+        .epoll
+    else if (std.mem.eql(u8, requested, "io_uring"))
+        .io_uring
+    else
+        return error.InvalidRequestedBackend;
+    // Forced runs are isolated. Normal loop initialization could re-detect.
+    if (!xev.prefer(backend)) return error.RequestedBackendUnavailable;
+    try std.testing.expectEqual(backend, xev.backend());
+
+    // support.loop.deinit joins and frees the pool after the fixture moves.
+    const pool = if (backend == .epoll) try std.heap.page_allocator.create(xev.ThreadPool) else null;
+    if (pool) |worker| worker.* = xev.ThreadPool.init(.{ .max_threads = 1 });
+    errdefer if (pool) |worker| {
+        worker.shutdown();
+        worker.deinit();
+        std.heap.page_allocator.destroy(worker);
+    };
+    return .{
+        .xev_loop = try xev.Loop.init(.{ .entries = 256, .thread_pool = pool }),
+        .thread_pool = pool,
+    };
 }
 
 fn request_inside_engine(context: *anyopaque) void {
@@ -261,4 +274,86 @@ test "udp wake: expired io_uring timer retires before its outstanding cancel is 
     try std.testing.expect(fixture.expired_with_cancel_pending);
     try fixture.tick(32);
     try std.testing.expectEqual(@as(usize, 1), fixture.transport.engine.processes);
+}
+
+const linux = std.os.linux;
+
+fn descriptor_status(fd: xev.SocketFd) linux.E {
+    return linux.errno(linux.fcntl(fd, linux.F.GETFD, 0));
+}
+
+test "udp wake: isolated backend closes the started socket" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    // Only the filtered backend process can exclude unrelated descriptor reuse.
+    if (!try std.testing.environ.contains(std.testing.allocator, "UWZ_UDP_WAKE_BACKEND")) return error.SkipZigTest;
+    var bundle = support.radix.DefaultBundle{};
+    var router = try Router.init(bundle.storage());
+    const fd = blk: {
+        var fixture = try Fixture.init(&router);
+        defer fixture.deinit();
+        try fixture.start();
+        const fd = xev.udp_fd(fixture.transport.socket);
+        try std.testing.expectEqual(linux.E.SUCCESS, descriptor_status(fd));
+        break :blk fd;
+    };
+    try std.testing.expectEqual(linux.E.BADF, descriptor_status(fd));
+}
+
+const WorkerGate = struct {
+    task: xev.ThreadPool.Task = .{ .callback = hold },
+    entered: std.Io.Event = .unset,
+    pending: std.Io.Event = .unset,
+    abort: std.Io.Event = .unset,
+    released: std.Io.Event = .unset,
+
+    fn hold(task: *xev.ThreadPool.Task) void {
+        const gate: *WorkerGate = @fieldParentPtr("task", task);
+        gate.entered.set(std.testing.io);
+        // Only a normal timeout after pending can satisfy the release assertion.
+        gate.pending.waitTimeout(std.testing.io, watchdog) catch return;
+        // Emulate a busy worker. Release independently even if drain blocks.
+        gate.abort.waitTimeout(std.testing.io, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch |err| {
+            if (err == error.Timeout) gate.released.set(std.testing.io);
+        };
+    }
+};
+
+const watchdog: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } };
+
+test "udp wake: drain waits for a busy epoll close worker" {
+    if (comptime builtin.os.tag != .linux or !xev.dynamic) return error.SkipZigTest;
+    if (!try std.testing.environ.contains(std.testing.allocator, "UWZ_UDP_WAKE_BACKEND")) return error.SkipZigTest;
+    var bundle = support.radix.DefaultBundle{};
+    var router = try Router.init(bundle.storage());
+    var gate = WorkerGate{};
+    var fixture = try Fixture.init(&router);
+    defer fixture.deinit();
+    if (xev.backend() != .epoll) return error.SkipZigTest;
+    const pool = fixture.loop.thread_pool orelse return error.MissingThreadPool;
+    try std.testing.expectEqual(1, pool.max_threads);
+    defer {
+        gate.abort.set(std.testing.io);
+        gate.pending.set(std.testing.io);
+    }
+    pool.schedule(xev.ThreadPool.Batch.from(&gate.task));
+    try gate.entered.waitTimeout(std.testing.io, watchdog);
+    try fixture.start();
+    fixture.transport.shutdown();
+    const t = &fixture.transport;
+    const deadline = watchdog.toTimestamp(std.testing.io).?;
+    while (t.timer_active or t.timer_cancel_active or t.read_cancel_active) {
+        if (deadline.durationFromNow(std.testing.io).raw.nanoseconds <= 0) break;
+        try fixture.tick(1);
+    }
+    try std.testing.expect(t.close_started and !t.close_complete);
+    try std.testing.expect(t.close_completion.state() == .active);
+    try std.testing.expect(!t.read_cancel_active);
+    try std.testing.expect(!t.is_drained());
+    try std.testing.expect(!t.timer_active and !t.timer_cancel_active);
+    const fd = xev.udp_fd(t.socket);
+    try std.testing.expectEqual(linux.E.SUCCESS, descriptor_status(fd));
+    gate.pending.set(std.testing.io);
+    try fixture.drain();
+    try std.testing.expect(gate.released.isSet());
+    try std.testing.expectEqual(linux.E.BADF, descriptor_status(fd));
 }
