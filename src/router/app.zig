@@ -70,6 +70,41 @@ pub const http3_available = quic.available;
 /// Startup policy for `App.cluster` worker groups.
 pub const ClusterOptions = cluster_module.ClusterOptions;
 
+/// Borrowed for the duration of application startup.
+pub const CertificatePaths = struct {
+    certificate: [:0]const u8,
+    private_key: [:0]const u8,
+};
+
+/// Default configuration startup modes shared by Zig and the C ABI.
+pub const CreateMode = enum {
+    plain,
+    tls,
+    http3,
+    tls_ephemeral,
+    http3_ephemeral,
+};
+
+/// Build directly in the owner's storage. On failure the storage is uninitialized.
+/// The mode is comptime so each constructor retains its own error set.
+pub fn init_in_place(
+    comptime AppType: type,
+    instance: *AppType,
+    io: std.Io,
+    comptime mode: CreateMode,
+    paths: if (mode == .tls or mode == .http3) CertificatePaths else void,
+) !void {
+    try AppType.init_configured_into(instance, io, std.heap.page_allocator, AppType.default_config);
+    errdefer instance.deinit();
+    switch (mode) {
+        .plain => {},
+        .tls => instance.tls_ctx = try TlsContext.init(paths.certificate, paths.private_key),
+        .http3 => try instance.enable_http3(paths.certificate, paths.private_key),
+        .tls_ephemeral => instance.tls_ctx = try TlsContext.init_ephemeral(.{}),
+        .http3_ephemeral => try instance.enable_http3_ephemeral(),
+    }
+}
+
 /// Releases any configured App after its loop and all borrowers have drained.
 /// A prior scheduler failure affects shutdown health, not storage ownership.
 pub fn deinit_checked(comptime AppType: type, self: *AppType) !void {
@@ -297,7 +332,9 @@ pub fn configured_app_with_route_params(
 
         /// Initializes a plaintext application and its single fixed-capacity slab.
         pub fn init(io: std.Io) !Self {
-            return init_configured(io, std.heap.page_allocator, default_config);
+            var instance: Self = undefined;
+            try init_in_place(Self, &instance, io, .plain, {});
+            return instance;
         }
 
         /// Allocates the whole startup slab once, then initializes from it.
@@ -310,13 +347,24 @@ pub fn configured_app_with_route_params(
             allocator: std.mem.Allocator,
             comptime config: config_module.ServerConfig,
         ) !Self {
+            var instance: Self = undefined;
+            try init_configured_into(&instance, io, allocator, config);
+            return instance;
+        }
+
+        fn init_configured_into(
+            instance: *Self,
+            io: std.Io,
+            allocator: std.mem.Allocator,
+            comptime config: config_module.ServerConfig,
+        ) !void {
             const total = try config_module.required_bytes(config);
             const alignment = comptime std.mem.Alignment.fromByteUnits(
                 config.required_alignment(),
             );
             const slab = try allocator.alignedAlloc(u8, alignment, total);
             errdefer allocator.free(slab);
-            return init_from_slab(io, allocator, slab, config);
+            try init_from_slab_into(instance, io, allocator, slab, config);
         }
 
         /// Initializes from caller-provided storage; ownership transfers on success.
@@ -331,6 +379,19 @@ pub fn configured_app_with_route_params(
             memory: anytype,
             comptime config: config_module.ServerConfig,
         ) !Self {
+            var instance: Self = undefined;
+            try init_from_slab_into(&instance, io, allocator, memory, config);
+            return instance;
+        }
+
+        /// Preserve the caller's byte slice or array pointer alignment for release.
+        fn init_from_slab_into(
+            instance: *Self,
+            io: std.Io,
+            allocator: std.mem.Allocator,
+            memory: anytype,
+            comptime config: config_module.ServerConfig,
+        ) !void {
             const slab: []u8 = memory;
             const pointer = @typeInfo(@TypeOf(memory)).pointer;
             // The connection setup path slices regions with type-level
@@ -391,7 +452,7 @@ pub fn configured_app_with_route_params(
 
             const pool = try Pool.from_slices(layout.pool_storage, layout.freelist);
 
-            var instance = Self{
+            instance.* = .{
                 .io = io,
                 .worker_config = config,
                 .loop = loop,
@@ -480,7 +541,6 @@ pub fn configured_app_with_route_params(
             if (config.observability and ebpf_module.available()) {
                 instance.ebpf_map_fd = ebpf_module.open_pinned(ebpf_map_path) catch -1;
             }
-            return instance;
         }
 
         /// Initializes an HTTPS application from NUL-terminated certificate paths.
@@ -488,9 +548,11 @@ pub fn configured_app_with_route_params(
         /// Use `init_https_ephemeral` for local development when no
         /// certificate files exist.
         pub fn init_https(io: std.Io, cert_path: [:0]const u8, key_path: [:0]const u8) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            instance.tls_ctx = try TlsContext.init(cert_path, key_path);
+            var instance: Self = undefined;
+            try init_in_place(Self, &instance, io, .tls, .{
+                .certificate = cert_path,
+                .private_key = key_path,
+            });
             return instance;
         }
 
@@ -520,9 +582,11 @@ pub fn configured_app_with_route_params(
         /// Use `init_http3_ephemeral` for local development when no
         /// certificate files exist.
         pub fn init_http3(io: std.Io, cert_path: [:0]const u8, key_path: [:0]const u8) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            try instance.enable_http3(cert_path, key_path);
+            var instance: Self = undefined;
+            try init_in_place(Self, &instance, io, .http3, .{
+                .certificate = cert_path,
+                .private_key = key_path,
+            });
             return instance;
         }
 
@@ -543,18 +607,16 @@ pub fn configured_app_with_route_params(
         /// Use this for local development and tests when no certificate files
         /// exist; production deployments must pass real paths to `init_https`.
         pub fn init_https_ephemeral(io: std.Io) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            instance.tls_ctx = try TlsContext.init_ephemeral(.{});
+            var instance: Self = undefined;
+            try init_in_place(Self, &instance, io, .tls_ephemeral, {});
             return instance;
         }
 
         /// Initializes a dual HTTPS and HTTP/3 application with in-memory
         /// self-signed certificates for `localhost`, `127.0.0.1`, and `::1`.
         pub fn init_http3_ephemeral(io: std.Io) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            try instance.enable_http3_ephemeral();
+            var instance: Self = undefined;
+            try init_in_place(Self, &instance, io, .http3_ephemeral, {});
             return instance;
         }
 

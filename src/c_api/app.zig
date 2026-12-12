@@ -289,7 +289,7 @@ pub export fn uwz_app_publish(
 }
 
 fn create_app(
-    mode: CreateMode,
+    comptime mode: CreateMode,
     certificate_path: [*c]const u8,
     private_key_path: [*c]const u8,
     out_app: ?*?*anyopaque,
@@ -304,24 +304,20 @@ fn create_app(
     app.middleware = @as([max_c_middleware]CMiddlewareEntry, @splat(.{}));
     app.middleware_count = 0;
 
-    app.app = switch (mode) {
-        .plain => App.init(app.threaded.io()),
-        .tls_ephemeral => App.init_https_ephemeral(app.threaded.io()),
-        .http3_ephemeral => App.init_http3_ephemeral(app.threaded.io()),
-        .tls, .http3 => init: {
-            if (certificate_path == null or private_key_path == null) {
-                app.threaded.deinit();
-                std.heap.page_allocator.destroy(app);
-                return invalid_argument;
-            }
-            const certificate: [*:0]const u8 = @ptrCast(certificate_path);
-            const private_key: [*:0]const u8 = @ptrCast(private_key_path);
-            break :init if (mode == .tls)
-                App.init_https(app.threaded.io(), std.mem.span(certificate), std.mem.span(private_key))
-            else
-                App.init_http3(app.threaded.io(), std.mem.span(certificate), std.mem.span(private_key));
-        },
-    } catch |err| {
+    const paths = if (mode == .tls or mode == .http3) init: {
+        if (certificate_path == null or private_key_path == null) {
+            app.threaded.deinit();
+            std.heap.page_allocator.destroy(app);
+            return invalid_argument;
+        }
+        const certificate: [*:0]const u8 = @ptrCast(certificate_path);
+        const private_key: [*:0]const u8 = @ptrCast(private_key_path);
+        break :init app_module.CertificatePaths{
+            .certificate = std.mem.span(certificate),
+            .private_key = std.mem.span(private_key),
+        };
+    } else {};
+    app_module.init_in_place(App, &app.app, app.threaded.io(), mode, paths) catch |err| {
         app.threaded.deinit();
         std.heap.page_allocator.destroy(app);
         return errors.map_error(err);
