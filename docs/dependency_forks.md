@@ -79,6 +79,22 @@ one `tests/CMakeLists.txt` registration for the new ATTQ regression test, which
 the Zig build does not read; source list changes join only when `uwz/main`
 advances.
 
+The reviewed lsquic `master` mirror advances from 4.12.1 to 4.13.0 at
+`76b653025b6789f51cea724cd373480ecb5cea94`. The six commits in
+`09c914f..76b6530` correct the QUIC v2 Retry packet type, remove draft ID-27
+(including its TLS context and transport parameters), bound HTTP/3 control
+varints to the frame payload, preserve ECN reductions in BBRv3's saved window,
+start CUBIC epochs at the current window, and release 4.13.0. Review covered
+enum changes and engine cleanup on context generation failure.
+
+The library build list, GitHub workflows, submodules, binaries, licenses and
+platform backends are unchanged. Windows examples add bcrypt. AppVeyor builds
+only ssl and crypto from BoringSSL, propagates failures and fetches getopt-win32
+from a pinned vcpkg commit without a separate archive digest. The inherited
+`docs/draft-ietf-ccwg-bbr-06.txt` matches its recorded SHA-256 only after
+excluding the first copyright line. The mirror update leaves the Zig build,
+integration pin and patch ledger unchanged.
+
 Exact live equality is required at release and by the weekly
 `Dependency Mirrors` workflow:
 
@@ -238,9 +254,9 @@ the durable answer to why a fork diverges.
 ### lsquic security backports for 2.5.0
 
 The pin retains the 4.10.2 base and LSQ-001 and LSQ-002. The reviewed
-read-only mirror head is upstream 4.12.1, commit
-`09c914f499f7e926ae06276e3b0785cc4bb5a37c`. The protected mirror must resolve to
-that head and the protected integration branch must contain the pin for the
+mirror at the time of these backports was upstream 4.12.1, commit
+`09c914f499f7e926ae06276e3b0785cc4bb5a37c`. The protected mirror must match
+the current record and the protected integration branch must contain the pin for the
 online release gate. [Upstream release](https://github.com/litespeedtech/lsquic/releases/tag/v4.12.1)
 
 | ID | Integration commit | Invariant |
