@@ -10,13 +10,23 @@ This page is the canonical rule for maintaining downstream forks of libxev,
 lsquic, and h1spec. It replaces local patch overlays and the assumption that a
 downstream fix must wait for an upstream release.
 
-## Dependency pins for 2.5.0
+## Dependency pins for 2.5.5 (unreleased)
 
-| Dependency | Upstream | Maintained fork | Mirror branch | Integration branch | Pinned commit |
-| --- | --- | --- | --- | --- | --- |
-| libxev | `mitchellh/libxev` | `farbenbuilds/libxev` | `main` | `uwz/zig-0.17` | `b2b9304825fc8fe3c42a32d5308a554633bc8abf` |
-| lsquic | `litespeedtech/lsquic` | `farbenbuilds/lsquic` | `master` | `uwz/main` | `e09014948172e96666c9f7a450bfcdfde834d7bb` |
-| h1spec | `uNetworking/h1spec` | `farbenbuilds/h1spec` | `main` | `uwz/main` | `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` |
+| Dependency | Upstream | Maintained fork | Mirror branch | Integration branch | Upstream base | Pinned commit |
+| --- | --- | --- | --- | --- | --- | --- |
+| libxev | `mitchellh/libxev` | `farbenbuilds/libxev` | `main` | `uwz/zig-0.17` | `451a2bc03644c2b70fb28a808313d12989bfa8e3` | `a8090ddf385af40c05c1d24c202646eaeed23ec8` |
+| lsquic | `litespeedtech/lsquic` | `farbenbuilds/lsquic` | `master` | `uwz/main` | `76b653025b6789f51cea724cd373480ecb5cea94` | `8882961f65a9dfa06f187b54ad85a63ed57ae326` |
+| h1spec | `uNetworking/h1spec` | `farbenbuilds/h1spec` | `main` | `uwz/main` | `f0a5650a20c575fbea0f7179a3a9cfa50f20ba6e` | `5bb6be495c8e23e990fd9758add91762ce410a68` |
+
+The lsquic base is 4.13.0. Tachyon is a separate Zig dependency outside
+the three-fork ledger. See [third-party notices](../THIRD_PARTY_NOTICES.md)
+for licenses and the Tachyon revision.
+
+| Package | Zig hash | Nix source hash |
+| --- | --- | --- |
+| tachyon | `tachyon-0.1.6-YdCJDqpCBQAdLMd__87m-joNY_bQbNKB_HSfY_kRLBQL` | `sha256-To4BfHkk+qg5EOBO6nFURbXNDsXgQ9Ctv0+J12R814c=` |
+| lsquic | `N-V-__8AAM6TdAA3jJueByCGZu8PsHHydVIad496J2Fhc--L` | `sha256-lCLPZ8DC3An5EeHRzLOeYyWb87Nqr6KAB8UNDzW7DMo=` |
+| libxev | `libxev-0.0.0-86vtc4xnFQBJRXrobncsVSvXd3lPil3HKqXrFoI-J5Qa` | `sha256-taFF4AJarS1o+hRLgSNIXe19NSHL6Eqfd8uQTaJ9yyU=` |
 
 - `build.zig.zon` pins the libxev and lsquic fork commits. All four dependency
   views must agree on URL, revision, Zig package hash, and Nix hash.
@@ -30,15 +40,15 @@ downstream fix must wait for an upstream release.
   until the maintained fork publishes the complete draft-16 server surface and
   a compatible client gate passes; `SECURITY.md` keeps the "not live"
   statement until then.
-- The pinned h1spec tree still has no license notice. The previous MIT
-  attribution is unverified; the release owner must resolve it before
-  publication ([THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)).
+- The release owner approved keeping the h1spec gitlink for tests and
+  excluding its source from 2.5.5 distribution. The tree lacks a license
+  notice. The approval is limited to this test-only exclusion.
 - Earlier releases pinned XEV-003, XEV-004, and XEV-005 on `uwz/zig-0.16`
   at `c49f6dfb83038c146232472c063e4b2681d098d8`. They repair the kqueue rearm
   state, duplicate completion queueing, nested-submit dispatch, pending-delete
-  flush, and active-count accounting. The 2.1.6 scheduler keeps its
-  second-boundary guard until a separate fork patch normalizes libxev timer
-  timespecs. See [libxev_kqueue_findings.md](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings).
+  flush, and active-count accounting. The 2.1.6 scheduler shortened ticks near a
+  second boundary. XEV-006 now normalizes deadlines in the fork.
+  See [libxev_kqueue_findings.md](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings).
 
 ## Mirror validation in CI
 
@@ -92,8 +102,12 @@ platform backends are unchanged. Windows examples add bcrypt. AppVeyor builds
 only ssl and crypto from BoringSSL, propagates failures and fetches getopt-win32
 from a pinned vcpkg commit without a separate archive digest. The inherited
 `docs/draft-ietf-ccwg-bbr-06.txt` matches its recorded SHA-256 only after
-excluding the first copyright line. The mirror update leaves the Zig build,
-integration pin and patch ledger unchanged.
+excluding the first copyright line. The mirror update alone left the Zig build,
+integration pin and patch ledger unchanged. The subsequent integration merge
+`fa05c7606725b2acac3269f78fd0fc212747c70d` refreshed the generated
+version table without draft 27. The Zig source list replaces
+`lsquic_adaptive_cc.c` with `lsquic_bbr3.c`. The engine selects
+`LSQUIC_CC_BBR` (BBRv1) with pacing and retains the default BBRv3 loss mode.
 
 Exact live equality is required at release and by the weekly
 `Dependency Mirrors` workflow:
@@ -235,25 +249,62 @@ ledger row and a `uwz` commit; do not fold it into an unrelated merge.
 
 ## Patch ledger
 
-Every downstream change has a ledger row and a matching commit. The ledger is
-the durable answer to why a fork diverges.
+The rows map each active ID to its published patch and follow-up commits
+in the fork named by the prefix (XEV for libxev, LSQ for lsquic and H1S for
+h1spec). Test references identify fork regressions or required downstream
+checks. Historical counts apply only to the cited trees. Combined release
+validation remains separate.
 
-| ID | Fork | Area | Upstream reference | Invariant | Test evidence | Retirement criterion |
+| ID | Published commits | Area | Upstream reference | Invariant | Test evidence | Retirement criterion |
 | --- | --- | --- | --- | --- | --- | --- |
-| XEV-001 | libxev | Windows IOCP accept | [mitchellh/libxev#252](https://github.com/mitchellh/libxev/issues/252) | `AcceptEx` transfers ownership of the connected socket. Clear `internal_accept_socket` on success and error so the next re-arm allocates a fresh socket. | Native `windows-2025` runtime and AcceptEx re-arm regression. | Upstream or fork base contains an equivalent fix. |
-| XEV-002 | libxev | Winsock error mapping | None (downstream) | Unmapped Winsock errors return a stable error instead of panicking. | Native `windows-2025` runtime suite. | Upstream error mapping covers every returned Winsock code. |
-| XEV-003 | libxev | kqueue rearm state | [mitchellh/libxev#245](https://github.com/mitchellh/libxev/pull/245) | A completion reported by `submit()` and returning `.rearm` stays registered and active instead of becoming dead. | macOS `kqueue: cancel after a rearm of a completion reported at submit`; downstream 12/28 invalid-state starts before and 0/29 after. | Upstream or fork base contains the equivalent rearm state fix. |
-| XEV-004 | libxev | kqueue duplicate queueing | None (downstream; related issues #169 and #122) | A level-triggered readiness event for a completion already in the completion queue is skipped before `perform()`. | macOS `kqueue: a still-readable completion is queued once across submits`; downstream signal-watcher shutdown regression. | Upstream or fork base de-duplicates level-triggered events inside `submit()`. |
-| XEV-005 | libxev | kqueue dispatch accounting | None (downstream; related to #169, #122, and #224) | A completion is performed and called back at most once per dispatch, pending deletes flush before `no_wait` returns, and `EV_ERROR`/non-kqueue rearm keep the active count balanced. | Exact head `86d628a`: macOS arm64 65/65 tests in Debug and ReleaseSafe; downstream 647/647 Linux tests. | Upstream or fork base contains equivalent dispatch and accounting guards. |
-| XEV-009 | libxev | Zig 0.17 manifest | [mitchellh/libxev#249](https://github.com/mitchellh/libxev/pull/249) | Advertise a Zig 0.17.0 minimum for the integration tree so consumers select a compatible compiler. | Exact Zig 0.17.0 consumer and package-hash checks. | The upstream manifest records the same compiler floor. |
-| LSQ-001 | lsquic | QPACK header errors | None (downstream QPACK policy) | Positive header-callback results and ambiguous content lengths reset only the request stream with `H3_MESSAGE_ERROR`; resource shortages use `H3_REQUEST_REJECTED`. | `scripts/http3_compliance/run.sh` `oversized_qpack` and sibling request case. | Upstream lsquic provides equivalent stream-scoped handling. |
-| LSQ-002 | lsquic | Generated version table | None (generated by `gen-verstrs.pl`) | The pinned tree contains `lsquic_versions_to_string.c`, so the build runs no Perl and carries no overlay. | `zig build lib` compiles the pinned tree. | Upstream ships the generated file or the build can generate it without Perl. |
-| H1S-001 | h1spec | Deno connection cleanup | None (downstream test runner) | Each test connection is unreferenced when opened and closed when its test completes, so the runner exits without leaking sockets. | h1spec compliance job exits cleanly. | Upstream h1spec closes and unrefs completed connections itself. |
+| XEV-001 | `24fbdff47af2b0179ad176672a0c7233c4361835` | Windows IOCP accept | [mitchellh/libxev#252](https://github.com/mitchellh/libxev/issues/252) | `AcceptEx` transfers ownership of the connected socket. Clear `internal_accept_socket` on success and error so the next re-arm allocates a fresh socket. | Native `windows-2025` runtime and AcceptEx re-arm regression. | Upstream or fork base contains an equivalent fix. |
+| XEV-002 | `fdb2db3c1ddc12848d6096e27ef161b13ae4a5c7` | Winsock error mapping | None (downstream) | Unmapped Winsock errors return a stable error instead of panicking. | Native `windows-2025` runtime suite. | Upstream error mapping covers every returned Winsock code. |
+| XEV-003 | `a5625854d8829232ad9bccbbf82c3ed750d41329` | kqueue rearm state | [mitchellh/libxev#245](https://github.com/mitchellh/libxev/pull/245) | A completion reported by `submit()` and returning `.rearm` stays registered and active instead of becoming dead. | macOS `kqueue: cancel after a rearm of a completion reported at submit`; downstream 12/28 invalid-state starts before and 0/29 after. | Upstream or fork base contains the equivalent rearm state fix. |
+| XEV-004 | `dd47124390e621b7b46c6d1ad61e9fadd66d1e8d` | kqueue duplicate queueing | None (downstream; related issues #169 and #122) | A level-triggered readiness event for a completion already in the completion queue is skipped before `perform()`. | macOS `kqueue: a still-readable completion is queued once across submits`; downstream signal-watcher shutdown regression. | Upstream or fork base de-duplicates level-triggered events inside `submit()`. |
+| XEV-005 | `c2ea6fd7cf6f165e82b43abce1d06656499d7086` | kqueue dispatch accounting | None (downstream; related to #169, #122, and #224) | A completion is performed and called back at most once per dispatch, pending deletes flush before `no_wait` returns, and `EV_ERROR`/non-kqueue rearm keep the active count balanced. | Exact head `86d628a`: macOS arm64 65/65 tests in Debug and ReleaseSafe; downstream 647/647 Linux tests. | Upstream or fork base contains equivalent dispatch and accounting guards. |
+| XEV-006 | `e74e938af11bf139e3e40872cb1c1e7456180a0d`<br>`8efe17d5b77a7ab9afc76f5ac9da722d63e53718`<br>`41d2be8b7a67a6fb07c78d3c9fc6734d68d2ff94` | Timer carry | None (downstream) | Normalize absolute deadlines across seconds. | timer_carries_second and deterministic kqueue arm | Base normalizes deadlines and covers cross-second dispatch. |
+| XEV-007 | `d001949c21eec9c5e3f2124a3325b6b58bbd2040`<br>`f2594529eda9c185e6ee48688c0f6344adde98cb`<br>`bcdabb38c442ad59e1e3c0332ac74b3e8c774c8b`<br>`0c2bbc7ba95352b31df9bd09cc4a2f9a0026598e`<br>`23aa58645ef996727c5e8c8d0d34d3024c4f6edb`<br>`8ae09653e5dc3215b3527715f5780c5826fa6466`<br>`100c441e4ecff78e18baff40c77467a517a2fe23` | kqueue cancellation | None (downstream) | Committed I/O reports `TooLate` to cancel and delivers once even across nested submits. Successful cancellation prevents rearm. | queued_cancel_preserves_io and canceled_cannot_rearm | Base preserves result ownership and terminal cancellation under nested dispatch. |
+| XEV-008 | `c668be018482678f4d8e4c64bd244d530f1a3062` | io_uring poll | None (downstream) | Report `Canceled` and disarm both completions once. | io_uring_poll_ecanceled_is_typed and io_uring_poll_cancel_pending_timerfd | Base covers typed poll cancellation and lifecycle. |
+| XEV-009 | `b2b9304825fc8fe3c42a32d5308a554633bc8abf`<br>`e7f7e04132c0eee3579951958be266f8ea8f9cee`<br>`73eead62d81049d150c0b5b70709c79074fd8127` | Zig compatibility | [mitchellh/libxev#249](https://github.com/mitchellh/libxev/pull/249) and downstream migrations | Declare the 0.17.0 floor and preserve errno and job message values through 0.17.1 builtin migrations. | Package fetch, formatter and conversion checks | Base supports the compiler floor and both conversions. |
+| XEV-010 | `c3d7ab69c53a1eb2443d06398285affe3b2af36e` | Fork CI | None (downstream) | Run the hosted matrix with Zig 0.17.1 and read-only permissions. | hosted_matrix_uses_project_zig | Base provides equivalent native and cross coverage. |
+| XEV-011 | `90cd510e081c94913f92654e93a625247625853f`<br>`147bb3a646ecbf073d8aef864e63b2fe0dbb6540` | kqueue TCP | None (downstream) | Distinguish reset from EOF and drain once. | Reset and FIN before and during receive | Base preserves typed results at both timings. |
+| XEV-012 | `d27641d01c7c77aeae7a9b97c6405925b8b87b2f`<br>`2bc09ff3773371a0ff0faedf001614637f649048` | kqueue UDP | None (downstream) | Decode a peer only after successful receive into a nonempty buffer. | Idle cancellation, readiness-only read and real datagram | Base guards peer decoding in all three cases. |
+| XEV-013 | `9efe6b9a474960b63a4389f0334b92303b690286` | kqueue IPv6 | None (downstream) | Reserve full peer storage on every receive. | Slice and array IPv6 loopback across rearm | Base restores full address capacity on rearm. |
+| XEV-014 | `e00e8508a2b54ba2fab9765a1121d45618b014b0`<br>`9465cb82c09f5343600a4b18375eff667de2e14d`<br>`03b3805df2dea71fe4b956368c392673872123e1` | IOCP UDP | None (downstream) | Skip failed peer decoding and retain complete senders across empty datagrams and rearm. | Poisoned cancellation, IPv6 rearm and raw payload size checks | Base covers failed receives, full peers and layout migration. |
+| XEV-015 | `5dd32c39ba3484198c2f844dbee4b5aa794807a6` | IOCP no_wait | None (downstream) | Poll one nonblocking batch after local work unless idle or stopped. | Preposted packet, repost, null wake and idle/stop cases | Base provides bounded progress with the same guards. |
+| XEV-016 | `5d04f50b877dc8a6b4d3ab46d814351006651060`<br>`896792f7a7a7f4563735387a0727538a7775e120`<br>`e61d47c508285318d9b5b7cfc2cfdfbfbcc141e7` | IOCP ConnectEx | None (downstream) | Check port ownership before submission and retire submitted connects via their own packets. | Two loops, prebound sockets, refusal, deadline and cancellation | Base preserves port ownership and documents queued and submitted lifetimes. |
+| XEV-017 | `4c1ebbca556610f9fc6d3e5a38d2797d257ab2b3`<br>`52333bf3f37125ec680402e5571e10593e6304a0`<br>`0125b0510c3c15a8b5b4383249ad59f398cf8c29` | IOCP cancellation | None (downstream) | Map only ERROR_NOT_FOUND to `NotFound` and preserve the original result. | Completed send and accept before dequeue, including fixture cleanup | Base covers both races, real errors and accepted socket cleanup. |
+| XEV-018 | `afc5a65ba1e3076428cf8e1ad37069ad0b9f67e3` | kqueue process | None (downstream) | On missed registration reap only the watched child without blocking. | Process registration race and running or unrelated child controls | Base handles missed registration with the same ownership checks. |
+| LSQ-001 | `85bd081c9103c077a7cc98271d09334d0f1043d4` | QPACK header errors | None (downstream QPACK policy) | Positive header-callback results and ambiguous content lengths reset only the request stream with `H3_MESSAGE_ERROR`; resource shortages use `H3_REQUEST_REJECTED`. | `scripts/http3_compliance/run.sh` `oversized_qpack` and sibling request case. | Upstream lsquic provides equivalent stream-scoped handling. |
+| LSQ-002 | `8764b70e173a57292b87b04cf7fadd099d415781` | Generated version table | None (generated by `gen-verstrs.pl`) | The pinned tree contains `lsquic_versions_to_string.c`, so the build runs no Perl and carries no overlay. | `zig build lib` compiles the pinned tree. | Upstream ships the generated file or the build can generate it without Perl. |
+| LSQ-023 | `e2373c49d62007ec59bf6fbe453279da1b1fc308` | HPACK gitlink | Downstream alignment | Match the hardened HPACK revision used by Zig. | Compare both compression gitlinks with the manifest. | Base carries that revision or a reviewed successor. |
+| LSQ-029 | `5666a30a4877c992c3597c8f4e45cab7fb45163b` | QPACK storage | 4.13.0 base above | Keep physical storage at zero logical capacity. | test_final_headers_wait_for_encoder | Upstream supports zero capacity with valid storage. |
+| LSQ-030 | `80ccf84c4eef3848dcd2d999a07bbf728cb8d72f` | Transport parameters | 4.13.0 base above | Scan zero bytes at any alignment. | test_trapa offset and tail cases | Upstream zero detection tolerates unaligned input. |
+| LSQ-031 | `873a7d94fff97e5f197ee604678a716f8d3be676` | xxHash | 4.13.0 base above | Copy unaligned words before hashing. | test_lsquic_hash at both widths | Upstream accepts arbitrary alignment without typed loads. |
+| LSQ-032 | `5a09b04f226619816bc22803f62cd61ebd0b2573` | Empty FIN | 4.13.0 base above | Provide a valid read base for FIN-only frames. | Blocked trailer late FIN with both input implementations | Upstream avoids null pointer arithmetic on FIN. |
+| LSQ-033 | `e481b2277d1ef1518cd247a34b0ad5f5aa817326` | HTTP/3 isolation | 4.13.0 base above | Reject only the request, preserve siblings and release headers once. Fatal errors still abort. | 22 framing groups including LSQ-001 rejection | Upstream tests equivalent error scopes and ownership. |
+| H1S-001 | `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` | Deno connection cleanup | None (downstream test runner) | Each test connection is unreferenced when opened and closed when its test completes, so the runner exits without leaking sockets. | h1spec compliance job exits cleanly. | Upstream h1spec closes and unrefs completed connections itself. |
+| H1S-002 | `6a1b6b42cfb9156a3b5a84cde4d8d2dcfecfa7da`<br>`931ca0727d25583010deec38e3b2f3aaf3083c79` | Deno failure cleanup | None (downstream) | Unref and attempt close once on all exits, clear timers and log plain PASS or FAIL. | h1spec_write_failure_closes_once and response label check | Upstream covers success, timeout and rejection without hangs and uses plain labels. |
 
+### Compatibility checks for raw libxev users
+
+Rebuild raw kqueue and IOCP UDP consumers. Use `addr.any` for the generic
+peer address. On x86_64-windows-gnu the nested IOCP `recvfrom` payload grows
+from 88 to 96 bytes. Review fixed-size copies. The enclosing operation and
+completion sizes, UDP callback API and opaque C completion storage are unchanged.
+
+Review exhaustive error switches for kqueue `TooLate` and
+`ConnectionResetByPeer`, io_uring poll `Canceled`, and Windows
+`ConnectionRefused`, `TimedOut` and `NotFound`. Use the exported Windows
+cancel error sets including timer and dynamic aliases. A cancellation miss
+leaves the target callback responsible for its result. Use a fresh socket
+per Windows connect and keep it on the owning loop. Drain both callbacks
+after canceling a submitted connect. A queued connect suppressed before
+submission has only a cancellation callback.
 
 ### lsquic security backports for 2.5.0
 
-The pin retains the 4.10.2 base and LSQ-001 and LSQ-002. The reviewed
+The 2.5.0 pin retained the 4.10.2 base, LSQ-001 and LSQ-002. The reviewed
 mirror at the time of these backports was upstream 4.12.1, commit
 `09c914f499f7e926ae06276e3b0785cc4bb5a37c`. The protected mirror must match
 the current record and the protected integration branch must contain the pin for the
@@ -270,7 +321,9 @@ online release gate. [Upstream release](https://github.com/litespeedtech/lsquic/
 
 Each commit records its upstream source, direct verification and retirement
 criterion. The regular native and pinned HTTP/3 gates exercise the integrated
-package. The broader congestion-control sync is tracked for 2.5.5.
+package. The 4.13.0 integration retains
+LSQ-001, LSQ-002 and LSQ-023. Upstream implementations supersede LSQ-024
+through LSQ-028. Those commits remain in history.
 
 Patch commits use this format:
 
@@ -288,13 +341,12 @@ One commit carries one patch. Do not mix formatting, dependency refreshes, or
 unrelated upstream merges into a `uwz` commit. A generated build input that is
 not a patch gets its own ledger row and commit.
 
-### Local proposals awaiting maintained-fork review, 2026-11-17
+### Historical local proposals, 2026-11-17
 
-These unpublished local source checkpoints include historical steps toward
-the reviewed proposals. They are not part of the active pins above. No library
-build or CI step reads or applies their review archives. Required commit
-metadata is completed in the separate publication equivalents described below;
-the original experimental identities remain retained for evidence.
+These experimental checkpoints remain separate from the published ledger.
+The published XEV-008 uses a different commit. LSQ-029 and LSQ-033 replace
+the LSQ-004 and LSQ-006 proposals respectively. No build or CI step applies
+these archives. Inclusion here does not activate WebTransport.
 
 | Proposed ID | Fork | Local commit | Invariant and evidence | Retirement criterion |
 | --- | --- | --- | --- | --- |
@@ -352,8 +404,8 @@ committed, so clean-clone replay is unavailable. The newer upstream fixes are
 thus covered in this local candidate; maintained-fork synchronization, review,
 publication and production activation still require their own evidence.
 
-An authorized maintainer must import each proposal into a fork scratch branch,
-review it with a PR assignee and existing repository label, verify branch
+For any remaining proposal, an authorized maintainer must import it into a
+fork scratch branch, review it with a PR assignee and existing repository label, verify branch
 protections, and merge into the append-only integration branch. Then fetch the
 published integration commit, resolve fresh package hashes, update and compare
 all four manifest views, and run the required empty-cache and downstream gates.
@@ -428,9 +480,9 @@ Each mirror sync and integration merge is a supply-chain review:
 
 ### libxev Zig 0.17 migration (2.5.0)
 
-- The integration pin `b2b9304825fc8fe3c42a32d5308a554633bc8abf` is published on
-  the protected `farbenbuilds/libxev` branch `uwz/zig-0.17`, whose tip is that
-  commit. It starts at the reviewed mirror commit
+- The 2.5.0 pin `b2b9304825fc8fe3c42a32d5308a554633bc8abf` was the tip of
+  the protected `farbenbuilds/libxev` branch `uwz/zig-0.17` at release.
+  It started at the reviewed mirror commit
   `451a2bc03644c2b70fb28a808313d12989bfa8e3`. It carries XEV-001 through
   XEV-005 and adds the compiler floor XEV-009.
 - The read-only mirror `farbenbuilds/libxev` `main` is restored to

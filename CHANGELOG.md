@@ -3,6 +3,22 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [Unreleased]
+
+### Changed
+
+- Updated the [maintained forks](docs/dependency_forks.md). The scheduler
+  now arms a full tick across second boundaries with libxev XEV-006.
+  The public `tick_delay_ms` workaround was removed. Use the configured
+  tick interval directly. Raw libxev users should rebuild and review
+  UDP address storage and exhaustive error switches.
+- Adopted lsquic 4.13.0 with the generated version table, stream-scoped
+  header errors and fixes for zero-capacity QPACK storage, unaligned reads
+  and FIN-only frames. The engine keeps BBRv1 and pacing enabled.
+- Updated the Tachyon 0.1.6 revision without changing its source tree or
+  its zslay 0.6.1 dependency. The test-only h1spec update closes connections
+  on rejected writes and uses plain PASS and FAIL logs.
+
 ## [2.5.0] - 2026-12-04
 
 ### Added

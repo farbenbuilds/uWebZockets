@@ -40,8 +40,8 @@ decisions.
 - Maintained dependency provenance: libxev, lsquic, and h1spec each have a
   read-only mirror and an append-only integration branch. Pin full 40-hex
   commits or submodule gitlinks and record `uwz(<area>): ...` ledger commits.
-  Current pins: libxev `b2b93048`, lsquic `e0901494`, h1spec `999ba9e8`; no
-  local patch or overlay remains.
+  Read the current pins and ledger in `docs/dependency_forks.md`. Keep
+  h1spec test-only and exclude its source from distribution.
 - `builds/orchestrator.zig`: target routing (native POSIX/Windows, wasm32,
   `all-targets`), `UWEBZOCKETS_DEFAULT_TARGET`, unsupported-target panic.
 - `builds/vendor/root.zig` plus `builds/vendor/boringssl.zig`,
