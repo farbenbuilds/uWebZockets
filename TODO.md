@@ -2205,8 +2205,8 @@ compression still uses zlib.
 | C5 | The [H2 workflow](.github/workflows/h2_matrix.yml) checks paired plaintext and TLS cohorts. | M5 fresh Linux and macOS artifacts |
 | C6 | The lsquic 4.13.0 integration retains BBRv1 and pacing. | M6 HTTP/3 interop and close behavior |
 | C7 | XEV-011 distinguishes reset from FIN. Unknown read errors remain visible. | M3 Darwin reset and log verification |
-| C8 | [Publish](.github/workflows/publish.yml) requires [Windows runtime and SQL IOCP checks](.github/workflows/windows.yml). | M7 native release results |
-| C9 | Retained bare archives cover the three forks, Tachyon, ls-qpack and ls-hpack. | M7 independent second-machine resolution |
+| C8 | [Publish](.github/workflows/publish.yml) requires [Windows runtime and SQL IOCP checks](.github/workflows/windows.yml). | M7 records the passing Windows candidate run and tracks release-commit results. |
+| C9 | Retained bare archives cover the three forks, Tachyon, ls-qpack and ls-hpack. | M7 records the independent hosted dependency check. |
 
 ---
 
@@ -2221,7 +2221,8 @@ Use the tagged v2.5.0 tree (`d051f4a65aab5c21207765782f097a1292f1a6fb`) for hist
       checks, Nix inputs and reviewed dependency pins.
 - [x] Confirm `v2.1.6` still resolves to
       `bd40454b559ba954935101372cdbb5f496a3ff21` locally.
-- [ ] Confirm the 2.1.6 GitHub release is public and not a draft.
+- [x] Confirm the [public 2.1.6 GitHub release](https://github.com/farbenbuilds/uWebZockets/releases/tag/v2.1.6)
+      and its direct tag ref to `bd40454b559ba954935101372cdbb5f496a3ff21`.
 - [x] Verify ancestry of the active libxev pin on `uwz/zig-0.17`.
       Preserve `uwz/zig-0.16` for earlier releases.
 - [x] Read section 0 and choose the first milestone by dependency order.
@@ -2403,6 +2404,21 @@ platform-specific slab/UMEM assumptions.
 **Objective:** produce fresh, reproducible 2.5.5 H2 evidence after the timer
 and libxev changes.
 
+The [earlier run 49086637827](https://github.com/farbenbuilds/uWebZockets/actions/runs/49086637827)
+at `efe969c` recorded a macOS server exit with SIGBUS. The kqueue TCP
+close change in `089a1ca` waits for pending I/O and cancellation completions
+before submitting socket close. In [run 49089342323](https://github.com/farbenbuilds/uWebZockets/actions/runs/49089342323)
+at `089a1ca`, both jobs failed. macOS reported an invalid
+`plaintext_cluster_c1024_m1` sample and an unclean shutdown. Linux rejected
+the raw status-code output for `plaintext_cluster_c64_m1_1.txt` during
+validation. The run retained incomplete artifacts for both jobs.
+
+**Fallback recorded 2026-12-13.** Full paired H2/TLS characterization
+remains outstanding on both hosts. The `verification` owner will revisit
+the two blockers by **2026-12-15**, rerun both cohorts and retain validated
+artifacts, or update this limit and the restoration date with the observed
+blockers. See [PR 138](https://github.com/farbenbuilds/uWebZockets/pull/138).
+
 **Checklist:**
 
 - [ ] Run the committed full matrix: 64, 256, 512, 1,024, and 2,048
@@ -2422,7 +2438,7 @@ and libxev changes.
       the measured commit and check any diff to the release merge.
 - [ ] Compare only same-host, same-backend cohorts; do not turn the result
       into a competitive claim.
-- [ ] If the matrix cannot run, re-declare the limit with the host blocker and
+- [x] Re-declare the limit with the host blockers and
       a restoration date.
 
 **Acceptance:** fresh artifacts and a filled characterization table; every
@@ -2470,11 +2486,24 @@ fixed or explicitly re-declared.
       matrix.
 - [ ] Run the native Windows runtime job and the macOS runtime job for the
       release commit.
+- [x] Verify the controlled Windows refusal and expiry fixture at `19e2572`.
+      [Run 49088248878](https://github.com/farbenbuilds/uWebZockets/actions/runs/49088248878)
+      passed the native runtime suite (1,213 passed, 42 skipped), including
+      the slot-reuse fixture, and the SQL IOCP suite (4 passed).
+- [x] Verify Linux Nix C API smoke on the candidate `b1453ab` with Zig
+      0.17.1 and glibc 2.44-79. The Debug smoke passed directly and through
+      the explicit loader. The stack-limited constructor child passed
+      with 8 MiB soft and hard stack limits. The isolated Debug suite
+      passed with 1,242 tests and seven skips. A separate Linux verification
+      on that revision also passed the Protobuf/gRPC tests, fuzz smoke,
+      static archive checks and loopback gRPC smoke.
 - [x] Retain the fork archives and record the approved
       [h1spec exclusion](THIRD_PARTY_NOTICES.md).
-- [ ] Resolve each pin on a second machine and compare with the retained
-      archives. Check the full Zig and Nix dependency graph, including
-      transitive dependencies and compression gitlinks.
+- [x] Independently resolve the six retained pinned trees and nine Zig
+      packages at `b08e525`. [Run 49087130555](https://github.com/farbenbuilds/uWebZockets/actions/runs/49087130555)
+      matched the retained tree manifest digest, resolved the Zig package
+      graph including compression dependencies, and built the Nix package
+      source bundle. See the [fork ledger](docs/dependency_forks.md#ci-and-release-provenance).
 - [ ] Tag `v2.5.5` on the merge commit and push the tag; confirm the Publish
       workflow creates the release.
 - [ ] Do not move or delete `v2.1.6`.
@@ -7328,7 +7357,7 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [x] 11.1.0 preflight records the `untangle-codebase` install, lock,
       four role prompts and earlier pass. Milestone verification is separate.
 - [x] M0 local baseline and historical tag identities recorded in Section 11.1.
-- [ ] M0 confirm the published 2.1.6 release remains public and immutable.
+- [x] M0 verify the public 2.1.6 release and its direct tag target.
 - [x] M1 XEV-006 pinned across all views and scheduler workaround removed.
 - [x] M2 XEV-007 defines committed result ownership and cancellation tests.
 - [ ] M1/M2 complete the platform timing, kqueue and downstream stress checks.
@@ -7339,8 +7368,10 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [x] M6 reviewed lsquic 4.13.0 integration and synchronized the pin.
 - [ ] M6 verify HTTP/3 interop and zero application close on the release revision.
 - [x] M7 synchronize 2.5.5 versions, changelog, notices and fork ledger.
-- [ ] M7 complete second-machine checks, native Windows including SQL IOCP,
-      and the [release gates](CONTRIBUTE.md#releasing).
+- [x] M7 record the independent dependency checks, Linux Nix smoke and
+      passing Windows candidate runtime and SQL IOCP checks.
+- [ ] M7 complete native runtime verification on the release commit and
+      remaining [release gates](CONTRIBUTE.md#releasing).
 - [ ] Verify the signed tag and published release against the merge commit.
 - [ ] No 2.1.6 tag, release, or commit was moved.
 
