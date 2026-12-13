@@ -84,6 +84,7 @@ comptime {
     _ = @import("transport-test/tls_tests.zig");
     _ = @import("transport-test/tls_echo_tests.zig");
     _ = @import("quic-test/udp_tests.zig");
+    _ = @import("quic-test/udp_close_tests.zig");
     _ = @import("quic-test/udp_receive_tests.zig");
     _ = @import("quic-test/udp_gro_tests.zig");
     _ = @import("quic-test/udp_receive_fuzz_tests.zig");

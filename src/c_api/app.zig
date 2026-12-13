@@ -7,6 +7,7 @@
 //! index mapping must not change.
 
 const std = @import("std");
+const app_module = @import("../router/app.zig");
 const radix = @import("../router/radix.zig");
 const Request = @import("../http/request.zig").Request;
 const http_response = @import("../http/response.zig");
@@ -46,7 +47,6 @@ const max_route_path_size = types.max_route_path_size;
 const ok = types.ok;
 const invalid_argument = types.invalid_argument;
 const out_of_memory = types.out_of_memory;
-const invalid_state = types.invalid_state;
 const capacity = types.capacity;
 
 /// Creates a plaintext application with fixed ABI capacities.
@@ -93,9 +93,7 @@ pub export fn uwz_app_shutdown(app_pointer: ?*anyopaque) c_int {
 pub export fn uwz_app_destroy(app_pointer: ?*?*anyopaque) c_int {
     const handle = app_pointer orelse return invalid_argument;
     const app = cast_app(handle.*) orelse return invalid_argument;
-    if (app.app.is_running()) return invalid_state;
-    app.app.shutdown() catch |err| return errors.map_error(err);
-    app.app.deinit();
+    app_module.deinit_checked(App, &app.app) catch |err| return errors.map_error(err);
     app.threaded.deinit();
     std.heap.page_allocator.destroy(app);
     handle.* = null;
@@ -306,10 +304,11 @@ fn create_app(
     app.middleware = @as([max_c_middleware]CMiddlewareEntry, @splat(.{}));
     app.middleware_count = 0;
 
-    app.app = switch (mode) {
-        .plain => App.init(app.threaded.io()),
-        .tls_ephemeral => App.init_https_ephemeral(app.threaded.io()),
-        .http3_ephemeral => App.init_http3_ephemeral(app.threaded.io()),
+    const io = app.threaded.io();
+    const result = switch (mode) {
+        .plain => app_module.init_in_place(App, &app.app, io),
+        .tls_ephemeral => app_module.init_https_ephemeral_in_place(App, &app.app, io),
+        .http3_ephemeral => app_module.init_http3_ephemeral_in_place(App, &app.app, io),
         .tls, .http3 => init: {
             if (certificate_path == null or private_key_path == null) {
                 app.threaded.deinit();
@@ -318,12 +317,15 @@ fn create_app(
             }
             const certificate: [*:0]const u8 = @ptrCast(certificate_path);
             const private_key: [*:0]const u8 = @ptrCast(private_key_path);
-            break :init if (mode == .tls)
-                App.init_https(app.threaded.io(), std.mem.span(certificate), std.mem.span(private_key))
-            else
-                App.init_http3(app.threaded.io(), std.mem.span(certificate), std.mem.span(private_key));
+            const paths = app_module.CertificatePaths{
+                .certificate = std.mem.span(certificate),
+                .private_key = std.mem.span(private_key),
+            };
+            if (mode == .tls) break :init app_module.init_https_in_place(App, &app.app, io, paths);
+            break :init app_module.init_http3_in_place(App, &app.app, io, paths);
         },
-    } catch |err| {
+    };
+    result catch |err| {
         app.threaded.deinit();
         std.heap.page_allocator.destroy(app);
         return errors.map_error(err);

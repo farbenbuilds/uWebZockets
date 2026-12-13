@@ -191,13 +191,13 @@
       "source": "stablyai/orca",
       "sourceType": "github",
       "skillPath": "skill-guides/orca-cli.md",
-      "computedHash": "ec399a7fccef624517433a3c5ba096a9bfcee450b2ea19730b74e79506a05a58"
+      "computedHash": "b364440e8d6c993479e93e11a27eafa979d37cf6cc985173d5a68fd96734eae9"
     },
     "orchestration": {
       "source": "stablyai/orca",
       "sourceType": "github",
       "skillPath": "skill-guides/orchestration.md",
-      "computedHash": "08d9613e7609d22e93795c23fb292c0831c700bc6bf414569d3258b4ccb2247b"
+      "computedHash": "20bb631a76a1d1a9d7a721cf6ffbb7093523c8fee7a7f1d7b83b1ff5c596f576"
     },
     "performance-optimization": {
       "source": "addyosmani/agent-skills",

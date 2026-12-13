@@ -68,7 +68,7 @@ static uwz_middleware_result middleware(
     return UWZ_MIDDLEWARE_CONTINUE;
 }
 
-int main(void)
+static int smoke(void)
 {
     static const char route[] = "/query";
     static const char trace_route[] = "/trace";
@@ -211,3 +211,69 @@ int main(void)
         return 17;
     return 0;
 }
+
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/wait.h>
+
+static int check_constructors(void)
+{
+    uwz_app *app = NULL;
+
+    if (uwz_app_create(&app) != UWZ_OK || app == NULL)
+        return 31;
+    if (uwz_app_destroy(&app) != UWZ_OK || app != NULL)
+        return 32;
+    if (uwz_app_create_tls("", "", &app) == UWZ_OK || app != NULL)
+        return 33;
+    if (uwz_app_create_http3("", "", &app) == UWZ_OK || app != NULL)
+        return 34;
+    if (uwz_app_create_tls_ephemeral(&app) != UWZ_OK || app == NULL)
+        return 35;
+    if (uwz_app_destroy(&app) != UWZ_OK || app != NULL)
+        return 36;
+    if (uwz_app_create_http3_ephemeral(&app) != UWZ_OK || app == NULL)
+        return 37;
+    if (uwz_app_destroy(&app) != UWZ_OK || app != NULL)
+        return 38;
+    return 0;
+}
+
+static int check_stack(void)
+{
+    const rlim_t bytes = 8192 * 1024;
+    const struct rlimit limit = { bytes, bytes };
+    int status;
+    pid_t child = fork();
+
+    if (child < 0)
+        return 39;
+    if (child == 0) {
+        /* Set the limit before exec so the kernel builds a fresh stack. */
+        if (setrlimit(RLIMIT_STACK, &limit) != 0)
+            _exit(40);
+        execl("/proc/self/exe", "c_api_smoke", "--constructors", (char *) NULL);
+        _exit(41);
+    }
+    if (waitpid(child, &status, 0) != child)
+        return 42;
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 43;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "--constructors") == 0)
+        return check_constructors();
+    int result = check_stack();
+    if (result != 0)
+        return result;
+    return smoke();
+}
+#else
+int main(void)
+{
+    return smoke();
+}
+#endif
