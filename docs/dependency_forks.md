@@ -449,6 +449,14 @@ Each mirror sync and integration merge is a supply-chain review:
   the retained archive or local bare mirror. Release and benchmark provenance
   record the fork commits and their upstream bases; tags are never
   authoritative.
+- For 2.5.5, [run 49087130555](https://github.com/farbenbuilds/uWebZockets/actions/runs/49087130555)
+  at `b08e5255232220df2b98a825a4298b6c145427a3` confirmed equality with
+  upstream for all three fork mirrors. On a fresh hosted Linux runner,
+  the archive job matched the retained trees for libxev, lsquic, h1spec,
+  Tachyon, ls-qpack and ls-hpack. The commit/tree manifest SHA-256
+  was `45973626af2db1172f1722470facf2ad8849935bbfa61dab150da2f62720139c`.
+  The job verified all nine Zig package keys and Nix source hashes from
+  fresh fetches and built the Nix Zig package bundle.
 - The native Windows runtime job remains the gate for XEV-001 and XEV-002. The
   HTTP/3 compliance job remains the gate for LSQ-001 and the WebTransport work
   accepted by ADR 0001. The macOS arm64 and FreeBSD kqueue jobs run XEV-003
