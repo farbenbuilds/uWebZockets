@@ -20,6 +20,11 @@ jobs:
           persist-credentials: false
           submodules: recursive
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Build and verify the pinned h2load
+        shell: bash
+        run: |
+          generator=$(nix build --impure --no-link --print-out-paths --expr '(import ./scripts/h2_load/default.nix).out')
+          echo "$generator/bin" >> "$GITHUB_PATH"
       - name: Characterize both cluster modes on this host
         shell: bash
         run: |
@@ -27,7 +32,7 @@ jobs:
             ulimit -Sn 2176
           fi
           nix develop "path:." -c nix shell --no-update-lock-file --inputs-from "path:." \
-            nixpkgs#nghttp2 nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
+            nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
             -c sh scripts/run_h2_matrix.sh "$RUNNER_TEMP/h2"
       - name: Preserve verified evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

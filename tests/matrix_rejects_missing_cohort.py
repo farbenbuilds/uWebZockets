@@ -2,7 +2,9 @@
 
 import hashlib
 import itertools
+import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -200,6 +202,77 @@ class Matrix(unittest.TestCase):
             (legacy / "cpu.cfs_period_us").write_text("100000\n")
             check("2.000 cores")
 
+    def test_runner_rejects_inconsistent_status_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture(root, "plaintext-cluster")
+            raw = (root / "plaintext_cluster_c64_m1_1.txt").read_text()
+
+            def executable(name, content):
+                path = root / name
+                path.write_text(content)
+                path.chmod(0o755)
+                return path
+
+            server = executable("server", f"""#!{sys.executable}
+import os
+import signal
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, lambda *_: exit(0))
+Path(os.environ["FIXTURE_PID"]).write_text(str(os.getpid()))
+signal.pause()
+""")
+            executable("uname", '#!/bin/sh\n[ "$1" != -s ] || echo Darwin\n')
+            executable("ps", """#!/bin/sh
+case "$4" in %cpu=) echo '0.0 40' ;; esac
+""")
+            executable("lsof", """#!/bin/sh
+pid=$(cat "$FIXTURE_PID" 2>/dev/null) && kill -0 "$pid" 2>/dev/null || exit 1
+printf 'server %s fixture 1 KQUEUE\n' "$pid"
+""")
+            executable("curl", """#!/bin/sh
+while [ "$1" != --output ]; do shift; done
+printf 'hello from a TLS worker group' >"$2"
+echo '2 200'
+""")
+            executable("h2load", """#!/bin/sh
+case "$1" in
+    --version) echo 'h2load nghttp2/1.70.0' ;;
+    -n) [ -s "$FIXTURE_PID" ] && echo 'requests: 1 succeeded' ;;
+    *) cat "$FIXTURE_SAMPLE" ;;
+esac
+""")
+            for count in (10, 9, 11):
+                with self.subTest(status_2xx=count):
+                    output = root / f"output-{count}"
+                    reply = root / "sample.txt"
+                    reply.write_text(raw.replace("10 2xx", f"{count} 2xx"))
+                    result = subprocess.run(
+                        ["sh", CHECK.with_name("benchmark_h2_tls.sh"), "fixture", server,
+                         output, "http://127.0.0.1:8443/"],
+                        env={
+                            "PATH": f"{root}:{os.environ['PATH']}",
+                            "UWZ_MODE": "plaintext-cluster",
+                            "UWZ_MAX_CLIENTS": "2048",
+                            "FIXTURE_PID": str(root / f"pid-{count}"),
+                            "FIXTURE_SAMPLE": str(reply),
+                        },
+                        capture_output=True, text=True, timeout=30, check=False,
+                    )
+                    self.assertEqual(
+                        (output / "fixture_c64_m1_1.txt").read_bytes(), reply.read_bytes()
+                    )
+                    summary = (output / "fixture_summary.tsv").read_text().splitlines()
+                    if count == 10:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(len(summary), 31)
+                    else:
+                        self.assertEqual(len(summary), 1)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(f"succeeded=10 2xx={count}", result.stderr)
+                        self.assertEqual((output / "fixture_c64_m1_rates.txt").stat().st_size, 0)
+
     def test_review_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -214,6 +287,12 @@ class Matrix(unittest.TestCase):
                     with self.subTest(counter=field, replacement=replacement):
                         self.check(root, False)
             path.write_text(raw)
+            for count in (9, 11):
+                with self.subTest(status_2xx=count):
+                    path.write_text(raw.replace("10 2xx", f"{count} 2xx"))
+                    self.check(root, False)
+            path.write_text(raw)
+            self.check(root, True)
             for filename in ("provenance.txt", "h2_tls_scaling_v1.env"):
                 path = root / filename
                 original = path.read_bytes()
