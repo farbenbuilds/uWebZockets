@@ -61,6 +61,10 @@ sh scripts/check_release_version.sh
 sh scripts/check_docs.sh
 ```
 
+Lint also installs Nix and verifies that the native package and both Linux
+compile checks exclude the test-only `vendor/h1spec` submodule from their
+sources while retaining SQLite and the `tests/h1spec` server.
+
 The convention scanner checks project source filenames, Zig function and
 variable names, and text files for prohibited emoji code points. Vendored
 sources are excluded because their upstream conventions are preserved. The
@@ -261,8 +265,8 @@ suite so malformed-input coverage does not depend solely on an external tool.
 ## Cross-target checks
 
 `flake.nix` defines native GNU or macOS packages and Linux musl packages. Its
-Nixpkgs input is pinned to the 26.05 release so all four supported host systems,
-including x86_64-darwin, remain evaluable. Checks compile tests for both native
+Nixpkgs input tracks 26.11 except on x86_64-darwin, which uses a separate
+26.05 pin because 26.11 dropped that host. Checks compile tests for both native
 and musl targets without attempting to execute foreign binaries. The native
 targets are:
 

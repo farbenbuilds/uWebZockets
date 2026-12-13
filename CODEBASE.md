@@ -494,7 +494,7 @@ pinned C/C++ graph and local C shim with origin tracking, disables BoringSSL
 assembly as upstream does, then runs a focused C dependency-boundary smoke. It
 does not instrument Zig code or execute the complete C ABI test graph.
 
-The Nix flake pins Nixpkgs 26.05, seeds Zig package dependencies
+The Nix flake pins Nixpkgs 26.11 (26.05 on Intel macOS), seeds Zig dependencies
 deterministically, and defines native and musl compile checks. `build.zig.zon`
 pins Tachyon, libxev, BoringSSL, lsquic, ls-qpack, ls-hpack, libdeflate, and zlib
 by immutable URL or commit plus Zig package hash.

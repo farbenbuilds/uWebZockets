@@ -19,7 +19,8 @@ cd uWebZockets
 nix develop
 ```
 
-The flake pins Nixpkgs 26.05 and provides Zig 0.17.1 plus development tooling.
+The flake pins Zig 0.17.1 via zig-overlay and uses Nixpkgs 26.11 by default.
+Intel macOS uses Nixpkgs 26.05, the last release supporting x86_64-darwin.
 Every C and C++ dependency is fetched and compiled by Zig, so no CMake, Ninja,
 Go, Perl, Python, `patch`, or zlib installation is required.
 
