@@ -1054,6 +1054,25 @@ test "client: a failed fetch releases its slot for reuse" {
     var instance = try client.client(1).init(std.testing.io);
     defer instance.deinit();
 
+    if (@import("builtin").os.tag == .windows) {
+        // IOCP refusal can outlast a short deadline. Force expiry before the loop runs.
+        const peer = try WindowsPeer.bind();
+        defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+        try peer.socket.listen(4);
+        var expired = DrainCapture{ .owner = &instance };
+        try instance.fetch(
+            .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+            .{ .port = peer.port, .connect_timeout_ms = 0, .read_timeout_ms = 200 },
+            &expired,
+            DrainCapture.record,
+        );
+        try instance.run();
+        try expired.expect_failure(.timeout);
+        try expect_reused_slot(&instance);
+        try expired.expect_failure(.timeout);
+        return;
+    }
+
     var refused = OutcomeCapture{};
     try instance.fetch(
         .{ .method = .get, .host = "127.0.0.1", .path = "/" },
@@ -1065,7 +1084,10 @@ test "client: a failed fetch releases its slot for reuse" {
     try std.testing.expect(refused.completed);
     try std.testing.expectEqual(client.FailureKind.connect, refused.outcome.failure.kind);
 
-    // The same single-slot client must accept and complete a second request.
+    try expect_reused_slot(&instance);
+}
+
+fn expect_reused_slot(instance: *client.client(1)) !void {
     const wire = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     var peer = try start_peer(.{ .plain = wire });
     defer stop_peer(&peer);
@@ -1279,6 +1301,8 @@ test "client IOCP reports refusal before a sufficient deadline" {
     var refused = DrainCapture{ .owner = &instance };
     try instance.fetch(request, .{ .port = peer.port, .connect_timeout_ms = 10_000 }, &refused, DrainCapture.record);
     try instance.run();
+    try refused.expect_failure(.connect);
+    try expect_reused_slot(&instance);
     try refused.expect_failure(.connect);
 }
 
