@@ -123,8 +123,8 @@ return `EWOULDBLOCK` and close the connection with `INTERNAL_ERROR`; the repair
 addresses that remote-triggerable handshake abort. The commit also adds a
 split-ClientHello regression covering short reads, gaps, stash accounting,
 packet reference counts, and Initial/Handshake isolation, and exports
-`lsquic_mini_crypto_stream_if` only under `NDEBUG` for the test; no symbol is
-removed.
+`lsquic_mini_crypto_stream_if` only when `NDEBUG` is absent for the test,
+with no symbol removed.
 
 The mirror sync changes no build script, workflow, submodule gitlink,
 checked-in binary, license, platform backend, TLS provider or flags,
