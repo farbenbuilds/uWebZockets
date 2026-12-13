@@ -35,13 +35,18 @@ uses Semantic Versioning.
 - Restored vectorized masking. The test-only h1spec update closes connections
   on rejected writes and uses plain PASS and FAIL logs.
 - Nix uses Nixpkgs 26.11 except on Intel macOS, which retains 26.05.
+- Removed the internal `tick_delay_ms` timer helper. It was never a
+  package-root export, so ordinary consumers need no change; internal callers
+  use the configured tick interval.
 
 ### Breaking changes
 
-- Replace calls to the removed `tick_delay_ms` workaround with the
-  configured tick interval.
-- Replace direct zslay opcode imports with `uz.Opcode`, now an alias of
-  Tachyon's `OpCode`. C callers continue to use the existing opcode values.
+- `uz.Opcode` now aliases Tachyon's `OpCode` instead of the zslay type used
+  in v2.5.0. The fields, backing integer, and wire values are unchanged, so
+  consumers that use `uz.Opcode` compile and frame identically. Only code
+  that named the third-party `zslay.Opcode` type directly, such as its own
+  function signatures or nominal identity checks, is incompatible and must
+  use `uz.Opcode`.
 - Raw libxev users should rebuild and review
   [UDP address storage and exhaustive error switches](docs/dependency_forks.md#compatibility-checks-for-raw-libxev-users).
 
