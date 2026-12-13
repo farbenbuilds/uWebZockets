@@ -20,6 +20,7 @@ fail()
 forbidden_paths='^(tests(/|$)|src/tests(/|$)|src/test\.zig$|vendor/h1spec(/|$))'
 
 paths_block=$(awk '
+    { sub(/\/\/.*/, "") }
     !inside && /\.paths = \./ { inside = 1 }
     inside { print; if (/\}/) exit }
 ' build.zig.zon)
@@ -36,7 +37,12 @@ tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/uwebzockets-package.XXXXXX")
 trap 'rm -rf "$tmp_dir"' 0 1 2 15
 
 archive=$tmp_dir/uwebzockets.tar.gz
-git ls-files -z | tar --null --no-recursion -C "$repo_root" -czf "$archive" -T -
+# Let Zig evaluate escaped paths against a synthetic file inside the empty
+# gitlink. Never recurse into the checked-out compliance suite.
+mkdir -p "$tmp_dir/vendor/h1spec"
+touch "$tmp_dir/vendor/h1spec/probe.ts"
+git ls-files -z | tar --null --no-recursion -C "$repo_root" -czf "$archive" -T - \
+    -C "$tmp_dir" vendor/h1spec/probe.ts
 [ -s "$archive" ] || fail "unable to archive the tracked tree"
 
 package_hash=$(zig fetch "$archive" | tail -n 1)
