@@ -1151,3 +1151,134 @@ test "core: shutdown_error_compatibility run" {
     const server: *support.app.app(1) = undefined;
     comptime check_shutdown_errors(@TypeOf(server.run()));
 }
+
+test "tcp: backend socket retirement policy" {
+    var conn = tcp.TcpConnection{ .socket = undefined, .closing = true, .read_active = true, .read_cancel_active = true };
+    try std.testing.expectEqual(.submit, tcp.close_action(.eager, &conn));
+    try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn));
+    try std.testing.expectEqual(.wait, tcp.close_action(.iocp, &conn));
+    conn.read_active = false;
+    conn.read_cancel_active = false;
+    try std.testing.expectEqual(.inline_close, tcp.close_action(.iocp, &conn));
+    try std.testing.expectEqual(.submit, tcp.close_action(.kqueue, &conn));
+}
+
+const TcpRetirement = struct {
+    count: usize = 0,
+    retired: bool = false,
+
+    fn record(ctx: *anyopaque, conn: *tcp.TcpConnection) void {
+        const trace: *TcpRetirement = @ptrCast(@alignCast(ctx));
+        trace.count += 1;
+        trace.retired = conn.close_complete and !conn.read_active and !conn.is_writing and
+            !conn.read_cancel_active and !conn.write_cancel_active and
+            conn.pool_ptr == null and conn.on_close_cb == null;
+    }
+};
+
+test "tcp: kqueue nested submit preserves active read and committed write descriptors" {
+    const xev = @import("xev");
+    if (comptime xev.dynamic or !xev.is_kqueue()) return error.SkipZigTest;
+
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var conn: tcp.TcpConnection = undefined;
+    var trace = TcpRetirement{};
+    var payload = [_]u8{'x'};
+    for (0..2) |generation| {
+        var pair: [2]std.posix.fd_t = undefined;
+        if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0)
+            return error.SocketPairFailed;
+        defer tcp.close_socket(pair[1]);
+        conn = .{
+            .socket = xev.TCP.initFd(pair[0]),
+            .loop = event_loop.get_xev_loop(),
+            .pool_ptr = &trace,
+            .on_close_cb = TcpRetirement.record,
+            .write_queue = &payload,
+        };
+        if (generation == 0) {
+            tcp.read_start(&conn, &event_loop);
+            try xev.submit(conn.loop);
+        } else {
+            // The pre-cancel submit can commit this write before its callback runs.
+            conn.write_len = payload.len;
+            conn.arm_write();
+        }
+        tcp.close_connection(&conn);
+        tcp.close_connection(&conn);
+        // Another connection's pre-cancel submit drains ordinary closes before
+        // the next tick has processed the separate cancellation queue.
+        try xev.submit(conn.loop);
+        try std.testing.expect(std.c.fcntl(pair[0], std.posix.F.GETFD) >= 0);
+        try std.testing.expect(!conn.close_complete);
+        try std.testing.expectEqual(generation, trace.count);
+        try std.testing.expect(if (generation == 0)
+            conn.read_active and conn.read_cancel_active
+        else
+            conn.is_writing and conn.write_cancel_active);
+
+        try loop.run(&event_loop);
+        try std.testing.expectEqual(.BADF, std.c.errno(std.c.fcntl(pair[0], std.posix.F.GETFD)));
+        try std.testing.expect(trace.retired);
+        tcp.release_closed_connection(&conn);
+        try std.testing.expectEqual(generation + 1, trace.count);
+        if (generation == 1) {
+            var received: [2]u8 = undefined;
+            const n = try std.posix.read(pair[1], &received);
+            try std.testing.expectEqualSlices(u8, &payload, received[0..n]);
+        }
+    }
+}
+
+test "tcp: kqueue waits for both cancellation orders before submitting one close" {
+    var conn: tcp.TcpConnection = undefined;
+    var trace = TcpRetirement{};
+    var submissions: usize = 0;
+    for (0..6) |generation| {
+        const read = generation / 2 != 1;
+        const write = generation / 2 != 0;
+        const cancel_first = generation % 2 == 0;
+        conn = .{
+            .socket = undefined,
+            .closing = true,
+            .read_active = read,
+            .read_cancel_active = read,
+            .is_writing = write,
+            .write_cancel_active = write,
+            .pool_ptr = &trace,
+            .on_close_cb = TcpRetirement.record,
+        };
+        // Treat each submitted close as immediately drained by a nested submit.
+        try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn));
+        if (cancel_first) {
+            conn.read_cancel_active = false;
+            conn.write_cancel_active = false;
+        } else {
+            conn.read_active = false;
+            conn.is_writing = false;
+        }
+        try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn));
+        conn.read_active = false;
+        conn.is_writing = false;
+        conn.read_cancel_active = false;
+        conn.write_cancel_active = false;
+        for (0..2) |_| {
+            switch (tcp.close_action(.kqueue, &conn)) {
+                .submit => {
+                    submissions += 1;
+                    conn.close_submitted = true;
+                },
+                .wait => {},
+                else => return error.PrematureRelease,
+            }
+        }
+        try std.testing.expectEqual(generation + 1, submissions);
+        try std.testing.expectEqual(generation, trace.count);
+        conn.close_complete = true;
+        tcp.release_closed_connection(&conn);
+        tcp.release_closed_connection(&conn);
+        try std.testing.expect(trace.retired);
+        try std.testing.expectEqual(generation + 1, trace.count);
+    }
+}

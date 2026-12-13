@@ -201,6 +201,7 @@ pub const TcpConnection = struct {
     is_writing: bool = false,
     read_cancel_active: bool = false,
     write_cancel_active: bool = false,
+    close_submitted: bool = false,
     close_complete: bool = false,
     was_backpressured: bool = false,
     close_when_drained: bool = false,
@@ -2868,6 +2869,8 @@ pub fn close_after_flush(conn: *TcpConnection) void {
 pub fn close_connection(conn: *TcpConnection) void {
     if (conn.closing) return;
     conn.closing = true;
+    // Pooled slots are initialized field by field. Start a fresh close cycle.
+    conn.close_submitted = false;
     _ = conn.abort_controller.abort(.connection_closed);
     conn.close_when_drained = false;
     conn.dispatch_suspended = false;
@@ -2905,9 +2908,8 @@ pub fn close_connection(conn: *TcpConnection) void {
         };
     }
 
-    // Cancel every armed completion so each backend drops its active count
-    // before the descriptor closes. kqueue abandons the target callback but
-    // still completes the cancel, so the close path waits for both.
+    // On kqueue a nested submit can run a close before the next tick
+    // processes cancellations. Both target and cancel still own the fd.
     if (conn.read_active) {
         conn.read_cancel_active = true;
         core_loop.cancel(
@@ -2931,11 +2933,11 @@ pub fn close_connection(conn: *TcpConnection) void {
         );
     }
 
-    if (builtin.os.tag == .windows) {
-        release_closed_connection(conn);
-        return;
-    }
+    release_closed_connection(conn);
+}
 
+fn submit_socket_close(conn: *TcpConnection) void {
+    conn.close_submitted = true;
     conn.socket.close(
         conn.loop,
         &conn.close_completion,
@@ -3037,19 +3039,34 @@ fn finish_iocp_dispatch(conn: *TcpConnection, release: ?CloseCallback) void {
     if (conn.closing) release_closed_connection(conn);
 }
 
+/// epoll and io_uring use eager asynchronous close.
+pub const ClosePolicy = enum { eager, kqueue, iocp };
+pub const CloseAction = enum { wait, submit, inline_close, release };
+
+/// The socket and the pool slot have distinct retirement conditions.
+pub fn close_action(policy: ClosePolicy, conn: *const TcpConnection) CloseAction {
+    if (!conn.closing) return .wait;
+    if (policy == .eager and !conn.close_complete and !conn.close_submitted) return .submit;
+    if (conn.read_active or conn.is_writing) return .wait;
+    if (conn.read_cancel_active or conn.write_cancel_active) return .wait;
+    if (conn.close_complete) return .release;
+    if (policy == .iocp) return .inline_close;
+    if (!conn.close_submitted) return .submit;
+    return .wait;
+}
+
 /// Retires the socket before returning the connection to its owning pool.
 pub fn release_closed_connection(conn: *TcpConnection) void {
-    if (!conn.closing) return;
-    if (conn.read_active or conn.is_writing) return;
-    if (conn.read_cancel_active or conn.write_cancel_active) return;
-    if (builtin.os.tag == .windows) {
-        // CancelIoEx and the target result both need a live socket.
-        if (!conn.close_complete) {
+    const policy: ClosePolicy = if (builtin.os.tag == .windows) .iocp else if (xev.is_kqueue()) .kqueue else .eager;
+    switch (close_action(policy, conn)) {
+        .wait => return,
+        .submit => if (builtin.os.tag != .windows) return submit_socket_close(conn) else unreachable,
+        .inline_close => {
             close_socket(xev.tcp_fd(conn.socket));
             conn.close_complete = true;
-        }
+        },
+        .release => {},
     }
-    if (!conn.close_complete) return;
 
     const callback = conn.on_close_cb orelse return;
     const pool = conn.pool_ptr orelse return;
