@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
+    inputs:
+      archive_sha256:
+        description: Optional digest from check_dependency_archives.sh --local DIR
+        type: string
 
 permissions:
   contents: read
@@ -32,3 +36,22 @@ jobs:
 
       - name: Require every fork mirror to match upstream
         run: sh scripts/check_dependency_forks.sh --exact-mirrors
+
+  archives:
+    if: github.event_name == 'workflow_dispatch' && inputs.archive_sha256 != ''
+    needs: mirrors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Compare retained Git trees and verify all Zig and Nix sources
+        env:
+          EXPECTED: ${{ inputs.archive_sha256 }}
+        run: |
+          date -u
+          hostname
+          git rev-parse HEAD
+          nix develop --no-update-lock-file -c bash scripts/check_dependency_archives.sh "$EXPECTED"

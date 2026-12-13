@@ -17,7 +17,7 @@ fail()
 
 # The package stays a minimal Zig and C source set: test sources and the
 # retired src/test.zig aggregator must never reach a downstream consumer.
-forbidden_paths='^(tests(/|$)|src/tests(/|$)|src/test\.zig$)'
+forbidden_paths='^(tests(/|$)|src/tests(/|$)|src/test\.zig$|vendor/h1spec(/|$))'
 
 paths_block=$(awk '
     !inside && /\.paths = \./ { inside = 1 }
@@ -27,8 +27,9 @@ paths_block=$(awk '
 if printf '%s\n' "$paths_block" |
     tr ',' '\n' |
     sed -n 's/[^"]*"\([^"]*\)".*/\1/p' |
-    grep -Eq "$forbidden_paths"; then
-    fail "build.zig.zon .paths must not ship test sources"
+    sed 's|^\./||; s|/*$||' |
+    grep -Eq "$forbidden_paths|^(vendor|\.)?$"; then
+    fail "build.zig.zon .paths must not ship test sources or include vendor or the repository root"
 fi
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/uwebzockets-package.XXXXXX")
@@ -53,6 +54,8 @@ members=$(tar -tzf "$fetched" | sed 's|^[^/]*/||')
 [ -n "$members" ] || fail "fetched package archive is empty"
 printf '%s\n' "$members" | grep -Eq '^src/root\.zig$' ||
     fail "fetched package has no src/root.zig"
+printf '%s\n' "$members" | grep -Fxq 'vendor/sqlite/sqlite3.c' ||
+    fail "fetched package has no vendor/sqlite/sqlite3.c"
 if printf '%s\n' "$members" | grep -Eq "$forbidden_paths"; then
     printf '%s\n' "$members" | grep -E "$forbidden_paths" >&2
     fail "fetched package ships test sources"
