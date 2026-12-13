@@ -54,7 +54,8 @@ dependency migrations, and decisions.
 - `builds/testing.zig`, `builds/fuzzing.zig`, `builds/examples.zig`,
   `builds/targets/{native,wasm,ebpf}.zig`: steps, C++/C smoke compilation,
   archive verification, OSS-Fuzz object export, and example execution.
-- `flake.nix`: pinned Nixpkgs 26.05, native GNU/macOS and musl packages,
+- `flake.nix`: Nixpkgs 26.11 by default and 26.05 on Intel macOS
+  (`x86_64-darwin`), native GNU/macOS and musl packages,
   compile-test checks, a Zig-only dev shell, default target, sanitizer
   runtime, glibc, and dynamic-linker exports.
 - `scripts/`: `check_conventions.sh`, `check_release_version.sh`,
