@@ -254,12 +254,20 @@ static int smoke(void)
 }
 
 #ifdef __linux__
+#include <stdio.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+
+enum { stack_bytes = 8192 * 1024 };
 
 static int check_constructors(void)
 {
     uwz_app *app = NULL;
+    struct rlimit limit;
+
+    if (getrlimit(RLIMIT_STACK, &limit) != 0 ||
+        limit.rlim_cur != stack_bytes || limit.rlim_max != stack_bytes)
+        return 44;
 
     if (uwz_app_create(&app) != UWZ_OK || app == NULL)
         return 31;
@@ -280,11 +288,49 @@ static int check_constructors(void)
     return 0;
 }
 
-static int check_stack(void)
+/* An explicit loader owns /proc/self/exe. Preserve its library path and preload. */
+static int constructor_args(char *cmdline, size_t len, const char *artifact, char **args)
 {
-    const rlim_t bytes = 8192 * 1024;
-    const struct rlimit limit = { bytes, bytes };
+    size_t count = 0;
+
+    if (len == 0 || cmdline[len - 1] != '\0')
+        return 45;
+    for (size_t pos = 0; pos < len; pos += strlen(cmdline + pos) + 1) {
+        if (count == 6 || cmdline[pos] == '\0')
+            return 45;
+        args[count++] = cmdline + pos;
+    }
+    if (count != 1 && count != 4 && count != 6)
+        return 45;
+    if (count > 1 && strcmp(args[1], "--library-path") != 0)
+        return 45;
+    if (count == 6 && strcmp(args[3], "--preload") != 0)
+        return 45;
+    if (strcmp(args[count - 1], artifact) != 0)
+        return 45;
+    args[count] = "--constructors";
+    args[count + 1] = NULL;
+    return 0;
+}
+
+static int check_stack(const char *artifact)
+{
+    const struct rlimit limit = { stack_bytes, stack_bytes };
+    char cmdline[16384];
+    char *args[8];
     int status;
+
+    FILE *file = fopen("/proc/self/cmdline", "rb");
+    if (file == NULL)
+        return 46;
+    size_t len = fread(cmdline, 1, sizeof(cmdline), file);
+    int complete = feof(file) && !ferror(file);
+    if (fclose(file) != 0 || !complete)
+        return 46;
+    int result = constructor_args(cmdline, len, artifact, args);
+    if (result != 0)
+        return result;
+
     pid_t child = fork();
 
     if (child < 0)
@@ -293,7 +339,8 @@ static int check_stack(void)
         /* Set the limit before exec so the kernel builds a fresh stack. */
         if (setrlimit(RLIMIT_STACK, &limit) != 0)
             _exit(40);
-        execl("/proc/self/exe", "c_api_smoke", "--constructors", (char *) NULL);
+        alarm(60);
+        execv("/proc/self/exe", args);
         _exit(41);
     }
     if (waitpid(child, &status, 0) != child)
@@ -307,7 +354,9 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--constructors") == 0)
         return check_constructors();
-    int result = check_stack();
+    if (argc != 1)
+        return 45;
+    int result = check_stack(argv[0]);
     if (result != 0)
         return result;
     return smoke();
