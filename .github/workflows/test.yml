@@ -41,6 +41,14 @@ jobs:
       - name: Run debug tests
         run: nix develop "path:." -c zig build test --summary all
 
+      - name: Run UDP wake tests on epoll
+        env:
+          UWZ_UDP_WAKE_BACKEND: epoll
+        run: |
+          # Zig can reuse test results across environment changes. Give this run a unique binary.
+          build_id=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+          nix develop "path:." -c zig build test-unit -Dtest-filter='udp wake:' --build-id="0x$build_id" -j2 --summary all
+
       - name: Verify gRPC loopback interoperability
         run: |
           nix develop "path:." -c zig build grpc-httparena -Dgrpc=true --summary all
