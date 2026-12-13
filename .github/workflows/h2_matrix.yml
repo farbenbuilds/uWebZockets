@@ -23,7 +23,7 @@ jobs:
       - name: Build and verify the pinned h2load
         shell: bash
         run: |
-          generator=$(nix build --impure --no-link --print-out-paths --expr 'import ./scripts/h2_load/default.nix')
+          generator=$(nix build --impure --no-link --print-out-paths --expr '(import ./scripts/h2_load/default.nix).out')
           echo "$generator/bin" >> "$GITHUB_PATH"
       - name: Characterize both cluster modes on this host
         shell: bash

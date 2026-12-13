@@ -22,5 +22,5 @@ Build the generator and run its deterministic callback fixture from the
 repository root.
 
 ```sh
-nix build --impure --no-link --print-out-paths --expr 'import ./scripts/h2_load/default.nix'
+nix build --impure --no-link --print-out-paths --expr '(import ./scripts/h2_load/default.nix).out'
 ```
