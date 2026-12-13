@@ -2,7 +2,7 @@ const std = @import("std");
 const support = @import("test_support");
 const parser = support.http_parser;
 const Request = parser.Request;
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 const ws_handshake = support.ws_handshake;
 const quic_validation = support.quic_validation;
 const json_rpc = support.json_rpc;
@@ -80,7 +80,7 @@ fn fuzz_protocol_parsers(_: void, smith: *std.testing.Smith) !void {
     try fuzz_http_query(smith);
     try fuzz_content_coding(smith);
     try fuzz_cookie_jar(smith);
-    try fuzz_zslay_receive(smith);
+    try fuzz_tachyon_receive(smith);
     fuzz_extension_negotiation(smith);
     fuzz_http3_validation(smith);
     try fuzz_json_rpc(smith);
@@ -389,14 +389,14 @@ fn slice_within_buffer(buffer: []const u8, slice: []const u8) bool {
     return slice_start >= start and slice_start + slice.len <= end;
 }
 
-fn fuzz_zslay_receive(smith: *std.testing.Smith) !void {
+fn fuzz_tachyon_receive(smith: *std.testing.Smith) !void {
     @disableInstrumentation();
 
     // Smith generates malformed frames, so parser errors end the current sample.
     var input: [4096]u8 = undefined;
     const input_len: usize = @intCast(smith.slice(&input));
-    var nodes: [4]zslay.FrameNode = undefined;
-    var conn = zslay.Conn.init(&nodes, .{
+    var nodes: [4]tachyon.zslay.FrameNode = undefined;
+    var conn = tachyon.zslay.Conn.init(&nodes, .{
         .role = .server,
         .max_frame_len = input.len,
         .max_message_len = input.len,

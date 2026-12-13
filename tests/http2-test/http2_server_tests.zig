@@ -1,3 +1,4 @@
+const loopback = @import("../support/loopback.zig");
 const std = @import("std");
 const support = @import("test_support");
 const http2 = support.http2;
@@ -2259,9 +2260,12 @@ fn expect_idempotent_producer_abort(saturate: bool) !void {
     var event_loop = try support.loop.init();
     defer support.loop.deinit(&event_loop);
     const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    const windows = @import("builtin").os.tag == .windows;
+    const sockets = if (windows) try loopback.pair() else {};
+    defer if (windows) loopback.close(sockets.client);
     var ring: [1024]u8 = undefined;
     var conn = support.tcp.TcpConnection{
-        .socket = try @import("xev").TCP.init(address),
+        .socket = if (windows) @import("xev").TCP.initFd(sockets.peer) else try @import("xev").TCP.init(address),
         .io = std.testing.io,
         .router = &router,
         .write_queue = &ring,
@@ -2270,6 +2274,12 @@ fn expect_idempotent_producer_abort(saturate: bool) !void {
     defer {
         support.tcp.close_connection(&conn);
         event_loop.xev_loop.run(.until_done) catch @panic("producer abort close did not drain");
+    }
+    if (windows) {
+        const c = @import("c");
+        var remote: c.sockaddr_in = undefined;
+        var size: c_int = @sizeOf(c.sockaddr_in);
+        try std.testing.expectEqual(@as(c_int, 0), c.getpeername(@intFromPtr(@import("xev").tcp_fd(conn.socket)), @ptrCast(&remote), &size));
     }
     // Keep output queued until the test explicitly drives the event loop.
     conn.begin_write_batch();

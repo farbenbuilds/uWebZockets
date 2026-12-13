@@ -19,7 +19,8 @@ cd uWebZockets
 nix develop
 ```
 
-The flake pins Nixpkgs 26.05 and provides Zig 0.17.1 plus development tooling.
+The flake pins Zig 0.17.1 via zig-overlay and uses Nixpkgs 26.11 by default.
+Intel macOS uses Nixpkgs 26.05, the last release supporting x86_64-darwin.
 Every C and C++ dependency is fetched and compiled by Zig, so no CMake, Ninja,
 Go, Perl, Python, `patch`, or zlib installation is required.
 
@@ -242,7 +243,8 @@ For every maintained dependency:
    provenance. Never rewrite a pinned commit; add a revert or follow-up commit.
 
 For libxev, keep `uwz/zig-0.17` on the newest upstream commit compatible with
-Zig 0.17.1 and run the native Windows compile job. The native Windows runtime is a manual follow-up. For lsquic, keep
+Zig 0.17.1. Run the Windows compile and runtime checks and the macOS runtime
+suite on the integrated revision. For lsquic, keep
 `lsquic_versions_to_string.c` committed in the fork, run the HTTP/3
 cross-implementation gate, and update the generated table with LSQ-002 when
 the upstream version enum changes. For h1spec, run the compliance job from the
@@ -272,13 +274,26 @@ the matching `builds/` module if upstream added or removed a translation unit.
    do not leave an `Unreleased` placeholder in a final release snapshot.
 3. Verify `THIRD_PARTY_NOTICES.md` and every packaged license. For any
    maintained fork pin, resolve the pinned commit from a second machine and
-   against the retained archive.
+   against the retained archive. Keep `vendor/h1spec` test-only. Check
+   that tag archives, filtered Zig packages and Nix derivation sources
+   exclude its files. Never distribute a recursive checkout.
 4. Pass local formatting, convention, test, and build checks.
 5. Pass ASan/UBSan/leak, MemorySanitizer, Smith fuzz, OSS-Fuzz object/smoke,
    Autobahn, h1spec, and HTTP/3 cross-implementation checks on the release
    commit.
-6. Tag the final commit as `v<version>` and push the tag.
-7. Confirm the release notes render the changelog, `scripts/check_package_paths.sh`
+6. Create a signed annotated tag `v<version>` directly on the release merge commit
+   using a signing key registered with GitHub. Before pushing, run
+   `git verify-tag 'v<version>'` locally and confirm that
+   `git rev-parse 'v<version>^{commit}'` returns the merge commit SHA.
+7. Push only the verified tag. Read its object SHA from GitHub's
+   `GET /repos/{owner}/{repo}/git/ref/tags/v<version>` response and fetch
+   `GET /repos/{owner}/{repo}/git/tags/{sha}`. Confirm the tag name and SHA,
+   `verification.verified` is boolean `true`, and the target is the same
+   merge commit. Publication requires all of these checks.
+8. Confirm the release notes render the changelog, `scripts/check_package_paths.sh`
    passes on the release commit, and the tag resolves through `zig fetch` before
    announcing the release. Releases publish source only; there are no archives
    or `SHA256SUMS` to review.
+
+Leave historical tags unchanged. Nonmatching suffixed downstream tags run
+standard verification only and skip publication.

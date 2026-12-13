@@ -17,9 +17,10 @@ fail()
 
 # The package stays a minimal Zig and C source set: test sources and the
 # retired src/test.zig aggregator must never reach a downstream consumer.
-forbidden_paths='^(tests(/|$)|src/tests(/|$)|src/test\.zig$)'
+forbidden_paths='^(tests(/|$)|src/tests(/|$)|src/test\.zig$|vendor/h1spec(/|$))'
 
 paths_block=$(awk '
+    { sub(/\/\/.*/, "") }
     !inside && /\.paths = \./ { inside = 1 }
     inside { print; if (/\}/) exit }
 ' build.zig.zon)
@@ -27,15 +28,21 @@ paths_block=$(awk '
 if printf '%s\n' "$paths_block" |
     tr ',' '\n' |
     sed -n 's/[^"]*"\([^"]*\)".*/\1/p' |
-    grep -Eq "$forbidden_paths"; then
-    fail "build.zig.zon .paths must not ship test sources"
+    sed 's|^\./||; s|/*$||' |
+    grep -Eq "$forbidden_paths|^(vendor|\.)?$"; then
+    fail "build.zig.zon .paths must not ship test sources or include vendor or the repository root"
 fi
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/uwebzockets-package.XXXXXX")
 trap 'rm -rf "$tmp_dir"' 0 1 2 15
 
 archive=$tmp_dir/uwebzockets.tar.gz
-git ls-files -z | tar --null --no-recursion -C "$repo_root" -czf "$archive" -T -
+# Let Zig evaluate escaped paths against a synthetic file inside the empty
+# gitlink. Never recurse into the checked-out compliance suite.
+mkdir -p "$tmp_dir/vendor/h1spec"
+touch "$tmp_dir/vendor/h1spec/probe.ts"
+git ls-files -z | tar --null --no-recursion -C "$repo_root" -czf "$archive" -T - \
+    -C "$tmp_dir" vendor/h1spec/probe.ts
 [ -s "$archive" ] || fail "unable to archive the tracked tree"
 
 package_hash=$(zig fetch "$archive" | tail -n 1)
@@ -53,6 +60,8 @@ members=$(tar -tzf "$fetched" | sed 's|^[^/]*/||')
 [ -n "$members" ] || fail "fetched package archive is empty"
 printf '%s\n' "$members" | grep -Eq '^src/root\.zig$' ||
     fail "fetched package has no src/root.zig"
+printf '%s\n' "$members" | grep -Fxq 'vendor/sqlite/sqlite3.c' ||
+    fail "fetched package has no vendor/sqlite/sqlite3.c"
 if printf '%s\n' "$members" | grep -Eq "$forbidden_paths"; then
     printf '%s\n' "$members" | grep -E "$forbidden_paths" >&2
     fail "fetched package ships test sources"

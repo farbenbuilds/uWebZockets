@@ -4,9 +4,7 @@
   fetchgit,
   fetchurl,
   fetchzip,
-  runCommandLocal,
-  # nixpkgs has no Zig 0.17 yet, so until it does this has to be passed in:
-  # `zig_0_17 = zig-overlay.packages.${system}."0.17.1"`, for instance.
+  runCommand,
   zig_0_17,
   zstd,
   name ? "zig-packages",
@@ -53,11 +51,11 @@ let
       rev = "92e6a0db9fa848d742f9eb286c92afc60f2c3dda";
       hash = "sha256-QVF2XL8Qu3mTszKKtx+8BExkTGkpMANXjkAe3XXPUJQ=";
     };
-    "libxev-0.0.0-86vtc6VOFABwZi_Ea4unIF6d1y6aFMKSFhRWq1WoaHwW" = fetchZigGit {
+    "libxev-0.0.0-86vtc4xnFQBJRXrobncsVSvXd3lPil3HKqXrFoI-J5Qa" = fetchZigGit {
       name = "libxev";
       url = "https://github.com/farbenbuilds/libxev";
-      rev = "b2b9304825fc8fe3c42a32d5308a554633bc8abf";
-      hash = "sha256-m0X69FfQKd69qo9WH488TG1icCR9G0K8JRCdCpCWC/4=";
+      rev = "a8090ddf385af40c05c1d24c202646eaeed23ec8";
+      hash = "sha256-taFF4AJarS1o+hRLgSNIXe19NSHL6Eqfd8uQTaJ9yyU=";
     };
     "N-V-__8AABdJVQA4Si44bpY_UYIuBqJm--4p63YluoS15TT-" = fetchZigGit {
       name = "lshpack";
@@ -71,27 +69,37 @@ let
       rev = "91567706c41c0d97ab8dc576873ecd472d7869fa";
       hash = "sha256-kbwtvlEmWBA+qUUwYhpZuh5rvNxBum30d6RQDbAF5AM=";
     };
-    "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ" = fetchZigGit {
+    "N-V-__8AAM6TdAA3jJueByCGZu8PsHHydVIad496J2Fhc--L" = fetchZigGit {
       name = "lsquic";
       url = "https://github.com/farbenbuilds/lsquic";
-      rev = "e09014948172e96666c9f7a450bfcdfde834d7bb";
-      hash = "sha256-zCravW7kJR6jpuwYKeKh+6wc9PnvZL6x8VgjEjtHf28=";
+      rev = "8882961f65a9dfa06f187b54ad85a63ed57ae326";
+      hash = "sha256-lCLPZ8DC3An5EeHRzLOeYyWb87Nqr6KAB8UNDzW7DMo=";
+    };
+    "tachyon-0.1.6-YdCJDqpCBQAdLMd__87m-joNY_bQbNKB_HSfY_kRLBQL" = fetchZigGit {
+      name = "tachyon";
+      url = "https://github.com/farbenbuilds/tachyon";
+      rev = "87e80489c6bca92c3892c7d834b13c8b35db4c18";
+      hash = "sha256-To4BfHkk+qg5EOBO6nFURbXNDsXgQ9Ctv0+J12R814c=";
     };
     "N-V-__8AAJ2cNgAgfBtAw33Bxfu1IWISDeKKSr3DAqoAysIJ" = fetchzip {
       name = "zlib";
       url = "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz";
       hash = "sha256-tKLefmGqB2HVUMILJ7Gqa0v9GH7fqv64d5S5kK1tcYU=";
     };
-    "zslay-0.6.0-OB-IfP4mBAB_l82D5YPdIT-5yMMFbKz4JlCYXFyFLzL5" = fetchzip {
+    "zslay-0.6.1-OB-IfN19AQBUrppAs5wPdF6Mh8iCngZXb7jXxt622JDB" = fetchzip {
       name = "zslay";
-      url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.6.0.tar.gz";
-      hash = "sha256-WfMPdWjscdPhC33CpQ9fiQSBy3Wj2jOIbGMErQk8zCQ=";
+      url = "https://github.com/farbenbuilds/zslay/archive/refs/tags/v0.6.1.tar.gz";
+      hash = "sha256-4sNFnz1rVkjHo0nYDxhSBdJOPtpoyzWZ/CbJHjIcK5U=";
     };
   };
 
-  # The packages whose own manifest declares a dependency by `.path`, which
-  # Zig 0.16.0 cannot build through `zig build --system`. Listed here too so
-  # that every version's expression offers the same things; see the README.
+  # The packages whose own manifest declares a dependency by `.path`. Zig
+  # 0.17.0 cannot build these through `zig build --system`: it roots the system
+  # package directory at its absolute store path, so a `.path` dependency
+  # inside one of these resolves to an absolute path, which it refuses with
+  # "expected path relative to build root; found absolute path". A package
+  # that wants `--system` copies each of these into its build root and passes
+  # `--fork=` with a relative path; see the README.
   pathDependencyPackages = [
   ];
 in
@@ -106,7 +114,13 @@ in
 # what the directory walk calls a file, so symlinked headers are skipped
 # without a word. Building them all in one derivation gives real files from
 # the start, without a second copy of everything.
-runCommandLocal name
+#
+# `runCommand` and not `runCommandLocal`: the result is worth taking from a
+# binary cache. Building it locally means first fetching a whole Zig, and
+# under 0.17 compiling its fetch build runner too, which is minutes on a small
+# CI machine; `runCommandLocal` forbids substituting it, so every job that
+# wants the packages builds them again even when a cache already holds them.
+runCommand name
   {
     nativeBuildInputs = [ zig_0_17 ];
     passthru = { inherit pathDependencyPackages; };

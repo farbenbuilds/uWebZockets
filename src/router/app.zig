@@ -8,7 +8,8 @@ const core_signal = @import("../core/signal.zig");
 const radix = @import("radix.zig");
 const xev = @import("xev");
 const PubSubEngine = @import("../ws/pubsub.zig").PubSubEngine;
-const DeflateContext = @import("../ws/deflate.zig").Context;
+const deflate = @import("../ws/deflate.zig");
+const DeflateContext = deflate.Context;
 const HttpCompressionPool = @import("../http/compression_pool.zig").Pool;
 const ClientAuthConfig = @import("../crypto/tls.zig").ClientAuthConfig;
 const TlsContext = @import("../crypto/tls.zig").TlsContext;
@@ -1426,9 +1427,9 @@ pub fn configured_app_with_route_params(
                 return;
             }
 
-            var context = try DeflateContext.init(6);
+            var context = try DeflateContext.init();
             errdefer context.deinit();
-            const per_connection = try context.scratch_bound(max_ws_message_size);
+            const per_connection = try deflate.worst_case_scratch_bound(max_ws_message_size);
 
             const per_connection_storage = std.math.mul(
                 usize,
@@ -1450,9 +1451,9 @@ pub fn configured_app_with_route_params(
 
         /// Opens the per-worker compressor pool and validates scratch capacity.
         fn init_ws_deflate(capacity: usize, message_capacity: usize) !DeflateContext {
-            var context = try DeflateContext.init(6);
+            var context = try DeflateContext.init();
             errdefer context.deinit();
-            const per_connection = try context.scratch_bound(message_capacity);
+            const per_connection = try deflate.worst_case_scratch_bound(message_capacity);
             if (per_connection > capacity) return error.CompressionScratchTooSmall;
             return context;
         }
@@ -1581,6 +1582,7 @@ pub fn configured_app_with_route_params(
             conn.write_len = 0;
             conn.write_in_flight_len = 0;
             conn.is_writing = false;
+            conn.close_completion = .{};
             conn.close_complete = false;
             conn.was_backpressured = false;
             conn.close_when_drained = false;

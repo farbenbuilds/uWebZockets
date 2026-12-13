@@ -47,6 +47,12 @@ jobs:
       - name: Check action pins and Dependabot coverage
         run: /usr/bin/python3 scripts/actions_inventory_complete.py
 
+      - name: Check native runtime release gates
+        run: |
+          /usr/bin/python3 scripts/publish_requires_native_runtimes.py
+          /usr/bin/python3 -B scripts/test_publish_requires_native_runtimes.py
+          /usr/bin/python3 -B scripts/test_publish_requires_verified_annotated_tag.py
+
       - name: Check repository conventions
         run: sh scripts/check_conventions.sh
 
@@ -61,3 +67,23 @@ jobs:
 
       - name: Check documentation links
         run: sh scripts/check_docs.sh
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Check Nix package and test sources
+        shell: bash
+        run: |
+          test -f vendor/h1spec/http_test.ts
+          for attr in packages.x86_64-linux.default checks.x86_64-linux.{compile-tests,compile-tests-musl}; do
+            echo "Checking $attr.src"
+            result=$(nix eval --no-update-lock-file --json "path:$PWD#$attr.src" --apply '
+              src: !(builtins.pathExists (src + "/vendor/h1spec"))
+                && builtins.pathExists (src + "/vendor/sqlite/sqlite3.c")
+                && builtins.pathExists (src + "/tests/h1spec/main.zig")
+            ')
+            test "$result" = true
+          done

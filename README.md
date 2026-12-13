@@ -17,7 +17,7 @@ thread each, and reused without locking.
 - **Readable types:** named callback, event, and override types instead of
   inline anonymous structs, reflection-driven shapes, or type gymnastics.
 - **Cross-platform:** Linux and macOS support `x86_64` and `aarch64`. Hosted CI
-  runs Linux tests and cross-compiles the ARM64 macOS test graph. Windows
+  runs Linux and macOS tests and cross-compiles for ARM64 macOS. Windows
   (`x86_64-windows-gnu`) has a native compile and runtime job. Official support
   is claimed only after that job is green for the release commit.
 
@@ -350,7 +350,7 @@ normal shutdown path; clusters use `Cluster.catch_shutdown_signals()`.
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.5.0  ready in
+summary before the first accepting listener: `µWebZockets v2.5.5  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
@@ -520,7 +520,8 @@ in the repository so offline checkouts and gates retain the contract.
 - Supported: Linux and macOS on `x86_64` and `aarch64`. Hosted CI runs the Linux
   runtime and sanitizer matrix and cross-compiles the ARM64 macOS test graph in
   branch and matching release-tag checks. Intel macOS cross-compiles on demand.
-  The roadmap tracks macOS runtime coverage.
+  Pull requests and matching release tags also run the
+  [native macOS suite](.github/workflows/macos.yml) on `macos-latest`.
 - Native Windows coverage: `x86_64-windows-gnu` now has compile gates plus a
   `windows-2025` runtime job. The 1.9.0 accept and queued-close fixes are
   recorded in
@@ -550,8 +551,14 @@ release closes and which boundaries are deliberate or blocked upstream.
 [![h1spec Compliance](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/h1spec_compliance.yml)
 [![Benchmark](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml/badge.svg)](https://github.com/farbenbuilds/uWebZockets/actions/workflows/benchmark.yml)
 
-BoringSSL provides TLS, libxev drives non-blocking I/O, zslay 0.6.0 provides the
-WebSocket frame state machine, including negotiated RSV1 parsing, and lsquic provides QUIC. Zig compiles BoringSSL,
+Tachyon 0.1.6 provides WebSocket framing, handshake helpers and message
+validation. Its transitive zslay parser handles incremental reads. Optional
+permessage-deflate supports server windows of 9–15 bits and client windows
+of 8–15 bits without context takeover or per-message allocation. See the
+[WebSocket implementation](CODEBASE.md#websocket) for codec boundaries.
+
+BoringSSL provides TLS, libxev drives non-blocking I/O and lsquic provides QUIC.
+Zig compiles BoringSSL,
 lsquic (with ls-qpack and ls-hpack), libdeflate, and zlib from pinned packages,
 so the build needs only Zig. libxev, lsquic, and h1spec come from maintained
 downstream forks pinned by full commit. Use a released tag or pin an exact

@@ -226,6 +226,31 @@ test "udp wake: processing rearms the newly shortened engine deadline" {
     try std.testing.expectEqual(@as(usize, 2), fixture.transport.engine.processes);
 }
 
+test "iocp-retire: UDP receive" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const iocp = @import("../core-test/iocp_tests.zig");
+    var bundle = support.radix.DefaultBundle{};
+    var router = try Router.init(bundle.storage());
+    var fixture = try Fixture.init(&router);
+    defer fixture.deinit();
+    try fixture.start();
+    const transport = &fixture.transport;
+    const fd = xev.udp_fd(transport.socket);
+    transport.shutdown();
+    transport.shutdown();
+    const pending = iocp.expect_pending(fd, transport.close_complete);
+    const armed = !transport.is_drained() and
+        transport.read_active and transport.read_cancel_active;
+    try support.loop.run(&fixture.loop);
+    try std.testing.expect(transport.is_drained());
+    try pending;
+    try std.testing.expect(armed);
+    try std.testing.expect(!try iocp.socket_open(fd));
+    try std.testing.expect(transport.read_completion.state() == .dead);
+    try std.testing.expect(transport.read_cancel_completion.state() == .dead);
+    try std.testing.expectEqual(@as(usize, 1), transport.engine.cooldowns);
+}
+
 test "udp wake: shutdown drains an outstanding wake cancellation exactly once" {
     var bundle = support.radix.DefaultBundle{};
     var router = try Router.init(bundle.storage());

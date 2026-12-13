@@ -238,7 +238,7 @@ test "config: default slab carries the router region at the end" {
     // AsyncTarget beside its generation and lifecycle state.
     // Five kqueue completions save 80 bytes per connection versus Linux.
     // The parking action union saves eight bytes in each of nine slots.
-    // zslay 0.6.0's negotiated RSV1 flag grows each inline Conn by eight bytes.
+    // Tachyon's negotiated RSV1 flag grows each inline Conn by eight bytes.
     const expected_total: usize = switch (builtin.os.tag) {
         .macos => 689_739_392,
         .windows => 690_321_024,
@@ -246,6 +246,12 @@ test "config: default slab carries the router region at the end" {
     };
     if (comptime support.tcp.max_http2_streams == 8) {
         comptime std.debug.assert(total == expected_total);
+        const expected_conn_stride: usize = switch (builtin.os.tag) {
+            .macos => 31_072,
+            .windows => 31_640,
+            else => 31_160,
+        };
+        comptime std.debug.assert(@sizeOf(support.tcp.TcpConnection) == expected_conn_stride);
         try std.testing.expectEqual(expected_total, total);
     } else {
         // A deliberately enlarged build must reserve additional stream slots.
@@ -713,11 +719,8 @@ test "rejection: format_bytes renders compact binary units" {
 }
 
 test "deflate: planner bound covers negotiated compression scratch" {
-    var context = try support.ws_deflate.Context.init(6);
-    defer context.deinit();
-
     for ([_]usize{ 1, 64, 1024, 16 * 1024, 64 * 1024, 1024 * 1024 }) |input_len| {
-        const negotiated = try context.scratch_bound(input_len);
+        const negotiated = try @import("tachyon").max_compressed_len(input_len);
         const planned = try support.ws_deflate.worst_case_scratch_bound(input_len);
         try std.testing.expect(planned >= negotiated);
     }

@@ -23,11 +23,11 @@ pub const Artifacts = struct {
 /// musl `sys/queue.h` compatibility header below.
 const sources = [_][]const u8{
     "src/liblsquic/ls-qpack/lsqpack.c",
-    "src/liblsquic/lsquic_adaptive_cc.c",
     "src/liblsquic/lsquic_alarmset.c",
     "src/liblsquic/lsquic_arr.c",
     "src/liblsquic/lsquic_attq.c",
     "src/liblsquic/lsquic_bbr.c",
+    "src/liblsquic/lsquic_bbr3.c",
     "src/liblsquic/lsquic_bw_sampler.c",
     "src/liblsquic/lsquic_cfcw.c",
     "src/liblsquic/lsquic_chsk_stream.c",

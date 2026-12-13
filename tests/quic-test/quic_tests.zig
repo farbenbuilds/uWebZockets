@@ -84,6 +84,7 @@ test "quic: engine policy pins BBR congestion control and pacing" {
 
     try std.testing.expectEqual(@as(c_int, 0), accepted);
     try std.testing.expectEqual(@as(c_uint, 2), settings.es_cc_algo);
+    try std.testing.expectEqual(@as(c_uint, c.LSQUIC_DF_BBR3_LOSS_MODE), settings.es_bbr3_loss_mode);
     try std.testing.expectEqual(@as(c_int, 1), settings.es_pace_packets);
     try std.testing.expectEqual(@as(c_uint, 2), settings.es_max_streams_in);
 }

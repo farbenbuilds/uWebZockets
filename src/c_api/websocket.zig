@@ -1,7 +1,7 @@
 //! C ABI WebSocket operations: send, close, buffered amount, and bounded
 //! publish/subscribe.
 
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 const WebSocket = @import("../ws/socket.zig").WebSocket;
 const types = @import("types.zig");
 const errors = @import("errors.zig");
@@ -24,7 +24,7 @@ pub export fn uwz_websocket_send(
 ) c_int {
     const socket = cast_websocket(socket_pointer) orelse return types.invalid_argument;
     const message_bytes = errors.slice_bytes(message) orelse return types.invalid_argument;
-    const zig_opcode: zslay.Opcode = switch (opcode) {
+    const zig_opcode: tachyon.OpCode = switch (opcode) {
         0x1 => .text,
         0x2 => .binary,
         else => return types.invalid_argument,

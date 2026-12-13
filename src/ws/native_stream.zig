@@ -1,4 +1,4 @@
-const zslay = @import("zslay");
+const tachyon = @import("tachyon");
 const WebSocket = @import("socket.zig").WebSocket;
 const stream = @import("stream.zig");
 
@@ -6,8 +6,8 @@ pub const NativeAdapter = struct {
     pub fn send(context: *anyopaque, message: []const u8, kind: stream.MessageKind) !void {
         const socket: *WebSocket = @ptrCast(@alignCast(context));
         try socket.send(message, switch (kind) {
-            .binary => zslay.Opcode.binary,
-            .text => zslay.Opcode.text,
+            .binary => tachyon.OpCode.binary,
+            .text => tachyon.OpCode.text,
         });
     }
 

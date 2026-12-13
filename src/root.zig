@@ -160,7 +160,7 @@ pub const WsBehavior = @import("router/radix.zig").WsBehavior;
 /// WebSocket compression policy selected per route.
 pub const WsCompression = @import("router/radix.zig").WsCompression;
 /// RFC 6455 frame opcode.
-pub const Opcode = @import("zslay").Opcode;
+pub const Opcode = @import("tachyon").OpCode;
 /// Position-aware WebSocket masking helpers.
 pub const websocket_mask = @import("ws/mask.zig");
 /// Pure functional backpressure transition model.

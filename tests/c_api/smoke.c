@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <process.h>
+#include <windows.h>
 #define close_socket(s) closesocket(s)
 #define get_pid() ((unsigned int)_getpid())
 #else
@@ -19,6 +20,29 @@
 
 #include <stdint.h>
 #include <string.h>
+
+#ifdef _WIN32
+/* Bypass stdio buffers and locks so a stuck smoke leaves its last phase. */
+static void smoke_log(const char *message)
+{
+    DWORD written;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, (DWORD) strlen(message), &written, NULL);
+}
+
+enum { smoke_timeout_ms = 60000, smoke_timeout_exit = 124 };
+
+/* The standalone process exits with main, including on assertion failures. */
+static DWORD WINAPI watchdog(void *unused)
+{
+    (void) unused;
+    Sleep(smoke_timeout_ms);
+    TerminateProcess(GetCurrentProcess(), smoke_timeout_exit);
+    return 0;
+}
+#define smoke_phase(name) smoke_log("C smoke phase: " name "\n")
+#else
+#define smoke_phase(name) ((void) 0)
+#endif
 
 struct lifecycle_context {
     uwz_app **app;
@@ -46,13 +70,16 @@ static void route_handler(
     struct lifecycle_context *context = user_data;
 
     (void) request;
+    smoke_phase("handler");
     context->called = true;
     context->response_result = uwz_response_end(
         response,
         make_slice("200 OK"),
         make_slice("ok")
     );
+    smoke_phase("shutdown");
     context->shutdown_result = uwz_app_shutdown(*context->app);
+    smoke_phase("destroy in handler");
     context->destroy_result = uwz_app_destroy(context->app);
 }
 
@@ -87,6 +114,12 @@ static int smoke(void)
 #ifdef _WIN32
     SOCKET client = INVALID_SOCKET;
     WSADATA wsa_data;
+    const ULONGLONG started = GetTickCount64();
+    HANDLE timer = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+    if (timer == NULL)
+        return 101;
+    CloseHandle(timer);
+    smoke_phase("startup");
     if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0)
         return 100;
 #else
@@ -95,7 +128,7 @@ static int smoke(void)
     size_t sent = 0;
     unsigned int attempt;
 
-    if (strcmp(uwz_version(), "2.5.0") != 0)
+    if (strcmp(uwz_version(), "2.5.5") != 0)
         return 1;
     if (strcmp(uwz_error_name(UWZ_OK), "ok") != 0)
         return 2;
@@ -194,8 +227,10 @@ static int smoke(void)
         sent += (size_t) written;
     }
 
+    smoke_phase("run");
     if (uwz_app_run(app) != UWZ_OK)
         return 12;
+    smoke_phase("run returned");
     if (!context.called || context.response_result != UWZ_OK)
         return 13;
     if (context.shutdown_result != UWZ_OK)
@@ -207,18 +242,32 @@ static int smoke(void)
 #ifdef _WIN32
     WSACleanup();
 #endif
+    smoke_phase("destroy");
     if (uwz_app_destroy(&app) != UWZ_OK || app != NULL)
         return 17;
+#ifdef _WIN32
+    /* Reject late success even if the watchdog has not been scheduled. */
+    if (GetTickCount64() - started >= smoke_timeout_ms)
+        return smoke_timeout_exit;
+#endif
     return 0;
 }
 
 #ifdef __linux__
+#include <stdio.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+
+enum { stack_bytes = 8192 * 1024 };
 
 static int check_constructors(void)
 {
     uwz_app *app = NULL;
+    struct rlimit limit;
+
+    if (getrlimit(RLIMIT_STACK, &limit) != 0 ||
+        limit.rlim_cur != stack_bytes || limit.rlim_max != stack_bytes)
+        return 44;
 
     if (uwz_app_create(&app) != UWZ_OK || app == NULL)
         return 31;
@@ -239,11 +288,49 @@ static int check_constructors(void)
     return 0;
 }
 
-static int check_stack(void)
+/* An explicit loader owns /proc/self/exe. Preserve its library path and preload. */
+static int constructor_args(char *cmdline, size_t len, const char *artifact, char **args)
 {
-    const rlim_t bytes = 8192 * 1024;
-    const struct rlimit limit = { bytes, bytes };
+    size_t count = 0;
+
+    if (len == 0 || cmdline[len - 1] != '\0')
+        return 45;
+    for (size_t pos = 0; pos < len; pos += strlen(cmdline + pos) + 1) {
+        if (count == 6 || cmdline[pos] == '\0')
+            return 45;
+        args[count++] = cmdline + pos;
+    }
+    if (count != 1 && count != 4 && count != 6)
+        return 45;
+    if (count > 1 && strcmp(args[1], "--library-path") != 0)
+        return 45;
+    if (count == 6 && strcmp(args[3], "--preload") != 0)
+        return 45;
+    if (strcmp(args[count - 1], artifact) != 0)
+        return 45;
+    args[count] = "--constructors";
+    args[count + 1] = NULL;
+    return 0;
+}
+
+static int check_stack(const char *artifact)
+{
+    const struct rlimit limit = { stack_bytes, stack_bytes };
+    char cmdline[16384];
+    char *args[8];
     int status;
+
+    FILE *file = fopen("/proc/self/cmdline", "rb");
+    if (file == NULL)
+        return 46;
+    size_t len = fread(cmdline, 1, sizeof(cmdline), file);
+    int complete = feof(file) && !ferror(file);
+    if (fclose(file) != 0 || !complete)
+        return 46;
+    int result = constructor_args(cmdline, len, artifact, args);
+    if (result != 0)
+        return result;
+
     pid_t child = fork();
 
     if (child < 0)
@@ -252,7 +339,8 @@ static int check_stack(void)
         /* Set the limit before exec so the kernel builds a fresh stack. */
         if (setrlimit(RLIMIT_STACK, &limit) != 0)
             _exit(40);
-        execl("/proc/self/exe", "c_api_smoke", "--constructors", (char *) NULL);
+        alarm(60);
+        execv("/proc/self/exe", args);
         _exit(41);
     }
     if (waitpid(child, &status, 0) != child)
@@ -266,7 +354,9 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--constructors") == 0)
         return check_constructors();
-    int result = check_stack();
+    if (argc != 1)
+        return 45;
+    int result = check_stack(argv[0]);
     if (result != 0)
         return result;
     return smoke();

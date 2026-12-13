@@ -152,8 +152,10 @@ still perform workload-specific QUIC load testing.
 Cross-platform support covers Linux and macOS on `x86_64` and `aarch64`.
 Windows (`x86_64-windows-gnu` / MinGW ABI) has a native job that compiles the
 complete Zig 0.17.1 safe-mode test/ABI graph and builds the static libraries.
-The native runtime suite is a manual follow-up because libxev IOCP cancel
-handling is not yet stable; official support follows a green runtime job. No Windows binaries are published. FreeBSD, NetBSD, OpenBSD, and
+Release tags also require native macOS and Windows runtime checks, including
+Windows SQL IOCP loopback tests. Official Windows support requires a green
+runtime job for the release commit. No Windows binaries are published.
+FreeBSD, NetBSD, OpenBSD, and
 DragonFlyBSD share the build graph but are not officially supported and have
 no dedicated runtime CI coverage. Treat unverified platforms as community
 builds and validate them against your own deployment requirements.

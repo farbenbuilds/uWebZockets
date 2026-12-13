@@ -1,6 +1,7 @@
 name: Windows Build and Runtime Check
 
 on:
+  pull_request:
   workflow_dispatch:
   workflow_call:
 
@@ -70,6 +71,14 @@ jobs:
         shell: pwsh
         run: if ((zig version) -ne "0.17.1") { exit 1 }
 
+      - name: Compile Windows runtime tests
+        shell: pwsh
+        run: zig build test-compile --summary all
+
       - name: Run Windows test suite
         shell: pwsh
-        run: zig build test --summary all
+        run: zig build test --summary all --test-timeout 120s
+
+      - name: Run Windows SQL IOCP loopback tests
+        shell: pwsh
+        run: zig build test-unit -Dsql=true -Dtest-filter=sql-iocp --summary all --test-timeout 120s

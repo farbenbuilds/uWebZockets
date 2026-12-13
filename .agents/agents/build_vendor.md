@@ -64,8 +64,8 @@ decisions.
 - Maintained dependency provenance: libxev, lsquic, and h1spec each have a
   read-only mirror and an append-only integration branch. Pin full 40-hex
   commits or submodule gitlinks and record `uwz(<area>): ...` ledger commits.
-  Current pins: libxev `b2b93048`, lsquic `e0901494`, h1spec `999ba9e8`; no
-  local patch or overlay remains.
+  Read the current pins and ledger in `docs/dependency_forks.md`. Keep
+  h1spec test-only and exclude its source from distribution.
 - `builds/orchestrator.zig`: target routing (native POSIX/Windows, wasm32,
   `all-targets`), `UWEBZOCKETS_DEFAULT_TARGET`, unsupported-target panic.
 - `builds/vendor/root.zig` plus `builds/vendor/boringssl.zig`,
@@ -80,7 +80,8 @@ decisions.
 - `builds/testing.zig`, `builds/fuzzing.zig`, `builds/examples.zig`,
   `builds/targets/{native,wasm,ebpf}.zig`: steps, C++/C smoke compilation,
   archive verification, OSS-Fuzz object export, and example execution.
-- `flake.nix`: pinned Nixpkgs 26.05, native GNU/macOS and musl packages,
+- `flake.nix`: Nixpkgs 26.11 by default and 26.05 on Intel macOS
+  (`x86_64-darwin`), native GNU/macOS and musl packages,
   compile-test checks, a Zig-only dev shell, default target, sanitizer
   runtime, glibc, and dynamic-linker exports.
 - `scripts/`: `check_conventions.sh`, `check_release_version.sh`,
