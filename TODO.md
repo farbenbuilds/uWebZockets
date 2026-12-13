@@ -2413,30 +2413,52 @@ at `089a1ca`, both jobs failed. macOS reported an invalid
 the raw status-code output for `plaintext_cluster_c64_m1_1.txt` during
 validation. The run retained incomplete artifacts for both jobs.
 
-**Fallback recorded 2026-12-13.** Full paired H2/TLS characterization
-remains outstanding on both hosts. The `verification` owner will revisit
-the two blockers by **2026-12-15**, rerun both cohorts and retain validated
-artifacts, or update this limit and the restoration date with the observed
-blockers. See [PR 138](https://github.com/farbenbuilds/uWebZockets/pull/138).
+**Linux cohort validated 2026-12-13 (run 49136012536).** The Linux job
+measured `0ed10b8b3639b694dfb95f9965c2b647e61d6ec8` on Ubuntu 24.04
+(AMD EPYC 7763, io_uring, h2load nghttp2 1.70.0 with timed accounting). Both
+the plaintext-cluster and TLS-cluster cohorts completed all 30 samples each
+with zero failed, errored, timed-out, or non-2xx requests. The only committed
+output is [README.md](benchmarks/results/h2_tls_scaling_v1/2026_12_13/README.md)
+and [manifest.sha256](benchmarks/results/h2_tls_scaling_v1/2026_12_13/manifest.sha256).
+Replaying the extracted raw archive with `python3 scripts/check_h2_matrix.py`
+regenerated the committed README body byte-for-byte, and `manifest.sha256`
+verified. The README records the retained archive SHA-256
+`eb770da892389d35398465b37d4b02c272bf812f22b33d1cc7d10e5d6cea11d1`; the
+`raw.tar.gz` is kept outside Git in the user-local release-evidence store with
+a matching `SHA256SUMS`.
+
+**macOS cohort still failed 2026-12-13 (run 49136012536).** The macOS job
+captured 21 successful samples and then stopped on a zero-request `h2load`
+sample, exiting with status 1 before completing the pair. No macOS cohort was
+retained and no macOS number is claimed.
+
+**Fallback recorded 2026-12-13.** The paired H2/TLS characterization is
+complete for Linux and still outstanding for macOS. The `verification` owner
+will revisit the macOS blocker by **2026-12-15**, rerun the macOS cohort and
+retain validated artifacts, or update this limit and the restoration date with
+the observed blocker. See [PR 138](https://github.com/farbenbuilds/uWebZockets/pull/138).
 
 **Checklist:**
 
-- [ ] Run the committed full matrix: 64, 256, 512, 1,024, and 2,048
+- [x] Run the committed full matrix: 64, 256, 512, 1,024, and 2,048
       connections; 1 and 8 streams; three 10-second samples with the
-      documented 2-second warmup.
-- [ ] Run the plaintext-cluster control and the TLS-cluster cohort.
-- [ ] Keep macOS and Linux results in separate host/backend cohorts.
+      documented 2-second warmup (Linux run 49136012536).
+- [x] Run the plaintext-cluster control and the TLS-cluster cohort (Linux).
+- [x] Keep macOS and Linux results in separate host/backend cohorts; only the
+      validated Linux cohort was recorded.
 - [ ] Run the macOS harness path (`lsof`, `ps`, CPU/RSS sampling) and verify
-      listener ownership and clean shutdown.
-- [ ] Record first, peak, and last RSS, cohort medians, p99 spread, and the
-      run-status sentinel.
-- [ ] Verify each host manifest and replay the raw samples. Retain
+      listener ownership and clean shutdown. Blocked: the run 49136012536
+      macOS job failed on a zero-request sample.
+- [x] Record first, peak, and last RSS, cohort medians, p99 spread, and the
+      run-status sentinel (Linux).
+- [x] Verify each host manifest and replay the raw samples. Retain
       `raw.tar.gz` outside Git beyond CI expiry. Commit only generated
       `README.md` and `manifest.sha256` per host under
       `benchmarks/results/h2_tls_scaling_v1/YYYY_MM_DD/` per the
       [evidence policy](benchmarks/h2_tls_scaling_guarantee.md). Record
       the measured commit and check any diff to the release merge.
-- [ ] Compare only same-host, same-backend cohorts; do not turn the result
+      (Linux cohort; macOS has no manifest.)
+- [x] Compare only same-host, same-backend cohorts; do not turn the result
       into a competitive claim.
 - [x] Re-declare the limit with the host blockers and
       a restoration date.
@@ -7365,6 +7387,8 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [ ] M3 verify Darwin logs and complete lifecycle documentation.
 - [ ] M4 record native macOS release results and explain skips.
 - [ ] M5 validate and retain both full H2/TLS cohorts per Section 11.1.8.
+      Linux cohort validated and retained (run 49136012536); the macOS cohort
+      still failed on a zero-request sample and was not retained.
 - [x] M6 reviewed lsquic 4.13.0 integration and synchronized the pin.
 - [ ] M6 verify HTTP/3 interop and zero application close on the release revision.
 - [x] M7 synchronize 2.5.5 versions, changelog, notices and fork ledger.
