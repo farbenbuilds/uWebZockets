@@ -2093,7 +2093,8 @@ Acceptance:
 
 ### 11.1 Version 2.5.5: Follow-up closure plan
 
-**Status:** planned. This section merges the standalone `2.1.7-TODO.md` draft,
+Release verification is in progress as of 2026-12-13. This section tracks
+the original follow-up draft,
 renumbered for the 2.5.5 release slot. The 2.1.6 tag and release commit are
 immutable: `v2.1.6` = `bd40454b559ba954935101372cdbb5f496a3ff21`; libxev pin
 `c49f6dfb83038c146232472c063e4b2681d098d8`. Do not amend, retag, or force-push
@@ -2106,7 +2107,7 @@ section is the execution tracker for the patch.
 > Source: the 2.1.6 release at `bd40454b559ba954935101372cdbb5f496a3ff21`
 > and the libxev integration pin
 > `c49f6dfb83038c146232472c063e4b2681d098d8`.
-> Target: `v2.5.5`, a patch after v2.5.0. It closes the C-items carried
+> Target: `v2.5.5`, a patch after v2.5.0. It tracks the C-items carried
 > from the 2.1.6 release. The 2.1.6 tag and commit remain immutable.
 > Constraints: `AGENTS.md`, `CODING_CONVENTION.md`, `CONTRIBUTE.md`, and
 > `CI_CD_PIPELINE.md` are binding for every change. Zero hot-path allocation,
@@ -2186,25 +2187,26 @@ The v2.1.6 release is immutable:
 Do not amend, retag, or force-push `v2.1.6`. Any correction lands in 2.5.5 as
 a revert or follow-up commit.
 
-#### 11.1.2 Original open-item inventory
+#### 11.1.2 Release evidence by item
 
-The rows below describe the starting issues. The [2.5.5 ledger](docs/dependency_forks.md)
-records the published fixes for C1, C2, C6 and the read-reset mapping in C7.
-Bare archives cover the three forks, Tachyon, ls-qpack and ls-hpack.
-C9 still requires fresh second-machine resolution. Native runtime, protocol
-and benchmark results must come from the combined revision.
+The [fork ledger](docs/dependency_forks.md) records the protected pins and
+test coverage. The [changelog](CHANGELOG.md) describes API changes. The
+published [Tachyon v0.1.6](https://github.com/farbenbuilds/tachyon/releases/tag/v0.1.6)
+pin is the verified commit `87e80489c6bca92c3892c7d834b13c8b35db4c18`. Direct zslay use is
+removed. Incremental parsing still uses zslay through Tachyon and WebSocket
+compression still uses zlib.
 
-| # | Open item | Why it is still open | Blocks | Milestone |
-| :-: | :--- | :--- | :--- | :--- |
-| C1 | libxev timer timespec carry (XEV-006) | `timer_next` adds nanoseconds without carrying into seconds. 2.1.6 hides this with `tick_delay_ms`; a near-second arm can still become a roughly one-second wait. | Removing the scheduler workaround; full kqueue/epoll/io_uring/IOCP timer accuracy | M1 |
-| C2 | Queued-result cancellation (XEV-007) | Canceling a completion whose result is already in the libxev completion queue returns success but leaves the target registered; the callback still runs. Replacing the result naively can lose an accepted socket or read data. 2.1.6 documents the ordering limit instead of fixing it. | Strict cancel semantics; close-before-callback; safe accepted-socket disposal | M2 |
-| C3 | Scheduler timer-error fail-stop | A non-`Canceled` timer error sets `active = false` and logs, but the wheel stops silently. `verify_shutdown` cannot distinguish this from a clean drain. | Deadline liveness; diagnosable shutdown | M3 |
-| C4 | macOS uWebZockets runtime gate | No hosted uWebZockets macOS runtime job. The downstream suite was not run for 2.1.6; two known pre-existing failures remain (`config: default slab carries the router region at the end`, `kernel: validate_umem accepts page-aligned power-of-two regions`). | Claiming macOS runtime support; validating `set_nodelay` on Darwin | M4 |
-| C5 | Full H2/TLS matrix after 2.1.6 | Only reduced plaintext H2 and the rapid HTTP harness were run locally. The committed 64-2048 x 1/8-stream matrix has not been rerun after the timer and libxev changes; macOS harness paths are not exercised by CI. | Publishing fresh 2.1.x H2 evidence; mac/Linux cohorts | M5 |
-| C6 | lsquic integration sync | The read-only mirror is at upstream `cd23e526...`, but `uwz/main` still pins `85bd081c...`. The upstream zero-application-close-error fix and the BBRv3 range are not in the integration pin. | HTTP/3 close-error correctness and provenance closure | M6 |
-| C7 | macOS reset/EINVAL log noise | `src/core/tcp.zig` still logs expected reset errors as `read error: error.Unexpected` because libxev maps the Darwin errno to `Unexpected`; this is noise, not a wire failure. | Clean macOS benchmark logs; operator diagnosis | M3/M4 |
-| C8 | Windows native release gate | The release workflow verifies Linux and cross-compiles Windows; the native `windows-2025` runtime job is not part of the tagged release gate. | Windows runtime support claim | M7 |
-| C9 | Retained fork archives and second-machine resolution | The release records pins, but the retained archive/local bare mirror and second-machine resolution are still carried evidence work. | Supply-chain reproducibility | M7 |
+| Item | Integrated change | Remaining evidence |
+| --- | --- | --- |
+| C1 | XEV-006 carries deadlines across seconds. The scheduler arms a full tick. | M1 timing and platform checks |
+| C2 | XEV-007 preserves committed results and prevents rearm after successful cancellation. | M2 native kqueue and downstream load checks |
+| C3 | Scheduler failures persist through repeated shutdown checks. | M3 lifecycle documentation and release suite |
+| C4 | The [macOS job](.github/workflows/macos.yml) runs the native suite. Slab and UMEM tests account for platform layout. | M4 release run and skip review |
+| C5 | The [H2 workflow](.github/workflows/h2_matrix.yml) checks paired plaintext and TLS cohorts. | M5 fresh Linux and macOS artifacts |
+| C6 | The lsquic 4.13.0 integration retains BBRv1 and pacing. | M6 HTTP/3 interop and close behavior |
+| C7 | XEV-011 distinguishes reset from FIN. Unknown read errors remain visible. | M3 Darwin reset and log verification |
+| C8 | [Publish](.github/workflows/publish.yml) requires [Windows runtime and SQL IOCP checks](.github/workflows/windows.yml). | M7 native release results |
+| C9 | Retained bare archives cover the three forks, Tachyon, ls-qpack and ls-hpack. | M7 independent second-machine resolution |
 
 ---
 
@@ -2213,16 +2215,17 @@ and benchmark results must come from the combined revision.
 **Objective:** establish the exact starting point and ensure no open item
 accidentally depends on an unreleased local tree.
 
-Use the tagged v2.5.0 tree for historical comparison.
+Use the tagged v2.5.0 tree (`d051f4a65aab5c21207765782f097a1292f1a6fb`) for historical comparison.
 
-- [ ] Record the current integration base and confirm a clean worktree.
-- [ ] Confirm `v2.1.6` still resolves to
-      `bd40454b559ba954935101372cdbb5f496a3ff21` and was not moved.
+- [x] Version work started on a clean branch after integrating the native
+      checks, Nix inputs and reviewed dependency pins.
+- [x] Confirm `v2.1.6` still resolves to
+      `bd40454b559ba954935101372cdbb5f496a3ff21` locally.
 - [ ] Confirm the 2.1.6 GitHub release is public and not a draft.
-- [ ] Verify ancestry of the active libxev pin on `uwz/zig-0.17`.
+- [x] Verify ancestry of the active libxev pin on `uwz/zig-0.17`.
       Preserve `uwz/zig-0.16` for earlier releases.
-- [ ] Read section 0 and choose the first milestone by dependency order.
-- [ ] Create a branch for the milestone; do not work directly on `main`.
+- [x] Read section 0 and choose the first milestone by dependency order.
+- [x] Create a branch for the milestone; do not work directly on `main`.
 
 **Acceptance:** clean baseline, immutable tag, and selected milestone recorded
 in the implementation PR.
@@ -2246,7 +2249,7 @@ and left `TimerContext` exposed.
   `src/backend/kqueue.zig`, `src/backend/epoll.zig`,
   `src/backend/io_uring.zig`, `src/backend/iocp.zig`,
   `src/backend/wasi_poll.zig`;
-- uWebZockets: `src/core/timer.zig`, `tests/core_tests.zig`,
+- uWebZockets: `src/core/timer.zig`, `tests/core-test/core_tests.zig`,
   `docs/dependency_forks.md`, [libxev_kqueue_findings](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings),
   `THIRD_PARTY_NOTICES.md`, `AGENTS.md`, `CONTRIBUTE.md`, `CODEBASE.md`,
   `build.zig.zon*`, `CHANGELOG.md`.
@@ -2267,12 +2270,13 @@ and left `TimerContext` exposed.
 - [ ] Add a deterministic test that sets a deadline in the last millisecond of
       a second and asserts the next callback is no later than the requested
       delay plus a small tolerance.
+- [x] Check that the scheduler arms the full interval across a second boundary.
 - [ ] Add a scheduler test that observes many ticks across a second boundary
       and asserts the maximum gap is bounded by the configured tick.
 - [ ] Run `zig build test` on macOS arm64 and x86_64, FreeBSD, Linux, and
       Windows; run the fork test binary on native macOS/FreeBSD.
-- [ ] Verify the published integration commit across all four dependency views.
-- [ ] Remove `tick_delay_ms` and its test-only workaround from uWebZockets.
+- [x] Verify the published integration commit across all four dependency views.
+- [x] Remove `tick_delay_ms` and its test-only workaround from uWebZockets.
 - [ ] Update the ledger, findings, changelog, and current-pin surfaces.
 - [ ] Run UWebZockets tests, the kqueue macOS job, and the downstream
       `zig build test` against the new pin.
@@ -2312,12 +2316,12 @@ A naive replacement with `Canceled` can lose an accepted socket or read data.
 
 **Checklist:**
 
-- [ ] Verify a committed pipe read survives cancellation before callback
-      dispatch exactly once and cancellation reports `TooLate`.
-- [ ] Add an accept-specific test that proves no accepted fd is leaked.
-- [ ] Add a close/shutdown test that proves idempotence and active-count
+- [x] Add fork coverage for a committed pipe read delivered exactly once
+      when cancellation reports `TooLate`.
+- [x] Add an accept-specific test that proves no accepted fd is leaked.
+- [x] Add a close/shutdown test that proves idempotence and active-count
       balance.
-- [ ] Add a test for a canceled target that tries to return `.rearm`.
+- [x] Add a test for a canceled target that tries to return `.rearm`.
 - [ ] Verify downstream `close_connection`/`close_server` and the cluster
       signal-watcher test under load.
 - [ ] Run the exact-head macOS and FreeBSD kqueue suites.
@@ -2340,13 +2344,13 @@ equivalent semantics.
 
 ##### M3-1 Scheduler fail-stop
 
-- [ ] Add a `failed`/health flag to `Scheduler` (or a typed health result).
-- [ ] On a non-`Canceled` timer error, stop arming and make
+- [x] Add a `failed`/health flag to `Scheduler` (or a typed health result).
+- [x] On a non-`Canceled` timer error, stop arming and make
       `App.verify_shutdown` return `ShutdownIncomplete` or a named timer
       failure instead of silently accepting a dead wheel.
-- [ ] Add a test that injects or simulates a timer failure and proves
+- [x] Add a test that injects or simulates a timer failure and proves
       shutdown observes it.
-- [ ] Keep `Canceled` and intentional stop paths clean.
+- [x] Keep `Canceled` and intentional stop paths clean.
 - [ ] Document the fail-stop contract in [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle) and
       [architecture](https://github.com/farbenbuilds/uWebZockets/wiki/architecture).
 
@@ -2354,9 +2358,9 @@ equivalent semantics.
 
 - [ ] Verify XEV-011 distinguishes Darwin TCP resets from EOF and
       investigate any remaining `error.Unexpected` cases.
-- [ ] Classify expected peer reset/EOF cases; log them at debug or suppress
+- [x] Classify expected peer reset/EOF cases; log them at debug or suppress
       them with a comment proving the connection is already closed.
-- [ ] Keep unexpected errno visible at warn/error.
+- [x] Keep unexpected errno visible at warn/error.
 - [ ] Test a reset peer and a normal close; do not hide real transport faults.
 
 **Acceptance:** a dead scheduler cannot pass shutdown verification; macOS
@@ -2368,34 +2372,23 @@ benchmark logs no longer contain repeated expected-reset `Unexpected` lines.
 
 #### 11.1.7 M4 — macOS uWebZockets runtime gate
 
-**Objective:** make macOS a real runtime target instead of a compile-only
-claim.
+**Objective** — verify the native macOS suite on the release revision.
 
-**Known failures to resolve first:**
+**Checklist**
 
-- `config: default slab carries the router region at the end` expects
-  `683_382_400`; macOS reports `683_300_480`.
-- `kernel: validate_umem accepts page-aligned power-of-two regions` fails on
-  macOS; AF_XDP/UMEM is Linux-only and the test should use the platform page
-  size or skip non-Linux.
+- [x] Document the kqueue completion and parking layout differences in
+      [the slab test](tests/app-test/config_tests.zig).
+- [x] Derive [UMEM frame counts](tests/core-test/kernel_tests.zig) from
+      platform page size and reject partial pages.
+- [x] Configure the macOS workflow to run the full suite on `macos-latest`.
 
-**Checklist:**
-
-- [ ] Determine the macOS `TcpConnection` slab delta from the platform layout,
-      not a guessed constant. Prefer a documented platform-specific expected
-      value or a test that derives the exact expected total from the
-      platform-dependent structure.
-- [ ] Skip or correct the UMEM test for non-Linux targets without weakening
-      the Linux coverage.
-- [ ] Add a macOS workflow job (or a macOS job to `test.yml`) that runs the
-      full `zig build test` on `macos-latest`.
-- [ ] Include the `set_nodelay` reset-peer test and the timer tests in the
+- [x] Include the `set_nodelay` reset-peer test and the timer tests in the
       macOS job.
 - [ ] Run the full suite on macOS at the 2.5.5 release commit; record the
       exact count and skips.
 - [ ] Update [operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations), [deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment), `README.md`, and
       [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) only after the job is green.
-- [ ] Keep the two known failures in the release notes until closed.
+- [ ] Confirm the slab and UMEM regressions stay green on the release revision.
 
 **Acceptance:** full uWebZockets macOS suite green in CI; no unexplained
 skips; the support claim matches the job result.
@@ -2407,7 +2400,7 @@ platform-specific slab/UMEM assumptions.
 
 #### 11.1.8 M5 — Full H2/TLS matrix and macOS harness
 
-**Objective:** produce fresh, reproducible 2.1.x H2 evidence after the timer
+**Objective:** produce fresh, reproducible 2.5.5 H2 evidence after the timer
 and libxev changes.
 
 **Checklist:**
@@ -2421,8 +2414,12 @@ and libxev changes.
       listener ownership and clean shutdown.
 - [ ] Record first, peak, and last RSS, cohort medians, p99 spread, and the
       run-status sentinel.
-- [ ] Archive the raw output under `benchmarks/results/` using the
-      three-file policy: archive, README, manifest.
+- [ ] Verify each host manifest and replay the raw samples. Retain
+      `raw.tar.gz` outside Git beyond CI expiry. Commit only generated
+      `README.md` and `manifest.sha256` per host under
+      `benchmarks/results/h2_tls_scaling_v1/YYYY_MM_DD/` per the
+      [evidence policy](benchmarks/h2_tls_scaling_guarantee.md). Record
+      the measured commit and check any diff to the release merge.
 - [ ] Compare only same-host, same-backend cohorts; do not turn the result
       into a competitive claim.
 - [ ] If the matrix cannot run, re-declare the limit with the host blocker and
@@ -2443,8 +2440,8 @@ number links to raw evidence; no hand-edited output.
 - [x] The protected integration branch includes upstream 4.13.0 and retains
       LSQ-001, LSQ-002 and LSQ-023. Upstream supersedes LSQ-024 through
       LSQ-028. The fork adds LSQ-029 through LSQ-033.
-- [ ] Review the combined range for build, license and HTTP/3 changes.
-- [ ] Verify the full integration commit across all four dependency views,
+- [x] Review the combined range for build, license and HTTP/3 changes.
+- [x] Verify the full integration commit across all four dependency views,
       mirror record, ledger and notices.
 - [ ] Run HTTP/3 interop, zero application close and congestion-control checks.
 
@@ -2462,19 +2459,22 @@ fixed or explicitly re-declared.
 
 **Checklist:**
 
-- [ ] Update `src/version.zig`, `build.zig.zon`, `flake.nix`,
+- [x] Update `src/version.zig`, `build.zig.zon`, `flake.nix`,
       `include/uWebZockets.h`, ABI tests, and all documentation headers to
       2.5.5.
-- [ ] Add a dated `CHANGELOG.md` section with fixed, changed, security, and
+- [x] Add a dated `CHANGELOG.md` section with fixed, changed, security, and
       limits sections. Do not rewrite 2.1.6 history.
-- [ ] Add/update ledger rows and remove closed carry-over bullets.
+- [x] Add/update ledger rows and remove closed carry-over bullets.
 - [ ] Run the exact-mirror check, empty-cache rebuild, full tests, sanitizers,
       fuzz, Autobahn, h1spec, HTTP/3, package consumer, and cross-target
       matrix.
 - [ ] Run the native Windows runtime job and the macOS runtime job for the
       release commit.
-- [ ] Archive retained fork commits and resolve each pin from a second
-      machine or retained archive.
+- [x] Retain the fork archives and record the approved
+      [h1spec exclusion](THIRD_PARTY_NOTICES.md).
+- [ ] Resolve each pin on a second machine and compare with the retained
+      archives. Check the full Zig and Nix dependency graph, including
+      transitive dependencies and compression gitlinks.
 - [ ] Tag `v2.5.5` on the merge commit and push the tag; confirm the Publish
       workflow creates the release.
 - [ ] Do not move or delete `v2.1.6`.
@@ -2504,10 +2504,8 @@ Keep unrelated feature changes out of the pin update.
 
 #### 11.1.12 Open questions
 
-- Should macOS become a full runtime support claim in 2.5.5 or remain
-  compile-only until the macOS job has been green for two consecutive
-  releases?
-- Which Windows runtime failures, if any, remain after the 2.1.6 cross-build?
+- Which skips or failures remain on the release revision for each native job?
+- Does the retained H2 evidence cover the release inputs on both hosts?
 
 ---
 
@@ -2561,9 +2559,9 @@ zig build -Dtarget=x86_64-windows-gnu -Doptimize=safe --summary all
 
 | Area | Primary files | Owner |
 | :--- | :--- | :--- |
-| Scheduler/timer | `src/core/timer.zig`, `src/core/timer_wheel.zig`, `tests/core_tests.zig` | `transport_io` |
+| Scheduler/timer | `src/core/timer.zig`, `src/core/timer_wheel.zig`, `tests/core-test/core_tests.zig` | `transport_io` |
 | kqueue/libxev | fork `src/backend/kqueue.zig`, [libxev_kqueue_findings](https://github.com/farbenbuilds/uWebZockets/wiki/libxev_kqueue_findings), `docs/dependency_forks.md` | `transport_io`, `build_vendor` |
-| Socket options | `src/core/tcp.zig`, `tests/core_tests.zig` | `transport_io` |
+| Socket options | `src/core/tcp.zig`, `tests/core-test/core_tests.zig` | `transport_io` |
 | Shutdown/health | `src/router/app.zig`, [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle) | `transport_io`, `reviewer` |
 | Benchmarks | `scripts/benchmark_h2_tls.sh`, `scripts/benchmark_http.sh`, `benchmarks/` | `verification` |
 | macOS/Windows CI | `.github/workflows/`, [operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations), [deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) | `build_vendor`, `verification` |
@@ -7329,18 +7327,21 @@ migrated Autobahn verification while preserving the 517-case baseline.
 
 - [x] 11.1.0 preflight records the `untangle-codebase` install, lock,
       four role prompts and earlier pass. Milestone verification is separate.
-- [ ] M0 baseline: current integration base recorded; 2.1.6 immutable;
-      current libxev pin; clean worktree.
-- [ ] M1 XEV-006: timer timespec carry fixed in the libxev fork; scheduler
-      workaround removed; all backend views updated.
-- [ ] M2 XEV-007: queued-result cancellation has one documented, tested
-      meaning; no accepted-fd or read-data loss.
-- [ ] M3 scheduler fail-stop and macOS reset-log classification pass.
-- [ ] M4 macOS runtime job green with no unexplained skips.
-- [ ] M5 full H2/TLS matrix archived with fresh cohorts and listener evidence.
-- [ ] M6 lsquic mirror and integration pin are consistent; HTTP/3 gate green.
-- [ ] M7 version surfaces, changelog, fork ledger, and 2.5.5 tag/release are
-      consistent.
+- [x] M0 local baseline and historical tag identities recorded in Section 11.1.
+- [ ] M0 confirm the published 2.1.6 release remains public and immutable.
+- [x] M1 XEV-006 pinned across all views and scheduler workaround removed.
+- [x] M2 XEV-007 defines committed result ownership and cancellation tests.
+- [ ] M1/M2 complete the platform timing, kqueue and downstream stress checks.
+- [x] M3 scheduler failure survives shutdown verification. XEV-011 maps resets.
+- [ ] M3 verify Darwin logs and complete lifecycle documentation.
+- [ ] M4 record native macOS release results and explain skips.
+- [ ] M5 validate and retain both full H2/TLS cohorts per Section 11.1.8.
+- [x] M6 reviewed lsquic 4.13.0 integration and synchronized the pin.
+- [ ] M6 verify HTTP/3 interop and zero application close on the release revision.
+- [x] M7 synchronize 2.5.5 versions, changelog, notices and fork ledger.
+- [ ] M7 complete second-machine checks, native Windows including SQL IOCP,
+      and the [release gates](CONTRIBUTE.md#releasing).
+- [ ] Verify the signed tag and published release against the merge commit.
 - [ ] No 2.1.6 tag, release, or commit was moved.
 
 ### v2.6.0 checklist (Server-Sent Events)

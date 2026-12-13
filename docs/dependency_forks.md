@@ -10,7 +10,7 @@ This page is the canonical rule for maintaining downstream forks of libxev,
 lsquic, and h1spec. It replaces local patch overlays and the assumption that a
 downstream fix must wait for an upstream release.
 
-## Dependency pins for 2.5.5 (unreleased)
+## Dependency pins for 2.5.5
 
 | Dependency | Upstream | Maintained fork | Mirror branch | Integration branch | Upstream base | Pinned commit |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -42,7 +42,9 @@ for licenses and the Tachyon revision.
   statement until then.
 - The release owner approved keeping the h1spec gitlink for tests and
   excluding its source from 2.5.5 distribution. The tree lacks a license
-  notice. The approval is limited to this test-only exclusion.
+  notice and its former MIT attribution is unverified. The
+  [third-party notices](../THIRD_PARTY_NOTICES.md) describe the GitHub,
+  Zig and Nix exclusions. The approval covers only this test-only exclusion.
 - Earlier releases pinned XEV-003, XEV-004, and XEV-005 on `uwz/zig-0.16`
   at `c49f6dfb83038c146232472c063e4b2681d098d8`. They repair the kqueue rearm
   state, duplicate completion queueing, nested-submit dispatch, pending-delete

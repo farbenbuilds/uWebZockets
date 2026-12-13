@@ -211,6 +211,10 @@ until any read or write handler on the stack returns.
 cancellation, and close completions as one unit. Only after both transports
 drain are TLS state, QUIC state, the loop, and contiguous slabs released.
 
+A scheduler timer failure stops rearming. After the drain, `run()` and
+`shutdown()` report `error.ShutdownIncomplete` even on repeated checks.
+Intentional cancellation leaves the scheduler healthy.
+
 The registration-to-handler map for native callbacks is in
 [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle).
 

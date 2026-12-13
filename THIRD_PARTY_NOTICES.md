@@ -21,8 +21,11 @@
 The pinned h1spec compliance source contains no license notice. Its previous
 MIT attribution is unverified. The release owner approved the 2.5.5
 test-only exclusion. The `vendor/h1spec` gitlink remains for compliance
-tests. Its source is excluded from package `.paths` and release artifacts,
-and is neither compiled into the library nor linked into consumer binaries.
+tests. GitHub tag archives retain no files under that gitlink. Zig package
+`.paths` includes only SQLite under `vendor/`, and Nix filters the exact
+`vendor/h1spec` path from package and test derivation sources. The project
+server under `tests/h1spec` remains available to Nix checks. The library
+and consumer binaries do not link h1spec.
 This decision does not establish permission to redistribute h1spec.
 
 The Tachyon, zslay, libxev, and zlib license texts are in the licenses directory, and

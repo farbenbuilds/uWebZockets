@@ -243,7 +243,8 @@ For every maintained dependency:
    provenance. Never rewrite a pinned commit; add a revert or follow-up commit.
 
 For libxev, keep `uwz/zig-0.17` on the newest upstream commit compatible with
-Zig 0.17.1 and run the native Windows compile job. The native Windows runtime is a manual follow-up. For lsquic, keep
+Zig 0.17.1. Run the Windows compile and runtime checks and the macOS runtime
+suite on the integrated revision. For lsquic, keep
 `lsquic_versions_to_string.c` committed in the fork, run the HTTP/3
 cross-implementation gate, and update the generated table with LSQ-002 when
 the upstream version enum changes. For h1spec, run the compliance job from the
@@ -273,7 +274,9 @@ the matching `builds/` module if upstream added or removed a translation unit.
    do not leave an `Unreleased` placeholder in a final release snapshot.
 3. Verify `THIRD_PARTY_NOTICES.md` and every packaged license. For any
    maintained fork pin, resolve the pinned commit from a second machine and
-   against the retained archive.
+   against the retained archive. Keep `vendor/h1spec` test-only. Check
+   that tag archives, filtered Zig packages and Nix derivation sources
+   exclude its files. Never distribute a recursive checkout.
 4. Pass local formatting, convention, test, and build checks.
 5. Pass ASan/UBSan/leak, MemorySanitizer, Smith fuzz, OSS-Fuzz object/smoke,
    Autobahn, h1spec, and HTTP/3 cross-implementation checks on the release

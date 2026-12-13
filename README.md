@@ -17,7 +17,7 @@ thread each, and reused without locking.
 - **Readable types:** named callback, event, and override types instead of
   inline anonymous structs, reflection-driven shapes, or type gymnastics.
 - **Cross-platform:** Linux and macOS support `x86_64` and `aarch64`. Hosted CI
-  runs Linux tests and cross-compiles the ARM64 macOS test graph. Windows
+  runs Linux and macOS tests and cross-compiles for ARM64 macOS. Windows
   (`x86_64-windows-gnu`) has a native compile and runtime job. Official support
   is claimed only after that job is green for the release commit.
 
@@ -520,7 +520,8 @@ in the repository so offline checkouts and gates retain the contract.
 - Supported: Linux and macOS on `x86_64` and `aarch64`. Hosted CI runs the Linux
   runtime and sanitizer matrix and cross-compiles the ARM64 macOS test graph in
   branch and matching release-tag checks. Intel macOS cross-compiles on demand.
-  The roadmap tracks macOS runtime coverage.
+  Pull requests and matching release tags also run the
+  [native macOS suite](.github/workflows/macos.yml) on `macos-latest`.
 - Native Windows coverage: `x86_64-windows-gnu` now has compile gates plus a
   `windows-2025` runtime job. The 1.9.0 accept and queued-close fixes are
   recorded in

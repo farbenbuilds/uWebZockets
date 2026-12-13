@@ -5,6 +5,21 @@ uses Semantic Versioning.
 
 ## [2.5.5] - 2026-12-13
 
+### Fixed
+
+- A scheduler timer failure stops rearming. After draining, `run()` and
+  `shutdown()` keep returning `error.ShutdownIncomplete` on verification.
+  C applications can still release drained handles.
+- kqueue cancellation reports `TooLate` for committed I/O and delivers the
+  original result once. TCP reads distinguish peer resets from EOF and
+  keep unexpected errors visible.
+- Windows client and SQL sockets stay open until IOCP operations and
+  cancellations retire. The C API initializes applications in place to
+  bound startup stack use.
+- WebSocket sends with narrow compression windows fit bounded queues again.
+  Text validation rejects impossible UTF-8 prefixes immediately. The decoder
+  accepts valid final deflate blocks and rejects trailing compressed data.
+
 ### Changed
 
 - Updated the [maintained forks](docs/dependency_forks.md). The scheduler
@@ -15,9 +30,31 @@ uses Semantic Versioning.
 - Adopted lsquic 4.13.0 with the generated version table, stream-scoped
   header errors and fixes for zero-capacity QPACK storage, unaligned reads
   and FIN-only frames. The engine keeps BBRv1 and pacing enabled.
-- Updated the Tachyon 0.1.6 revision without changing its source tree or
-  its zslay 0.6.1 dependency. The test-only h1spec update closes connections
+- [Tachyon v0.1.6](https://github.com/farbenbuilds/tachyon/releases/tag/v0.1.6)
+  provides WebSocket framing without duplicate C exports in Zig consumers.
+  Replace direct zslay opcode imports with `uz.Opcode`, now an alias of
+  Tachyon's `OpCode`. C opcode values are unchanged. Tachyon still uses
+  zslay 0.6.1 for incremental parsing. Preallocated zlib streams handle
+  permessage-deflate and lsquic retains zlib for certificate compression.
+- Restored vectorized masking. The test-only h1spec update closes connections
   on rejected writes and uses plain PASS and FAIL logs.
+- Nix uses Nixpkgs 26.11 except on Intel macOS, which retains 26.05.
+
+### Security
+
+- [Publish](.github/workflows/publish.yml) requires a verified annotated
+  tag targeting the push commit and native macOS and Windows checks.
+  Windows runtime coverage includes SQL IOCP loopback tests.
+- The [test-only h1spec exclusion](THIRD_PARTY_NOTICES.md) keeps source with
+  no verified license out of GitHub release archives, Zig packages and Nix
+  derivation sources.
+
+### Limits
+
+- The [release checklist](TODO.md#v255-checklist-follow-up-closure) tracks
+  outstanding release CI, native runtime results, second-machine dependency
+  verification and paired Linux and macOS HTTP/2 measurements. Platform
+  support claims are unchanged.
 
 ## [2.5.0] - 2026-12-04
 
