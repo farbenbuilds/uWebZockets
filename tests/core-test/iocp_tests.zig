@@ -63,7 +63,7 @@ const Release = struct {
     fn record(context: *anyopaque, conn: *tcp.TcpConnection) void {
         const release: *Release = @ptrCast(@alignCast(context));
         release.count += 1;
-        release.retired = conn.close_complete and !conn.read_active and !conn.is_writing and
+        release.retired = conn.socket_close.complete and !conn.read_active and !conn.is_writing and
             !conn.read_cancel_active and !conn.write_cancel_active and
             conn.read_completion.state() == .dead and conn.write_completion.state() == .dead and
             conn.read_cancel_completion.state() == .dead and conn.write_cancel_completion.state() == .dead;
@@ -112,7 +112,7 @@ fn check_connection(operation: Operation) !void {
     }
     tcp.close_connection(&conn);
     tcp.close_connection(&conn);
-    const pending = expect_pending(fd, conn.close_complete);
+    const pending = expect_pending(fd, conn.socket_close.complete);
     const armed = release.count == 0 and switch (operation) {
         .read => conn.read_active and conn.read_cancel_active,
         .write => conn.is_writing and conn.write_cancel_active,
@@ -254,7 +254,7 @@ fn check_inline_close(operation: Operation) !void {
         .on_close_cb = InlineClose.released,
         .write_queue = &ring,
     };
-    defer if (!conn.close_complete) tcp.close_socket(fd);
+    defer if (!conn.socket_close.complete) tcp.close_socket(fd);
     conn.ws = .{ .conn = &conn, .initialized = true };
     switch (operation) {
         .read => {

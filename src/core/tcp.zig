@@ -100,6 +100,13 @@ pub const ProtocolState = enum(u8) {
     websocket,
 };
 
+/// Keeps the close flags within the existing per-connection stride.
+const SocketClose = packed struct(u8) {
+    submitted: bool = false,
+    complete: bool = false,
+    reserved: u6 = 0,
+};
+
 /// Event-loop-confined TCP/TLS connection with bounded protocol storage.
 pub const TcpConnection = struct {
     router: *const Router = undefined,
@@ -201,8 +208,7 @@ pub const TcpConnection = struct {
     is_writing: bool = false,
     read_cancel_active: bool = false,
     write_cancel_active: bool = false,
-    close_submitted: bool = false,
-    close_complete: bool = false,
+    socket_close: SocketClose = .{},
     was_backpressured: bool = false,
     close_when_drained: bool = false,
     closing: bool = false,
@@ -1337,7 +1343,7 @@ pub const TcpConnection = struct {
     ) !void {
         const async_context: *Http2AsyncContext = @ptrCast(@alignCast(context));
         const self = async_context.connection;
-        if (self.closing or self.close_complete) return error.ConnectionClosed;
+        if (self.closing or self.socket_close.complete) return error.ConnectionClosed;
         const callbacks = self.http2_callbacks();
         const target = self.http2_response_target(async_context.stream_id);
         const code = http_response.status_code(status) orelse return error.InvalidStatus;
@@ -2149,7 +2155,7 @@ pub const TcpConnection = struct {
         body: []const u8,
     ) !void {
         const self: *TcpConnection = @ptrCast(@alignCast(context));
-        if (self.closing or self.close_complete) return error.ConnectionClosed;
+        if (self.closing or self.socket_close.complete) return error.ConnectionClosed;
         var response = Response{ .target = .{ .tcp = self } };
         response.end_with_headers(status, headers, body) catch |err| {
             close_connection(self);
@@ -2165,7 +2171,7 @@ pub const TcpConnection = struct {
         render: http_response.AsyncRenderFn,
     ) !void {
         const self: *TcpConnection = @ptrCast(@alignCast(context));
-        if (self.close_complete) return error.ConnectionClosed;
+        if (self.socket_close.complete) return error.ConnectionClosed;
         try http_response.write_http1_rendered(self, status, headers, render_context, render);
     }
 
@@ -2870,7 +2876,7 @@ pub fn close_connection(conn: *TcpConnection) void {
     if (conn.closing) return;
     conn.closing = true;
     // Pooled slots are initialized field by field. Start a fresh close cycle.
-    conn.close_submitted = false;
+    conn.socket_close.submitted = false;
     _ = conn.abort_controller.abort(.connection_closed);
     conn.close_when_drained = false;
     conn.dispatch_suspended = false;
@@ -2937,7 +2943,7 @@ pub fn close_connection(conn: *TcpConnection) void {
 }
 
 fn submit_socket_close(conn: *TcpConnection) void {
-    conn.close_submitted = true;
+    conn.socket_close.submitted = true;
     conn.socket.close(
         conn.loop,
         &conn.close_completion,
@@ -2960,7 +2966,7 @@ fn submit_socket_close(conn: *TcpConnection) void {
                 };
 
                 const connection = user_data orelse return .disarm;
-                connection.close_complete = true;
+                connection.socket_close.complete = true;
                 if (xev.cancel_abandons_target()) {
                     // epoll drops the target callback; clear the target flags.
                     // kqueue and io_uring deliver it, so their callbacks own
@@ -3046,12 +3052,12 @@ pub const CloseAction = enum { wait, submit, inline_close, release };
 /// The socket and the pool slot have distinct retirement conditions.
 pub fn close_action(policy: ClosePolicy, conn: *const TcpConnection) CloseAction {
     if (!conn.closing) return .wait;
-    if (policy == .eager and !conn.close_complete and !conn.close_submitted) return .submit;
+    if (policy == .eager and !conn.socket_close.complete and !conn.socket_close.submitted) return .submit;
     if (conn.read_active or conn.is_writing) return .wait;
     if (conn.read_cancel_active or conn.write_cancel_active) return .wait;
-    if (conn.close_complete) return .release;
+    if (conn.socket_close.complete) return .release;
     if (policy == .iocp) return .inline_close;
-    if (!conn.close_submitted) return .submit;
+    if (!conn.socket_close.submitted) return .submit;
     return .wait;
 }
 
@@ -3063,7 +3069,7 @@ pub fn release_closed_connection(conn: *TcpConnection) void {
         .submit => if (builtin.os.tag != .windows) return submit_socket_close(conn) else unreachable,
         .inline_close => {
             close_socket(xev.tcp_fd(conn.socket));
-            conn.close_complete = true;
+            conn.socket_close.complete = true;
         },
         .release => {},
     }

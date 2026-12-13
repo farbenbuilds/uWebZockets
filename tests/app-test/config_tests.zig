@@ -246,6 +246,12 @@ test "config: default slab carries the router region at the end" {
     };
     if (comptime support.tcp.max_http2_streams == 8) {
         comptime std.debug.assert(total == expected_total);
+        const expected_conn_stride: usize = switch (builtin.os.tag) {
+            .macos => 31_072,
+            .windows => 31_640,
+            else => 31_160,
+        };
+        comptime std.debug.assert(@sizeOf(support.tcp.TcpConnection) == expected_conn_stride);
         try std.testing.expectEqual(expected_total, total);
     } else {
         // A deliberately enlarged build must reserve additional stream slots.

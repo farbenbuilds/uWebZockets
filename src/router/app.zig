@@ -1582,7 +1582,7 @@ pub fn configured_app_with_route_params(
             conn.write_len = 0;
             conn.write_in_flight_len = 0;
             conn.is_writing = false;
-            conn.close_complete = false;
+            conn.socket_close = .{};
             conn.was_backpressured = false;
             conn.close_when_drained = false;
             conn.closing = false;
