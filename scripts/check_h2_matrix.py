@@ -346,27 +346,35 @@ def verify_archive(raw, archive):
     expected = {
         "raw/" + path.relative_to(raw).as_posix(): path for path in raw.rglob("*") if path.is_file()
     }
-    with tarfile.open(archive, "r:gz") as files:
-        members = {member.name: member for member in files.getmembers() if member.isfile()}
-        require(set(members) == set(expected), "external archive members differ from raw")
-        for name, path in expected.items():
-            source = files.extractfile(members[name])
-            require(
-                source is not None
-                and hashlib.file_digest(source, "sha256").hexdigest() == digest(path),
-                f"external archive member differs: {name}",
-            )
+    try:
+        with tarfile.open(archive, "r:gz") as files:
+            members = {member.name: member for member in files.getmembers() if member.isfile()}
+            require(set(members) == set(expected), "external archive members differ from raw")
+            for name, path in expected.items():
+                source = files.extractfile(members[name])
+                require(
+                    source is not None
+                    and hashlib.file_digest(source, "sha256").hexdigest() == digest(path),
+                    f"external archive member differs: {name}",
+                )
+    except tarfile.TarError as error:
+        raise ValueError(f"external archive is unreadable: {archive}: {error}") from error
 
 
 def package(raw, output, text, archive=None):
     require(not output.resolve().is_relative_to(raw.resolve()), "output must be outside raw")
-    output.mkdir(exist_ok=True)
     if archive is None:
+        output.mkdir()
         archive = output / "raw.tar.gz"
         with tarfile.open(archive, "w:gz") as files:
             files.add(raw, arcname="raw")
     else:
+        require(
+            not output.exists() or (output.is_dir() and not any(output.iterdir())),
+            f"output directory must be empty: {output}",
+        )
         verify_archive(raw, archive)
+        output.mkdir(exist_ok=True)
     readme = output / "README.md"
     readme.write_text(text + f"\nExternal raw.tar.gz SHA-256 `{digest(archive)}`\n")
     (output / "manifest.sha256").write_text(f"{digest(readme)}  README.md\n")

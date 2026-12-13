@@ -146,6 +146,14 @@ class Matrix(unittest.TestCase):
             self.assertIn("tls_cluster_c2048_m8", result.stdout)
         return result.stdout
 
+    def run_package(self, root, output, *extra):
+        return subprocess.run(
+            ["python3", CHECK, root, output, *extra],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
     def test_linux_quota_pair(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -378,6 +386,70 @@ esac
                 (output / "manifest.sha256").read_text(),
                 hashlib.sha256(readme).hexdigest() + "  README.md\n",
             )
+
+    def test_package_rejects_preexisting_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            output = root.parent / "results"
+            output.mkdir()
+            result = self.run_package(root, output)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("invalid H2 matrix:", result.stderr)
+            self.assertEqual(list(output.iterdir()), [])
+            (output / "README.md").write_text("retained\n")
+            (output / "keep.txt").write_text("retained\n")
+            archive = root.parent / "retained.tar.gz"
+            with tarfile.open(archive, "w:gz") as files:
+                files.add(root, arcname="raw")
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("invalid H2 matrix:", result.stderr)
+            self.assertEqual((output / "README.md").read_text(), "retained\n")
+            self.assertEqual((output / "keep.txt").read_text(), "retained\n")
+            self.assertFalse((output / "manifest.sha256").exists())
+
+    def test_package_rejects_mismatched_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            archive = root.parent / "raw.tar.gz"
+            with tarfile.open(archive, "w:gz") as files:
+                files.add(root, arcname="raw")
+            output = root.parent / "results"
+            path = root / "tls_cluster_c64_m1_1.txt"
+            original = path.read_bytes()
+            path.write_bytes(original + b"tampered\n")
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("external archive member differs", result.stderr)
+            self.assertFalse(output.exists())
+            path.write_bytes(original)
+            (root / "extra.txt").write_text("extra\n")
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("external archive members differ", result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_package_rejects_corrupt_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            archive = root.parent / "raw.tar.gz"
+            archive.write_bytes(b"not a gzip stream")
+            output = root.parent / "results"
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("invalid H2 matrix:", result.stderr)
+            self.assertIn("unreadable", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse(output.exists())
 
     def test_matrix_rejects_missing_cohort(self):
         with tempfile.TemporaryDirectory() as directory:
