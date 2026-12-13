@@ -4,7 +4,7 @@
     "formula": "candidate_median_rps >= baseline_median_rps * minimum_baseline_ratio",
     "minimum_baseline_ratio": 0.9,
     "passed": true,
-    "threshold_rps": 204074.28000000003
+    "threshold_rps": 198087.183
   },
   "methodology": {
     "baseline_build_optimize": "fast",
@@ -26,50 +26,50 @@
     }
   },
   "provenance": {
-    "baseline_flake_lock_sha256": "689c6ed8b868e547fa5973a6fa8e7033e541a33ed02d926f18633378b8c930eb",
-    "baseline_sha": "d051f4a65aab5c21207765782f097a1292f1a6fb",
-    "candidate_flake_lock_sha256": "689c6ed8b868e547fa5973a6fa8e7033e541a33ed02d926f18633378b8c930eb",
-    "candidate_sha": "d051f4a65aab5c21207765782f097a1292f1a6fb",
+    "baseline_flake_lock_sha256": "718fbfa4f22e8f4fbaf7bc7cc72cda234ffed2bf0a2a73a1344b52863078fc2d",
+    "baseline_sha": "641c7c7c2c74757f8453fa4152c5c2c30ed6b1e4",
+    "candidate_flake_lock_sha256": "718fbfa4f22e8f4fbaf7bc7cc72cda234ffed2bf0a2a73a1344b52863078fc2d",
+    "candidate_sha": "641c7c7c2c74757f8453fa4152c5c2c30ed6b1e4",
     "event_name": "schedule",
     "git_ref": "refs/heads/main",
     "repository": "farbenbuilds/uWebZockets",
     "run_attempt": 1,
-    "run_id": 49009879994,
-    "workflow_run_url": "https://github.com/farbenbuilds/uWebZockets/actions/runs/49009879994"
+    "run_id": 49143497487,
+    "workflow_run_url": "https://github.com/farbenbuilds/uWebZockets/actions/runs/49143497487"
   },
-  "record_id": "49009879994-1-d051f4a65aab",
-  "recorded_at": "2026-12-12T18:41:22Z",
+  "record_id": "49143497487-1-641c7c7c2c74",
+  "recorded_at": "2026-12-13T18:09:41Z",
   "results": {
     "baseline": {
-      "median_rps": 226749.2,
+      "median_rps": 220096.87,
       "samples_rps": [
-        225400.73,
-        226749.2,
-        229331.62
+        216750.78,
+        220624.5,
+        220096.87
       ]
     },
     "candidate": {
-      "median_rps": 220287.89,
+      "median_rps": 215929.62,
       "samples_rps": [
-        218862.88,
-        220287.89,
-        224448.16
+        215929.62,
+        220013.16,
+        215737.48
       ]
     },
-    "candidate_to_baseline_ratio": 0.9715045962675943
+    "candidate_to_baseline_ratio": 0.9810662914015996
   },
   "runner": {
     "architecture": "X64",
     "cpu_model": "Intel(R) Xeon(R) 6975P-C",
     "image": "ubuntu24/20261129.29.1",
     "kernel": "Linux 7.0.0-1018-aws #19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026 x86_64 GNU/Linux",
-    "name": "GitHub Actions 1000008818",
+    "name": "GitHub Actions 1000009510",
     "os": "Linux"
   },
   "schema_version": 1,
   "toolchain": {
     "baseline_zig_version": "0.17.1",
-    "nix_version": "nix (Nix) 2.35.2",
+    "nix_version": "nix (Nix) 2.36.0",
     "wrk_version": "unknown",
     "zig_version": "0.17.1"
   }
