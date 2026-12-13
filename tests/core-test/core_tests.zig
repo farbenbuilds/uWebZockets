@@ -976,7 +976,7 @@ test "tcp: closed connection waits for active completions" {
     var conn = tcp.TcpConnection{
         .socket = undefined,
         .closing = true,
-        .socket_close = .{ .complete = true },
+        .close_complete = true,
         .read_active = true,
         .is_writing = true,
         .pool_ptr = &pool_token,
@@ -1154,13 +1154,13 @@ test "core: shutdown_error_compatibility run" {
 
 test "tcp: backend socket retirement policy" {
     var conn = tcp.TcpConnection{ .socket = undefined, .closing = true, .read_active = true, .read_cancel_active = true };
-    try std.testing.expectEqual(.submit, tcp.close_action(.eager, &conn));
-    try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn));
-    try std.testing.expectEqual(.wait, tcp.close_action(.iocp, &conn));
+    try std.testing.expectEqual(.submit, tcp.close_action(.eager, &conn, false));
+    try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn, false));
+    try std.testing.expectEqual(.wait, tcp.close_action(.iocp, &conn, false));
     conn.read_active = false;
     conn.read_cancel_active = false;
-    try std.testing.expectEqual(.inline_close, tcp.close_action(.iocp, &conn));
-    try std.testing.expectEqual(.submit, tcp.close_action(.kqueue, &conn));
+    try std.testing.expectEqual(.inline_close, tcp.close_action(.iocp, &conn, false));
+    try std.testing.expectEqual(.submit, tcp.close_action(.kqueue, &conn, false));
 }
 
 const TcpRetirement = struct {
@@ -1170,7 +1170,7 @@ const TcpRetirement = struct {
     fn record(ctx: *anyopaque, conn: *tcp.TcpConnection) void {
         const trace: *TcpRetirement = @ptrCast(@alignCast(ctx));
         trace.count += 1;
-        trace.retired = conn.socket_close.complete and !conn.read_active and !conn.is_writing and
+        trace.retired = conn.close_complete and !conn.read_active and !conn.is_writing and
             !conn.read_cancel_active and !conn.write_cancel_active and
             conn.pool_ptr == null and conn.on_close_cb == null;
     }
@@ -1211,7 +1211,7 @@ test "tcp: kqueue nested submit preserves active read and committed write descri
         // the next tick has processed the separate cancellation queue.
         try xev.submit(conn.loop);
         try std.testing.expect(std.c.fcntl(pair[0], std.posix.F.GETFD) >= 0);
-        try std.testing.expect(!conn.socket_close.complete);
+        try std.testing.expect(!conn.close_complete);
         try std.testing.expectEqual(generation, trace.count);
         try std.testing.expect(if (generation == 0)
             conn.read_active and conn.read_cancel_active
@@ -1250,7 +1250,7 @@ test "tcp: kqueue waits for both cancellation orders before submitting one close
             .on_close_cb = TcpRetirement.record,
         };
         // Treat each submitted close as immediately drained by a nested submit.
-        try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn));
+        try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn, false));
         if (cancel_first) {
             conn.read_cancel_active = false;
             conn.write_cancel_active = false;
@@ -1258,16 +1258,17 @@ test "tcp: kqueue waits for both cancellation orders before submitting one close
             conn.read_active = false;
             conn.is_writing = false;
         }
-        try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn));
+        try std.testing.expectEqual(.wait, tcp.close_action(.kqueue, &conn, false));
         conn.read_active = false;
         conn.is_writing = false;
         conn.read_cancel_active = false;
         conn.write_cancel_active = false;
+        var close_active = false;
         for (0..2) |_| {
-            switch (tcp.close_action(.kqueue, &conn)) {
+            switch (tcp.close_action(.kqueue, &conn, close_active)) {
                 .submit => {
                     submissions += 1;
-                    conn.socket_close.submitted = true;
+                    close_active = true;
                 },
                 .wait => {},
                 else => return error.PrematureRelease,
@@ -1275,7 +1276,7 @@ test "tcp: kqueue waits for both cancellation orders before submitting one close
         }
         try std.testing.expectEqual(generation + 1, submissions);
         try std.testing.expectEqual(generation, trace.count);
-        conn.socket_close.complete = true;
+        conn.close_complete = true;
         tcp.release_closed_connection(&conn);
         tcp.release_closed_connection(&conn);
         try std.testing.expect(trace.retired);

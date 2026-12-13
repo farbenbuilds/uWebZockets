@@ -288,6 +288,23 @@ test "ws: streaming UTF-8 validation fails at the offending byte" {
     try std.testing.expect(utf8.validate_chunk(.{}, &.{ 0xc0, 0x80 }) == null);
 }
 
+test "ws: close callback can read TCP close completion" {
+    const Handler = struct {
+        fn close(ws: *WebSocket) void {
+            ws.close_sent = ws.conn.close_complete;
+        }
+    };
+    var conn: TcpConnection = .{ .socket = undefined };
+    var ws: WebSocket = .{
+        .conn = &conn,
+        .behavior = .{ .close = Handler.close },
+        .close_sent = true,
+        .initialized = true,
+    };
+    ws.deinit();
+    try std.testing.expect(!ws.close_sent);
+}
+
 test "ws: pubsub owns topics and reclaims subscriptions" {
     var engine = PubSubEngine{};
     var first_socket: WebSocket = undefined;

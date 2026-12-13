@@ -1080,7 +1080,7 @@ test "http: producer completion without end_chunks closes once" {
         conn.pump_stream_body();
         support.tcp.close_connection(&conn);
         try event_loop.xev_loop.run(.until_done);
-        try std.testing.expect(conn.socket_close.complete);
+        try std.testing.expect(conn.close_complete);
         try std.testing.expectEqual(calls, producer.calls);
     }
 }
