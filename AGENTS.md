@@ -187,11 +187,9 @@ Vendored skills are pinned by `skills-lock.json`; do not hand-edit their
   same commit, review the mirror-to-integration range, and inspect build
   scripts, workflows, submodules, binaries, licenses, network/TLS, and memory
   changes with build/vendor and the owning domain specialist.
-- Current pins: libxev `b2b9304825fc8fe3c42a32d5308a554633bc8abf`
-  (XEV-001 through XEV-005 and XEV-009), lsquic
-  `e09014948172e96666c9f7a450bfcdfde834d7bb` (LSQ-001, LSQ-002, LSQ-023 through LSQ-028),
-  and h1spec
-  `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` (H1S-001).
+- Use the [active pins and patch ledger](docs/dependency_forks.md) for
+  integration commits, upstream bases and downstream fixes. Keep h1spec
+  test-only and exclude its source from distribution.
 - `patches/` and `vendor/lsquic_overlay` are deleted. Do not reintroduce a
   local patch, overlay, or CI `patch` step for a maintained dependency.
 - Canonical policy: [docs/dependency_forks.md](docs/dependency_forks.md).
