@@ -58,7 +58,7 @@ pub fn quic_transport(comptime Engine: type) type {
         router: *const Router,
         /// Bound local address retained until engine startup.
         local_address: std.Io.net.IpAddress,
-        /// Bound UDP socket owned by this transport.
+        /// Exclusively owned through deinit, even after is_drained reports true.
         socket: xev.UDP,
         /// QUIC deadline timer owned by this transport.
         timer: xev.Timer,
@@ -104,6 +104,8 @@ pub fn quic_transport(comptime Engine: type) type {
         started: bool = false,
         /// Whether shutdown has begun and no work may be rearmed.
         shutting_down: bool = false,
+        /// The close callback retired without submitting a socket close.
+        close_on_deinit: bool = false,
 
         /// Binds the UDP socket and initializes its bounded QUIC engine.
         ///
@@ -211,6 +213,7 @@ pub fn quic_transport(comptime Engine: type) type {
         /// Reports whether no kernel completion can still reference this transport.
         ///
         /// A transport that was never started is immediately drained.
+        /// Poolless epoll leaves the socket open until deinit.
         pub fn is_drained(self: *const Self) bool {
             if (!self.started) return true;
             return self.close_complete and
@@ -228,11 +231,8 @@ pub fn quic_transport(comptime Engine: type) type {
         /// builds and can leave callbacks referencing freed state. The value is
         /// invalid after return.
         pub fn deinit(self: *Self) void {
-            if (self.started) {
-                std.debug.assert(self.is_drained());
-            } else {
-                close_unregistered_socket(self.socket);
-            }
+            if (self.started) std.debug.assert(self.is_drained());
+            if (!self.started or self.close_on_deinit) close_unregistered_socket(self.socket);
             self.engine.deinit();
             self.timer.deinit();
             self.* = undefined;
@@ -396,7 +396,14 @@ pub fn quic_transport(comptime Engine: type) type {
             result: xev.CloseError!void,
         ) xev.CallbackAction {
             const self = user_data.?;
-            _ = result catch |err| log.debug("udp close error: {}", .{err});
+            result catch |err| {
+                // epoll rejects scheduling before close(2) when no pool exists.
+                // Never retry an attempted close: the fd may have been reused.
+                if (builtin.os.tag == .linux and xev.backend() == .epoll and err == error.ThreadPoolRequired) {
+                    self.close_on_deinit = true;
+                }
+                log.debug("udp close error: {}", .{err});
+            };
             self.close_complete = true;
             if (xev.cancel_abandons_target()) {
                 // epoll drops the target receive callback; kqueue and io_uring
