@@ -143,6 +143,9 @@ jobs:
         with:
           cache-suffix: consumer
 
+      - name: Check Zig package exclusions
+        run: nix develop "path:." -c sh tests/package_paths.sh
+
       - name: Compile downstream package consumer
         working-directory: tests/package_consumer
         run: nix develop "path:../.." -c zig build check -Doptimize=safe --summary all
