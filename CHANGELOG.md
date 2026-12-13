@@ -3,7 +3,7 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
-## [Unreleased]
+## [2.5.5] - 2026-12-13
 
 ### Changed
 
