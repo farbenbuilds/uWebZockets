@@ -68,7 +68,7 @@ def resources(prefix, meta):
         f"{path}: observations must span the full measurement interval",
     )
     return (
-        f"First / peak / last over {len(cpu)} observations in [{path.name}](raw/{path.name}) "
+        f"First / peak / last over {len(cpu)} observations in `raw/{path.name}` "
         f"for {meta['cpu_observation']} were {cpu[0]} / {max(cpu)} / {cpu[-1]}, "
         f"with RSS {rss[0]} / {max(rss)} / {rss[-1]} KiB."
     )
@@ -238,7 +238,7 @@ def cohorts(root, prefix, meta):
             require(row[:4] == [key, c, m, str(i + 1)], f"{key}: sample mismatch")
             path = root / f"{key}_{i + 1}.txt"
             values.append(sample(path, row, meta["mode"] == "tls-cluster"))
-            links.append(f"[{i + 1}](raw/{path.name})")
+            links.append(f"`raw/{path.name}`")
         expected = []
         for column in zip(*values):
             low, mid, high = sorted(column)
@@ -309,7 +309,9 @@ def report(root):
         identity = host
         sections.extend(
             [
-                f"## [{mode}](raw/{label}_metadata.txt)",
+                f"## {mode}",
+                "",
+                f"Archive metadata: `raw/{label}_metadata.txt`",
                 "",
                 resources(prefix, meta),
                 "",
@@ -324,8 +326,9 @@ def report(root):
             " / ".join(identity),
             "",
             (
-                "Three 10 s samples after 2 s warmup per sample. Extract the external "
-                "archive here to follow raw links. Clean-clone replay is unavailable."
+                "Three 10 s samples after 2 s warmup per sample. External archive members "
+                "are shown as inline code because the archive stays outside the repository; "
+                "extract it beside this README to inspect them. Clean-clone replay is unavailable."
             ),
             "",
             *sections,
@@ -338,12 +341,40 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def package(raw, output, text):
+def verify_archive(raw, archive):
+    require(archive.is_file(), f"external archive is missing: {archive}")
+    expected = {
+        "raw/" + path.relative_to(raw).as_posix(): path for path in raw.rglob("*") if path.is_file()
+    }
+    try:
+        with tarfile.open(archive, "r:gz") as files:
+            members = {member.name: member for member in files.getmembers() if member.isfile()}
+            require(set(members) == set(expected), "external archive members differ from raw")
+            for name, path in expected.items():
+                source = files.extractfile(members[name])
+                require(
+                    source is not None
+                    and hashlib.file_digest(source, "sha256").hexdigest() == digest(path),
+                    f"external archive member differs: {name}",
+                )
+    except tarfile.TarError as error:
+        raise ValueError(f"external archive is unreadable: {archive}: {error}") from error
+
+
+def package(raw, output, text, archive=None):
     require(not output.resolve().is_relative_to(raw.resolve()), "output must be outside raw")
-    output.mkdir()
-    archive = output / "raw.tar.gz"
-    with tarfile.open(archive, "w:gz") as files:
-        files.add(raw, arcname="raw")
+    if archive is None:
+        output.mkdir()
+        archive = output / "raw.tar.gz"
+        with tarfile.open(archive, "w:gz") as files:
+            files.add(raw, arcname="raw")
+    else:
+        require(
+            not output.exists() or (output.is_dir() and not any(output.iterdir())),
+            f"output directory must be empty: {output}",
+        )
+        verify_archive(raw, archive)
+        output.mkdir(exist_ok=True)
     readme = output / "README.md"
     readme.write_text(text + f"\nExternal raw.tar.gz SHA-256 `{digest(archive)}`\n")
     (output / "manifest.sha256").write_text(f"{digest(readme)}  README.md\n")
@@ -353,11 +384,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("raw", type=Path)
     parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
+    if args.archive and not args.output:
+        parser.error("--archive requires an output directory")
     try:
         text = report(args.raw)
         if args.output:
-            package(args.raw, args.output, text)
+            package(args.raw, args.output, text, args.archive)
         else:
             print(text)
     except (KeyError, ValueError, OSError) as error:

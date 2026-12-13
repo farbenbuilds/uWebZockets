@@ -14,6 +14,12 @@ mkdir "$raw"
 status=$(git status --porcelain)
 [ -z "$status" ] || { echo "clean checkout and external output directory required" >&2; exit 1; }
 [ "$(zig version)" = 0.17.1 ] || { echo "requires Zig 0.17.1" >&2; exit 1; }
+h2load_path=$(command -v h2load) || { echo "pinned h2load is required" >&2; exit 1; }
+h2load_version=$("$h2load_path" --version)
+[ "$h2load_version" = 'h2load nghttp2/1.70.0 uwz-timed-accounting-v1' ] || {
+    echo "requires the pinned h2load from scripts/h2_load/default.nix (found $h2load_version)" >&2
+    exit 1
+}
 python3 tests/matrix_rejects_missing_cohort.py
 keys=$(mktemp -d)
 trap 'rm -rf "$keys"' EXIT
@@ -28,7 +34,11 @@ cp benchmarks/h2_tls_scaling_v1.env build.zig.zon flake.lock "$raw/"
     zig version
     curl --version
     openssl version
-    h2load --version
+    printf '%s\n' "$h2load_version"
+    printf 'h2load_path=%s\n' "$h2load_path"
+    printf 'h2load_source_revision=85e300c79fb6dbcfa9c1013215c8710c1c2cd3d2\n'
+    printf 'h2load_executable_sha256=%s\n' "$(openssl dgst -sha256 -r "$h2load_path" | cut -d ' ' -f 1)"
+    printf 'h2load_correction_sha256=%s\n' "$(openssl dgst -sha256 -r scripts/h2_load/timed_accounting.patch | cut -d ' ' -f 1)"
     printf 'workflow_run=%s attempt=%s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-local}"
     printf 'zig build -j3 -Doptimize=%s\n' "$BUILD_OPTIMIZE"
 } >"$raw/provenance.txt"

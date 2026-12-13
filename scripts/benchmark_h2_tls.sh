@@ -683,7 +683,8 @@ for connections in $H2LOAD_CONNECTIONS; do
                         gsub(/^[ \t]+/, "", entry)
                         gsub(/[ \t]+$/, "", entry)
                         split(entry, pair, " ")
-                        if (pair[2] !~ /^2/) bad += pair[1]
+                        if (pair[2] == "2xx") ok = pair[1]
+                        else bad += pair[1]
                     }
                 }
                 /^request[ \t]*:/ {
@@ -703,11 +704,11 @@ for connections in $H2LOAD_CONNECTIONS; do
                 function field(value) { return value == "" ? "-" : value }
                 /^TLS Protocol:/ { tls_protocol = $3 }
                 END {
-                    printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s\n", \
+                    printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n", \
                         field(rate), field(succeeded), field(failed), field(errored), \
                         field(timeout), field(bad), field(min), field(max), \
                         field(median), field(p95), field(p99), field(mean), field(sd), \
-                        field(tls_protocol)
+                        field(tls_protocol), field(ok)
                 }
             ' "$result_file")
 
@@ -726,8 +727,9 @@ for connections in $H2LOAD_CONNECTIONS; do
             req_mean=${12-unknown}
             req_sd=${13-unknown}
             tls_protocol=${14-}
+            ok_status=${15-}
 
-            for counter in "$succeeded" "$failed" "$errored" "$timeout" "$bad_status"; do
+            for counter in "$succeeded" "$failed" "$errored" "$timeout" "$bad_status" "$ok_status"; do
                 case "$counter" in
                     '' | *[!0-9]*)
                         record_failure
@@ -756,6 +758,10 @@ for connections in $H2LOAD_CONNECTIONS; do
             if [ "$failed" -ne 0 ] || [ "$errored" -ne 0 ] || [ "$timeout" -ne 0 ] || [ "$bad_status" -ne 0 ]; then
                 record_failure
                 fail "$cohort failed=$failed errored=$errored timeout=$timeout non_2xx=$bad_status"
+            fi
+            if [ "$succeeded" -ne "$ok_status" ]; then
+                record_failure
+                fail "$cohort sample $sample: h2load counters disagree: succeeded=$succeeded 2xx=$ok_status"
             fi
             if ! req_p99_us=$(awk -v value="$req_p99" 'BEGIN {
                 if (sub(/us$/, "", value)) scale = 1

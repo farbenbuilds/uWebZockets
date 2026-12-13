@@ -2,7 +2,9 @@
 
 import hashlib
 import itertools
+import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -144,6 +146,14 @@ class Matrix(unittest.TestCase):
             self.assertIn("tls_cluster_c2048_m8", result.stdout)
         return result.stdout
 
+    def run_package(self, root, output, *extra):
+        return subprocess.run(
+            ["python3", CHECK, root, output, *extra],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
     def test_linux_quota_pair(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -200,6 +210,77 @@ class Matrix(unittest.TestCase):
             (legacy / "cpu.cfs_period_us").write_text("100000\n")
             check("2.000 cores")
 
+    def test_runner_rejects_inconsistent_status_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture(root, "plaintext-cluster")
+            raw = (root / "plaintext_cluster_c64_m1_1.txt").read_text()
+
+            def executable(name, content):
+                path = root / name
+                path.write_text(content)
+                path.chmod(0o755)
+                return path
+
+            server = executable("server", f"""#!{sys.executable}
+import os
+import signal
+from pathlib import Path
+
+signal.signal(signal.SIGTERM, lambda *_: exit(0))
+Path(os.environ["FIXTURE_PID"]).write_text(str(os.getpid()))
+signal.pause()
+""")
+            executable("uname", '#!/bin/sh\n[ "$1" != -s ] || echo Darwin\n')
+            executable("ps", """#!/bin/sh
+case "$4" in %cpu=) echo '0.0 40' ;; esac
+""")
+            executable("lsof", """#!/bin/sh
+pid=$(cat "$FIXTURE_PID" 2>/dev/null) && kill -0 "$pid" 2>/dev/null || exit 1
+printf 'server %s fixture 1 KQUEUE\n' "$pid"
+""")
+            executable("curl", """#!/bin/sh
+while [ "$1" != --output ]; do shift; done
+printf 'hello from a TLS worker group' >"$2"
+echo '2 200'
+""")
+            executable("h2load", """#!/bin/sh
+case "$1" in
+    --version) echo 'h2load nghttp2/1.70.0' ;;
+    -n) [ -s "$FIXTURE_PID" ] && echo 'requests: 1 succeeded' ;;
+    *) cat "$FIXTURE_SAMPLE" ;;
+esac
+""")
+            for count in (10, 9, 11):
+                with self.subTest(status_2xx=count):
+                    output = root / f"output-{count}"
+                    reply = root / "sample.txt"
+                    reply.write_text(raw.replace("10 2xx", f"{count} 2xx"))
+                    result = subprocess.run(
+                        ["sh", CHECK.with_name("benchmark_h2_tls.sh"), "fixture", server,
+                         output, "http://127.0.0.1:8443/"],
+                        env={
+                            "PATH": f"{root}:{os.environ['PATH']}",
+                            "UWZ_MODE": "plaintext-cluster",
+                            "UWZ_MAX_CLIENTS": "2048",
+                            "FIXTURE_PID": str(root / f"pid-{count}"),
+                            "FIXTURE_SAMPLE": str(reply),
+                        },
+                        capture_output=True, text=True, timeout=30, check=False,
+                    )
+                    self.assertEqual(
+                        (output / "fixture_c64_m1_1.txt").read_bytes(), reply.read_bytes()
+                    )
+                    summary = (output / "fixture_summary.tsv").read_text().splitlines()
+                    if count == 10:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(len(summary), 31)
+                    else:
+                        self.assertEqual(len(summary), 1)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(f"succeeded=10 2xx={count}", result.stderr)
+                        self.assertEqual((output / "fixture_c64_m1_rates.txt").stat().st_size, 0)
+
     def test_review_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -214,6 +295,12 @@ class Matrix(unittest.TestCase):
                     with self.subTest(counter=field, replacement=replacement):
                         self.check(root, False)
             path.write_text(raw)
+            for count in (9, 11):
+                with self.subTest(status_2xx=count):
+                    path.write_text(raw.replace("10 2xx", f"{count} 2xx"))
+                    self.check(root, False)
+            path.write_text(raw)
+            self.check(root, True)
             for filename in ("provenance.txt", "h2_tls_scaling_v1.env"):
                 path = root / filename
                 original = path.read_bytes()
@@ -265,14 +352,104 @@ class Matrix(unittest.TestCase):
                 sorted(p.name for p in output.iterdir()), ["README.md", "manifest.sha256", "raw.tar.gz"]
             )
             readme = (output / "README.md").read_bytes()
+            text = readme.decode()
             archive = output / "raw.tar.gz"
-            self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), readme.decode())
+            self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), text)
             self.assertEqual(
                 (output / "manifest.sha256").read_text(),
                 hashlib.sha256(readme).hexdigest() + "  README.md\n",
             )
+            self.assertNotIn("](raw/", text)
+            self.assertIn("`raw/plaintext_cluster_metadata.txt`", text)
+            self.assertIn("`raw/tls_cluster_c64_m1_1.txt`", text)
             with tarfile.open(archive) as files:
                 self.assertIn("raw/tls_cluster_c2048_m8_3.txt", files.getnames())
+
+    def test_package_reuses_external_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            output = root.parent / "results"
+            output.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            archive = root.parent / "retained.tar.gz"
+            with tarfile.open(archive, "w:gz") as files:
+                files.add(root, arcname="raw")
+            subprocess.run(["python3", CHECK, root, output, "--archive", archive], check=True)
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ["README.md", "manifest.sha256"])
+            readme = (output / "README.md").read_bytes()
+            text = readme.decode()
+            self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), text)
+            self.assertNotIn("](raw/", text)
+            self.assertEqual(
+                (output / "manifest.sha256").read_text(),
+                hashlib.sha256(readme).hexdigest() + "  README.md\n",
+            )
+
+    def test_package_rejects_preexisting_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            output = root.parent / "results"
+            output.mkdir()
+            result = self.run_package(root, output)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("invalid H2 matrix:", result.stderr)
+            self.assertEqual(list(output.iterdir()), [])
+            (output / "README.md").write_text("retained\n")
+            (output / "keep.txt").write_text("retained\n")
+            archive = root.parent / "retained.tar.gz"
+            with tarfile.open(archive, "w:gz") as files:
+                files.add(root, arcname="raw")
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("invalid H2 matrix:", result.stderr)
+            self.assertEqual((output / "README.md").read_text(), "retained\n")
+            self.assertEqual((output / "keep.txt").read_text(), "retained\n")
+            self.assertFalse((output / "manifest.sha256").exists())
+
+    def test_package_rejects_mismatched_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            archive = root.parent / "raw.tar.gz"
+            with tarfile.open(archive, "w:gz") as files:
+                files.add(root, arcname="raw")
+            output = root.parent / "results"
+            path = root / "tls_cluster_c64_m1_1.txt"
+            original = path.read_bytes()
+            path.write_bytes(original + b"tampered\n")
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("external archive member differs", result.stderr)
+            self.assertFalse(output.exists())
+            path.write_bytes(original)
+            (root / "extra.txt").write_text("extra\n")
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("external archive members differ", result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_package_rejects_corrupt_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            archive = root.parent / "raw.tar.gz"
+            archive.write_bytes(b"not a gzip stream")
+            output = root.parent / "results"
+            result = self.run_package(root, output, "--archive", archive)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("invalid H2 matrix:", result.stderr)
+            self.assertIn("unreadable", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse(output.exists())
 
     def test_matrix_rejects_missing_cohort(self):
         with tempfile.TemporaryDirectory() as directory:

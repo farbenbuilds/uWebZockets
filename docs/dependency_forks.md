@@ -111,6 +111,35 @@ version table without draft 27. The Zig source list replaces
 `lsquic_adaptive_cc.c` with `lsquic_bbr3.c`. The engine selects
 `LSQUIC_CC_BBR` (BBRv1) with pacing and retains the default BBRv3 loss mode.
 
+The reviewed lsquic `master` mirror advances to
+`9bb324434ca2a1c3d48501ee9549404b2dfbcf37`. The single commit in
+`76b6530..9bb3244` handles overlapping CRYPTO frames in IETF mini connections:
+it selects a stashed frame when its range contains the TLS read offset instead
+of requiring an exact offset match, sets the frame read offset to the unread
+suffix before delivery, and drops fully consumed stashed frames and their packet
+references after a short read. RFC 9000 permits retransmitted CRYPTO data to use
+different frame boundaries, so the previous exact-offset requirement could
+return `EWOULDBLOCK` and close the connection with `INTERNAL_ERROR`; the repair
+addresses that remote-triggerable handshake abort. The commit also adds a
+split-ClientHello regression covering short reads, gaps, stash accounting,
+packet reference counts, and Initial/Handshake isolation, and exports
+`lsquic_mini_crypto_stream_if` only when `NDEBUG` is absent for the test,
+with no symbol removed.
+
+The mirror sync changes no build script, workflow, submodule gitlink,
+checked-in binary, license, platform backend, TLS provider or flags,
+process-execution surface, or Zig source list. `lsquic_mini_conn_ietf.c` is
+already listed in `builds/vendor/lsquic.zig`, and the new C test is outside the
+Zig build. The commit centralizes stashed-frame release, its packet references,
+and stash accounting in one helper and makes no allocation size, layout, or
+ownership-transfer change. This is a mirror-only sync: the `uwz/main`
+integration pin `8882961f65a9dfa06f187b54ad85a63ed57ae326`, its upstream base
+`76b653025b6789f51cea724cd373480ecb5cea94`, the pin table, all four manifest
+views, and the patch ledger are unchanged, and no downstream patch or ledger row
+is added. The upstream commit touches none of the files changed by the
+integration range, so merging it into `uwz/main` remains a separate upstream
+integration sync rather than a hand-written backport.
+
 Exact live equality is required at release and by the weekly
 `Dependency Mirrors` workflow:
 
