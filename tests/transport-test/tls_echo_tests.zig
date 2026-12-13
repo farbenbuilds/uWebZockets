@@ -2,7 +2,7 @@ const std = @import("std");
 const c = @import("c");
 const support = @import("test_support");
 const helpers = @import("tls_tests.zig");
-const net = std.Io.net;
+const loopback = @import("../support/loopback.zig");
 const Response = support.http_response.Response;
 const Request = support.http_request.Request;
 const StreamStatus = support.http_response.StreamStatus;
@@ -131,7 +131,7 @@ const EchoRunner = struct {
 
 /// One socket plus fixed client response storage; SSL owns its attached BIO.
 const EchoClient = struct {
-    stream: net.Stream,
+    stream: loopback.Handle,
     context: ?*c.SSL_CTX = null,
     ssl: ?*c.SSL = null,
     network_bio: ?*c.BIO = null,
@@ -283,17 +283,16 @@ fn prepare_echo_server(server: *EchoApp, state: *EchoState, encrypted: bool) !u1
 }
 
 fn connect_echo_client(port: u16, encrypted: bool) !EchoClient {
-    var address = try net.IpAddress.parse("127.0.0.1", port);
-    var client = EchoClient{ .stream = try address.connect(std.testing.io, .{ .mode = .stream }) };
+    var client = EchoClient{ .stream = try loopback.connect(port) };
     errdefer close_echo_client(&client);
-    try support.tcp.set_receive_timeout(client.stream.socket.handle, 5_000);
+    try support.tcp.set_receive_timeout(client.stream, 5_000);
     if (!encrypted) return client;
     client.context = try helpers.create_socket_client_context();
     client.ssl = c.SSL_new(client.context.?) orelse return error.EchoClientSslFailed;
     client.network_bio = try helpers.attach_client_bio(client.ssl.?);
     c.SSL_set_connect_state(client.ssl.?);
     if (c.SSL_set_alpn_protos(client.ssl.?, "\x08http/1.1", 9) != 0) return error.EchoClientAlpnFailed;
-    try helpers.drive_client_handshake(std.testing.io, client.stream.socket.handle, client.ssl.?, client.network_bio.?);
+    try helpers.drive_client_handshake(std.testing.io, client.stream, client.ssl.?, client.network_bio.?);
     try std.testing.expectEqual(support.tls.ApplicationProtocol.http1, support.tls.negotiated_protocol(client.ssl.?));
     return client;
 }
@@ -302,7 +301,7 @@ fn close_echo_client(client: *EchoClient) void {
     if (client.ssl) |ssl| c.SSL_free(ssl);
     if (client.network_bio) |bio| _ = c.BIO_free(bio);
     if (client.context) |context| c.SSL_CTX_free(context);
-    client.stream.close(std.testing.io);
+    loopback.close(client.stream);
 }
 
 fn send_echo_head(client: *EchoClient, length: usize, chunked: bool) !void {
@@ -337,7 +336,7 @@ fn send_plaintext_pipeline(client: *EchoClient, body: *const [echo_limit]u8, fol
     try std.testing.expectEqual(@as(usize, 0), c.BIO_ctrl_pending(client.network_bio.?));
     const written = c.SSL_write(ssl, &record, @intCast(length));
     try std.testing.expectEqual(@as(c_int, @intCast(length)), written);
-    try helpers.flush_cluster_bio(std.testing.io, client.stream.socket.handle, client.network_bio.?);
+    try helpers.flush_cluster_bio(std.testing.io, client.stream, client.network_bio.?);
 }
 
 fn send_echo_request(client: *EchoClient, body: []const u8, chunked: bool) !void {
@@ -358,7 +357,7 @@ fn send_echo_request(client: *EchoClient, body: []const u8, chunked: bool) !void
 }
 
 fn write_echo_bytes(client: *EchoClient, bytes: []const u8) !void {
-    const handle = client.stream.socket.handle;
+    const handle = client.stream;
     if (client.ssl) |ssl| return helpers.ssl_write_all(std.testing.io, handle, ssl, client.network_bio.?, bytes);
     return helpers.write_socket_request(std.testing.io, handle, bytes);
 }
@@ -412,7 +411,7 @@ fn expect_echo_response_headers(
 }
 
 fn read_echo_bytes(client: *EchoClient, plaintext: *[16 * 1024]u8) !usize {
-    const ssl = client.ssl orelse return helpers.read_pattern_socket(client.stream.socket.handle, plaintext);
+    const ssl = client.ssl orelse return helpers.read_pattern_socket(client.stream, plaintext);
     // The pinned SSL_read implementation consumes one full application record;
     // pending==0 with a 16 KiB buffer excludes split records and handshake tickets.
     try std.testing.expectEqual(@as(c_int, 0), c.SSL_pending(ssl));
@@ -426,7 +425,7 @@ fn read_echo_bytes(client: *EchoClient, plaintext: *[16 * 1024]u8) !usize {
         switch (c.SSL_get_error(ssl, length)) {
             c.SSL_ERROR_ZERO_RETURN => return 0,
             c.SSL_ERROR_WANT_READ => try fill_echo_bio(client),
-            c.SSL_ERROR_WANT_WRITE => try helpers.flush_cluster_bio(std.testing.io, client.stream.socket.handle, client.network_bio.?),
+            c.SSL_ERROR_WANT_WRITE => try helpers.flush_cluster_bio(std.testing.io, client.stream, client.network_bio.?),
             else => return error.EchoTlsReadFailed,
         }
     }
@@ -438,7 +437,7 @@ fn fill_echo_bio(client: *EchoClient) !void {
     var ciphertext: [16 * 1024]u8 = undefined;
     const capacity = @min(ciphertext.len, c.BIO_ctrl_get_write_guarantee(bio));
     if (capacity == 0) return error.EchoBioCapacity;
-    const length = try helpers.read_pattern_socket(client.stream.socket.handle, ciphertext[0..capacity]);
+    const length = try helpers.read_pattern_socket(client.stream, ciphertext[0..capacity]);
     if (length == 0) return error.EchoTlsTruncated;
     if (c.BIO_write(bio, &ciphertext, @intCast(length)) != @as(c_int, @intCast(length))) return error.EchoBioWriteFailed;
 }

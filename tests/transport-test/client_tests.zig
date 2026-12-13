@@ -2,8 +2,8 @@
 //! transport behavior, and TLS trust handling.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const c = @import("c");
+const xev = @import("xev");
 const support = @import("test_support");
 
 const client = support.client;
@@ -432,26 +432,6 @@ test "client request: rejects reserved and malformed fields" {
     );
 }
 
-/// Publishes the ephemeral listener port to the test thread.
-const PortSlot = struct {
-    ready: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    port: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
-
-    fn publish(self: *PortSlot, port: u16) void {
-        self.port.store(port, .release);
-        self.ready.store(true, .release);
-    }
-
-    fn wait(self: *PortSlot) u16 {
-        while (!self.ready.load(.acquire)) std.Io.sleep(
-            std.testing.io,
-            std.Io.Duration.fromNanoseconds(std.time.ns_per_ms),
-            .awake,
-        ) catch {};
-        return self.port.load(.acquire);
-    }
-};
-
 /// Writes every byte, returning false on any transport failure.
 fn write_all(io: std.Io, handle: net.Socket.Handle, bytes: []const u8) bool {
     var offset: usize = 0;
@@ -480,69 +460,65 @@ fn read_request_head(io: std.Io, handle: net.Socket.Handle) bool {
     return false;
 }
 
-/// Best-effort receive timeout so a failed test cannot block join forever.
-///
-/// Windows has no portable `timeval` socket option here; every test that
-/// spawns a peer connects before asserting, so the listener does not block.
-fn set_accept_timeout(handle: net.Socket.Handle) void {
-    if (builtin.os.tag == .windows) return;
-    var timeout = std.posix.timeval{ .sec = 5, .usec = 0 };
-    std.posix.setsockopt(
-        handle,
-        std.posix.SOL.SOCKET,
-        std.posix.SO.RCVTIMEO,
-        std.mem.asBytes(&timeout),
-    ) catch {};
+fn listen_loopback(io: std.Io) !net.Server {
+    const address = net.IpAddress{ .ip4 = .loopback(0) };
+    return address.listen(io, .{});
 }
 
-/// Binds an ephemeral listener and publishes its port.
-fn listen_loopback(port_slot: *PortSlot) ?net.Server {
-    const io = std.testing.io;
-    var address = net.IpAddress.parse("127.0.0.1", 0) catch return null;
-    var server = address.listen(io, .{}) catch return null;
-    set_accept_timeout(server.socket.handle);
-    port_slot.publish(server.socket.address.getPort());
-    return server;
-}
-
-/// Serves one canned response, then half-closes.
-const PlainServer = struct {
-    port_slot: *PortSlot,
+/// The caller owns the context until the peer has stopped.
+const TlsReply = struct {
+    context: *c.SSL_CTX,
     response: []const u8,
-
-    fn run(self: *PlainServer) void {
-        const io = std.testing.io;
-        var server = listen_loopback(self.port_slot) orelse return;
-        defer server.deinit(io);
-
-        var stream = server.accept(io) catch return;
-        defer stream.close(io);
-        if (!read_request_head(io, stream.socket.handle)) return;
-        _ = write_all(io, stream.socket.handle, self.response);
-        // The response is complete; a failed half-close cannot change it.
-        stream.shutdown(io, .send) catch {};
-    }
 };
 
-/// Holds one accepted connection open until the test releases it.
-const StallServer = struct {
-    port_slot: *PortSlot,
-    stop: *std.atomic.Value(bool),
-
-    fn run(self: *StallServer) void {
-        const io = std.testing.io;
-        var server = listen_loopback(self.port_slot) orelse return;
-        defer server.deinit(io);
-
-        var stream = server.accept(io) catch return;
-        defer stream.close(io);
-        while (!self.stop.load(.acquire)) std.Io.sleep(
-            std.testing.io,
-            std.Io.Duration.fromNanoseconds(10 * std.time.ns_per_ms),
-            .awake,
-        ) catch {};
-    }
+/// Behavior for the single connection accepted by a test peer.
+const Reply = union(enum) {
+    plain: []const u8,
+    tls: TlsReply,
+    stall,
 };
+
+/// The task borrows the listener handle, so cancellation must finish before close.
+const Peer = struct {
+    listener: net.Server,
+    task: std.Io.Future(void),
+};
+
+fn start_peer(reply: Reply) !Peer {
+    const io = std.testing.io;
+    var listener = try listen_loopback(io);
+    errdefer listener.deinit(io);
+    const task = try io.concurrent(serve_one, .{ listener, reply });
+    return .{ .listener = listener, .task = task };
+}
+
+fn stop_peer(peer: *Peer) void {
+    // Cancel also joins, including when fetch failed before connecting.
+    peer.task.cancel(std.testing.io);
+    peer.listener.deinit(std.testing.io);
+}
+
+fn serve_one(listener: net.Server, reply: Reply) void {
+    const io = std.testing.io;
+    var server = listener;
+    var stream = server.accept(io) catch return;
+    defer stream.close(io);
+    const handle = stream.socket.handle;
+    switch (reply) {
+        // Outlast the 50 ms read deadline even if cleanup is delayed.
+        .stall => std.Io.sleep(io, .fromSeconds(5), .awake) catch return,
+        .tls => |tls| {
+            // Rejected certificates and protocol versions deliberately abort handshakes.
+            serve_tls(io, handle, tls.context, tls.response) catch return;
+        },
+        .plain => |response| {
+            if (!read_request_head(io, handle)) return;
+            if (!write_all(io, handle, response)) return;
+            // The response is complete even if the peer has already closed.
+            stream.shutdown(io, .send) catch return;
+        },
+    }
+}
 
 /// Test-only CA and leaf generated with BoringSSL.
 const TestPki = struct {
@@ -648,67 +624,41 @@ fn add_extension(certificate: *c.X509, nid: c_int, value: [*:0]const u8) !void {
     if (c.X509_add_ext(certificate, extension, -1) != 1) return error.CertificateFailed;
 }
 
-/// Serves one canned response over TLS using an ephemeral or PKI certificate.
-const TlsServer = struct {
-    port_slot: *PortSlot,
-    response: []const u8,
-    ca_path: ?[:0]const u8,
-    pki: ?*TestPki = null,
-    /// Pins the test server to TLS 1.2 so the client's TLS 1.3 floor is tested.
-    tls12_only: bool = false,
+/// TLS 1.2 alone exercises the client's TLS 1.3 floor.
+const TestProtocol = enum { default, tls12_only };
 
-    fn run(self: *TlsServer) void {
-        const io = std.testing.io;
-        if (self.pki) |pki| {
-            const context = c.SSL_CTX_new(c.TLS_server_method()) orelse return;
-            defer c.SSL_CTX_free(context);
-            if (self.tls12_only) {
-                if (c.SSL_CTX_set_min_proto_version(context, c.TLS1_2_VERSION) != 1) return;
-                if (c.SSL_CTX_set_max_proto_version(context, c.TLS1_2_VERSION) != 1) return;
-            }
-            if (c.SSL_CTX_use_certificate(context, pki.leaf_cert) != 1) return;
-            if (c.SSL_CTX_use_PrivateKey(context, pki.leaf_key) != 1) return;
-            if (c.SSL_CTX_check_private_key(context) != 1) return;
-            if (self.ca_path) |path| {
-                if (!write_certificate_pem(io, pki.ca_cert, path)) return;
-            }
-            self.serve(io, context);
-            return;
-        }
-
-        var context = support.tls.TlsContext.init_ephemeral(.{}) catch return;
-        defer context.deinit();
-        self.serve(io, context.ctx);
+fn prepare_tls(pki: *const TestPki, ca_path: ?[:0]const u8, protocol: TestProtocol) !*c.SSL_CTX {
+    const context = c.SSL_CTX_new(c.TLS_server_method()) orelse return error.SslCreationFailed;
+    errdefer c.SSL_CTX_free(context);
+    if (protocol == .tls12_only) {
+        if (c.SSL_CTX_set_min_proto_version(context, c.TLS1_2_VERSION) != 1) return error.ProtocolFailed;
+        if (c.SSL_CTX_set_max_proto_version(context, c.TLS1_2_VERSION) != 1) return error.ProtocolFailed;
     }
-
-    fn serve(self: *TlsServer, io: std.Io, context: *c.SSL_CTX) void {
-        var server = listen_loopback(self.port_slot) orelse return;
-        defer server.deinit(io);
-
-        var stream = server.accept(io) catch return;
-        defer stream.close(io);
-        serve_tls(io, stream.socket.handle, context, self.response) catch {};
-    }
-};
+    if (c.SSL_CTX_use_certificate(context, pki.leaf_cert) != 1) return error.CertificateFailed;
+    if (c.SSL_CTX_use_PrivateKey(context, pki.leaf_key) != 1) return error.KeyFailed;
+    if (c.SSL_CTX_check_private_key(context) != 1) return error.KeyMismatch;
+    if (ca_path) |path| try write_certificate_pem(std.testing.io, pki.ca_cert, path);
+    return context;
+}
 
 /// Writes one certificate as a PEM trust anchor.
-fn write_certificate_pem(io: std.Io, certificate: *c.X509, path: [:0]const u8) bool {
-    const bio = c.BIO_new(c.BIO_s_mem()) orelse return false;
+fn write_certificate_pem(io: std.Io, certificate: *c.X509, path: [:0]const u8) !void {
+    const bio = c.BIO_new(c.BIO_s_mem()) orelse return error.BioCreationFailed;
     defer _ = c.BIO_free(bio);
-    if (c.PEM_write_bio_X509(bio, certificate) != 1) return false;
+    if (c.PEM_write_bio_X509(bio, certificate) != 1) return error.CertificateFailed;
 
     var buffer: [4096]u8 = undefined;
     var total: usize = 0;
     while (c.BIO_ctrl_pending(bio) > 0 and total < buffer.len) {
         const read = c.BIO_read(bio, buffer[total..].ptr, @intCast(buffer.len - total));
-        if (read <= 0) return false;
+        if (read <= 0) return error.CertificateFailed;
         total += @intCast(read);
     }
 
-    var file = std.Io.Dir.createFileAbsolute(io, path, .{}) catch return false;
+    if (c.BIO_ctrl_pending(bio) != 0) return error.CertificateTooLarge;
+    var file = try std.Io.Dir.cwd().createFile(io, path, .{});
     defer file.close(io);
-    file.writeStreamingAll(io, buffer[0..total]) catch return false;
-    return true;
+    try file.writeStreamingAll(io, buffer[0..total]);
 }
 
 /// Drains ciphertext from a BIO to the socket.
@@ -816,12 +766,10 @@ fn serve_tls(
 
 test "client: fetches a content-length response over loopback" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nX-Test: yes\r\n\r\nhello world";
-    var port_slot = PortSlot{};
-    var server = PlainServer{ .port_slot = &port_slot, .response = wire };
-    const thread = try std.Thread.spawn(.{}, PlainServer.run, .{&server});
-    defer thread.join();
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -847,12 +795,10 @@ test "client: fetches a chunked response over loopback" {
         "5\r\nhello\r\n" ++
         "1\r\n!\r\n" ++
         "0\r\n\r\n";
-    var port_slot = PortSlot{};
-    var server = PlainServer{ .port_slot = &port_slot, .response = wire };
-    const thread = try std.Thread.spawn(.{}, PlainServer.run, .{&server});
-    defer thread.join();
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -868,12 +814,10 @@ test "client: fetches a chunked response over loopback" {
 }
 
 test "client: reports a protocol failure for a malformed response" {
-    var port_slot = PortSlot{};
-    var server = PlainServer{ .port_slot = &port_slot, .response = "GARBAGE\r\n\r\n" };
-    const thread = try std.Thread.spawn(.{}, PlainServer.run, .{&server});
-    defer thread.join();
+    var peer = try start_peer(.{ .plain = "GARBAGE\r\n\r\n" });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -890,12 +834,10 @@ test "client: reports a protocol failure for a malformed response" {
 
 test "client: reports closed when the peer truncates the body" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
-    var port_slot = PortSlot{};
-    var server = PlainServer{ .port_slot = &port_slot, .response = wire };
-    const thread = try std.Thread.spawn(.{}, PlainServer.run, .{&server});
-    defer thread.join();
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -911,13 +853,10 @@ test "client: reports closed when the peer truncates the body" {
 }
 
 test "client: times out a stalled response" {
-    var port_slot = PortSlot{};
-    var stop = std.atomic.Value(bool).init(false);
-    var server = StallServer{ .port_slot = &port_slot, .stop = &stop };
-    const thread = try std.Thread.spawn(.{}, StallServer.run, .{&server});
-    defer thread.join();
+    var peer = try start_peer(.stall);
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -925,7 +864,6 @@ test "client: times out a stalled response" {
         .{ .port = port, .read_timeout_ms = 50 },
         &storage,
     );
-    stop.store(true, .release);
 
     switch (outcome) {
         .failure => |failure| try std.testing.expectEqual(client.FailureKind.timeout, failure.kind),
@@ -935,17 +873,15 @@ test "client: times out a stalled response" {
 
 test "client: rejects a fetch when inflight capacity is reached" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-    var port_slot = PortSlot{};
-    var server = PlainServer{ .port_slot = &port_slot, .response = wire };
-    const thread = try std.Thread.spawn(.{}, PlainServer.run, .{&server});
-    defer thread.join();
-
     var instance = try client.client(1).init(std.testing.io);
     defer instance.deinit();
 
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
+
     var capture = OutcomeCapture{};
     const request = client.Request{ .method = .get, .host = "127.0.0.1", .path = "/" };
-    const options = client.FetchOptions{ .port = port_slot.wait(), .read_timeout_ms = 5_000 };
+    const options = client.FetchOptions{ .port = peer.listener.socket.address.getPort(), .read_timeout_ms = 5_000 };
     try instance.fetch(request, options, &capture, OutcomeCapture.on_outcome);
     try std.testing.expectError(
         error.InflightCapacityReached,
@@ -1011,15 +947,15 @@ test "client: tls verification rejects an untrusted trust anchor" {
     defer serving_pki.deinit();
     var untrusted_pki = try generate_test_pki();
     defer untrusted_pki.deinit();
-    try std.testing.expect(write_certificate_pem(std.testing.io, untrusted_pki.ca_cert, ca_path));
+    try write_certificate_pem(std.testing.io, untrusted_pki.ca_cert, ca_path);
 
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
-    var port_slot = PortSlot{};
-    var server = TlsServer{ .port_slot = &port_slot, .response = wire, .ca_path = null, .pki = &serving_pki };
-    const thread = try std.Thread.spawn(.{}, TlsServer.run, .{&server});
-    defer thread.join();
+    const context = try prepare_tls(&serving_pki, null, .default);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -1050,15 +986,14 @@ test "client: tls verification rejects the wrong server name" {
 
     var pki = try generate_test_pki();
     defer pki.deinit();
-    try std.testing.expect(write_certificate_pem(std.testing.io, pki.ca_cert, ca_path));
 
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
-    var port_slot = PortSlot{};
-    var server = TlsServer{ .port_slot = &port_slot, .response = wire, .ca_path = null, .pki = &pki };
-    const thread = try std.Thread.spawn(.{}, TlsServer.run, .{&server});
-    defer thread.join();
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -1091,18 +1026,12 @@ test "client: rejects a tls 1.2 only server" {
     defer pki.deinit();
 
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
-    var port_slot = PortSlot{};
-    var server = TlsServer{
-        .port_slot = &port_slot,
-        .response = wire,
-        .ca_path = ca_path,
-        .pki = &pki,
-        .tls12_only = true,
-    };
-    const thread = try std.Thread.spawn(.{}, TlsServer.run, .{&server});
-    defer thread.join();
+    const context = try prepare_tls(&pki, ca_path, .tls12_only);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -1138,12 +1067,10 @@ test "client: a failed fetch releases its slot for reuse" {
 
     // The same single-slot client must accept and complete a second request.
     const wire = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    var port_slot = PortSlot{};
-    var server = PlainServer{ .port_slot = &port_slot, .response = wire };
-    const thread = try std.Thread.spawn(.{}, PlainServer.run, .{&server});
-    defer thread.join();
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var accepted = OutcomeCapture{};
     try instance.fetch(
         .{ .method = .get, .host = "127.0.0.1", .path = "/" },
@@ -1170,12 +1097,12 @@ const OutcomeCapture = struct {
 
 test "client: fetches over tls without verification" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
-    var port_slot = PortSlot{};
-    var server = TlsServer{ .port_slot = &port_slot, .response = wire, .ca_path = null };
-    const thread = try std.Thread.spawn(.{}, TlsServer.run, .{&server});
-    defer thread.join();
+    var context = try support.tls.TlsContext.init_ephemeral(.{});
+    defer context.deinit();
+    var peer = try start_peer(.{ .tls = .{ .context = context.ctx, .response = wire } });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -1211,12 +1138,12 @@ test "client: fetches over tls with a generated trust anchor" {
     defer pki.deinit();
 
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
-    var port_slot = PortSlot{};
-    var server = TlsServer{ .port_slot = &port_slot, .response = wire, .ca_path = ca_path, .pki = &pki };
-    const thread = try std.Thread.spawn(.{}, TlsServer.run, .{&server});
-    defer thread.join();
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
 
-    const port = port_slot.wait();
+    const port = peer.listener.socket.address.getPort();
     var storage = client.FetchStorage{};
     const outcome = try client.fetch_blocking(
         std.testing.io,
@@ -1236,4 +1163,177 @@ test "client: fetches over tls with a generated trust anchor" {
         },
         .failure => return error.FetchFailed,
     }
+}
+
+test "client: failed CA setup reports a terminal result" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "missing", "ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+
+    try std.testing.expectError(error.FileNotFound, prepare_tls(&pki, ca_path, .default));
+}
+
+test "client: loopback startup preserves the listen error" {
+    try std.testing.expectError(error.NetworkDown, listen_loopback(std.Io.failing));
+}
+
+test "client: peer cleanup cancels accept without a client" {
+    var peer = try start_peer(.stall);
+    defer stop_peer(&peer);
+    try std.testing.expect(peer.listener.socket.address.getPort() != 0);
+}
+
+/// A bound socket reserves the refusal port until the probe finishes.
+const WindowsPeer = struct {
+    socket: xev.TCP,
+    port: u16,
+
+    fn bind() !WindowsPeer {
+        const address = net.IpAddress{ .ip4 = .loopback(0) };
+        const socket = try xev.TCP.init(address);
+        const fd = xev.tcp_fd(socket);
+        errdefer support.tcp.close_socket(fd);
+        try socket.bind(address);
+        return .{ .socket = socket, .port = try local_port(socket) };
+    }
+
+    fn local_port(socket: xev.TCP) !u16 {
+        const fd = xev.tcp_fd(socket);
+        var bound: std.os.windows.ws2_32.sockaddr.in = undefined;
+        var len: c_int = @sizeOf(@TypeOf(bound));
+        if (c.getsockname(@intFromPtr(fd), @ptrCast(&bound), &len) != 0) return error.GetSockNameFailed;
+        return std.mem.bigToNative(u16, bound.port);
+    }
+};
+
+/// Observe ownership while the borrowed outcome is still valid.
+const DrainCapture = struct {
+    owner: *client.client(1),
+    calls: usize = 0,
+    retained: bool = false,
+    kind: ?client.FailureKind = null,
+
+    fn record(context: *anyopaque, outcome: client.FetchOutcome) void {
+        const capture: *DrainCapture = @ptrCast(@alignCast(context));
+        const slot = &capture.owner.slots[0];
+        capture.calls += 1;
+        capture.retained = capture.owner.free_count == 0 and slot.active and slot.close_complete and
+            !slot.connect_active and !slot.read_active and !slot.write_active and !slot.timer_active and
+            !slot.connect_cancel_active and !slot.read_cancel_active and !slot.write_cancel_active and
+            !slot.timer_cancel_active;
+        capture.kind = if (outcome == .failure) outcome.failure.kind else null;
+    }
+
+    fn expect_failure(capture: DrainCapture, kind: client.FailureKind) !void {
+        try std.testing.expectEqual(1, capture.calls);
+        try std.testing.expect(capture.retained);
+        try std.testing.expectEqual(@as(?client.FailureKind, kind), capture.kind);
+        try std.testing.expectEqual(1, capture.owner.free_count);
+        try std.testing.expectEqual(0, capture.owner.inflight);
+    }
+};
+
+test "client IOCP retains a pending receive through cancellation" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    try peer.socket.listen(4);
+    var capture = DrainCapture{ .owner = &instance };
+    try instance.fetch(.{ .host = "127.0.0.1" }, .{ .port = peer.port, .read_timeout_ms = 100 }, &capture, DrainCapture.record);
+
+    const loop = instance.loop.get_xev_loop();
+    const slot = &instance.slots[0];
+    while (slot.phase != .teardown and slot.active) try loop.run(.once);
+    const pending = slot.read_active and slot.read_cancel_active and !slot.write_active;
+    const retained = !slot.close_complete and instance.free_count == 0 and capture.calls == 0;
+    // The cancellation callback runs before the receive packet is dequeued.
+    try loop.run(.once);
+    const waiting = !slot.read_cancel_active and slot.read_active and !slot.close_complete and
+        instance.free_count == 0 and capture.calls == 0;
+    const port = WindowsPeer.local_port(slot.socket);
+    try instance.run();
+    try std.testing.expect(pending);
+    try std.testing.expect(retained);
+    try std.testing.expect(waiting);
+    try std.testing.expect(try port != 0);
+    try capture.expect_failure(.timeout);
+}
+
+test "client IOCP reports refusal before a sufficient deadline" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    const request = client.Request{ .host = "127.0.0.1" };
+    var refused = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .connect_timeout_ms = 10_000 }, &refused, DrainCapture.record);
+    try instance.run();
+    try refused.expect_failure(.connect);
+}
+
+test "client IOCP deadline wins before queued connect and slot reuse" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    const request = client.Request{ .host = "127.0.0.1" };
+    try peer.socket.listen(4);
+    var expired = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .connect_timeout_ms = 0 }, &expired, DrainCapture.record);
+    const slot = &instance.slots[0];
+    const pending = slot.connect_active and slot.connect_cancel_active and !slot.close_complete;
+    try instance.run();
+    try std.testing.expect(pending);
+    try expired.expect_failure(.timeout);
+
+    // The existing timer stays armed through connect. Its next wake observes
+    // the zero read deadline and starts teardown after clearing timer_active.
+    var next = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .read_timeout_ms = 0 }, &next, DrainCapture.record);
+    const loop = instance.loop.get_xev_loop();
+    while (slot.connect_active) try loop.run(.once);
+    const sending = slot.phase == .sending and slot.read_active and slot.write_active and
+        slot.timer_active and !slot.timer_cancel_active;
+    while (slot.active and slot.phase != .teardown) try loop.run(.once);
+    const timed_out = slot.phase == .teardown and !slot.timer_active and !slot.timer_cancel_active and
+        slot.read_active and slot.read_cancel_active;
+    try instance.run();
+    try std.testing.expect(sending);
+    try std.testing.expect(timed_out);
+    try next.expect_failure(.timeout);
+    try expired.expect_failure(.timeout);
+}
+
+test "client IOCP retains a write whose completion races the deadline" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    try peer.socket.listen(4);
+    var capture = DrainCapture{ .owner = &instance };
+    try instance.fetch(.{ .host = "127.0.0.1" }, .{ .port = peer.port, .read_timeout_ms = 100 }, &capture, DrainCapture.record);
+    const loop = instance.loop.get_xev_loop();
+    const slot = &instance.slots[0];
+    while (slot.connect_active) try loop.run(.once);
+    // Leave the write packet unconsumed until the timer is due.
+    try xev.submit(loop);
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(150), .awake);
+    try loop.run(.once);
+    const pending = slot.write_active and slot.write_cancel_active and !slot.close_complete;
+    try instance.run();
+    try std.testing.expect(pending);
+    try capture.expect_failure(.timeout);
 }

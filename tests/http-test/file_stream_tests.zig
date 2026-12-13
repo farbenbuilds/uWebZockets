@@ -4,7 +4,7 @@ const c = @import("c");
 const support = @import("test_support");
 const response = support.http_response;
 const tls_helpers = @import("../transport-test/tls_tests.zig");
-const net = std.Io.net;
+const loopback = @import("../support/loopback.zig");
 
 /// Counts only file effects while preserving the real positional I/O backend.
 const FileIo = struct {
@@ -42,7 +42,7 @@ pub const TestConnection = struct {
     loop: support.loop.Loop = undefined,
     connection: support.tcp.TcpConnection = undefined,
     listener: support.tcp.TcpServer = undefined,
-    peer: ?net.Stream = null,
+    peer: ?loopback.Handle = null,
     accepted: bool = false,
 
     pub fn init(state: *TestConnection, ring: []u8) !void {
@@ -63,14 +63,13 @@ pub const TestConnection = struct {
         };
         errdefer if (state.accepted) support.tcp.close_connection(&state.connection);
         support.tcp.accept_start(&state.listener, &state.loop);
-        var address = try net.IpAddress.parse("127.0.0.1", try support.tcp.listener_port(&state.listener));
-        state.peer = try address.connect(std.testing.io, .{ .mode = .stream });
+        state.peer = try loopback.connect(try support.tcp.listener_port(&state.listener));
         errdefer {
-            state.peer.?.close(std.testing.io);
+            loopback.close(state.peer.?);
             state.peer = null;
         }
         // Wake deferred accept without waiting for its timeout; teardown discards this byte.
-        try tls_helpers.write_socket_request(std.testing.io, state.peer.?.socket.handle, "x");
+        try tls_helpers.write_socket_request(std.testing.io, state.peer.?, "x");
         var rounds: usize = 0;
         while (!state.accepted and rounds < 8) : (rounds += 1) try state.loop.xev_loop.run(.once);
         if (!state.accepted) return error.FileFixtureAcceptMissing;
@@ -92,7 +91,7 @@ pub const TestConnection = struct {
         support.tcp.close_server(&state.listener, &state.loop);
         state.loop.xev_loop.run(.until_done) catch @panic("file fixture close did not drain");
         support.tcp.deinit_server(&state.listener);
-        if (state.peer) |peer| peer.close(std.testing.io);
+        if (state.peer) |peer| loopback.close(peer);
         support.loop.deinit(&state.loop);
     }
 };
@@ -605,7 +604,7 @@ const FileRunner = struct {
 
 /// SSL owns its peer BIO; the returned network BIO has a separate reference.
 const FileClient = struct {
-    stream: net.Stream,
+    stream: loopback.Handle,
     context: ?*c.SSL_CTX = null,
     ssl: ?*c.SSL = null,
     bio: ?*c.BIO = null,
@@ -672,17 +671,16 @@ fn expect_socket_file(encrypted: bool) !void {
 }
 
 fn connect_file_client(port: u16, encrypted: bool) !FileClient {
-    var address = try net.IpAddress.parse("127.0.0.1", port);
-    var client = FileClient{ .stream = try address.connect(std.testing.io, .{ .mode = .stream }) };
+    var client = FileClient{ .stream = try loopback.connect(port) };
     errdefer close_file_client(&client);
-    try support.tcp.set_receive_timeout(client.stream.socket.handle, 5_000);
+    try support.tcp.set_receive_timeout(client.stream, 5_000);
     if (!encrypted) return client;
     client.context = try tls_helpers.create_socket_client_context();
     client.ssl = c.SSL_new(client.context.?) orelse return error.FileClientSslFailed;
     client.bio = try tls_helpers.attach_client_bio(client.ssl.?);
     c.SSL_set_connect_state(client.ssl.?);
     if (c.SSL_set_alpn_protos(client.ssl.?, "\x08http/1.1", 9) != 0) return error.FileClientAlpnFailed;
-    try tls_helpers.drive_client_handshake(std.testing.io, client.stream.socket.handle, client.ssl.?, client.bio.?);
+    try tls_helpers.drive_client_handshake(std.testing.io, client.stream, client.ssl.?, client.bio.?);
     return client;
 }
 
@@ -690,14 +688,14 @@ fn close_file_client(client: *FileClient) void {
     if (client.ssl) |ssl| c.SSL_free(ssl);
     if (client.bio) |bio| _ = c.BIO_free(bio);
     if (client.context) |context| c.SSL_CTX_free(context);
-    client.stream.close(std.testing.io);
+    loopback.close(client.stream);
 }
 
 fn send_file_request(client: *FileClient, bytes: []const u8) !void {
     if (client.ssl) |ssl| {
-        return tls_helpers.ssl_write_all(std.testing.io, client.stream.socket.handle, ssl, client.bio.?, bytes);
+        return tls_helpers.ssl_write_all(std.testing.io, client.stream, ssl, client.bio.?, bytes);
     }
-    return tls_helpers.write_socket_request(std.testing.io, client.stream.socket.handle, bytes);
+    return tls_helpers.write_socket_request(std.testing.io, client.stream, bytes);
 }
 
 fn expect_file_bytes(client: *FileClient, head: []const u8, body: []const u8) !void {
@@ -717,17 +715,17 @@ fn expect_file_bytes(client: *FileClient, head: []const u8, body: []const u8) !v
 }
 
 fn read_file_client(client: *FileClient, output: []u8) !usize {
-    const ssl = client.ssl orelse return tls_helpers.read_pattern_socket(client.stream.socket.handle, output);
+    const ssl = client.ssl orelse return tls_helpers.read_pattern_socket(client.stream, output);
     var rounds: usize = 0;
     while (rounds < 128) : (rounds += 1) {
         const count = c.SSL_read(ssl, output.ptr, @intCast(@min(output.len, 16 * 1024)));
         if (count > 0) return @intCast(count);
         const result = c.SSL_get_error(ssl, count);
         if (result != c.SSL_ERROR_WANT_READ and result != c.SSL_ERROR_WANT_WRITE) return error.FileResponseTlsFailed;
-        try tls_helpers.flush_cluster_bio(std.testing.io, client.stream.socket.handle, client.bio.?);
+        try tls_helpers.flush_cluster_bio(std.testing.io, client.stream, client.bio.?);
         if (result == c.SSL_ERROR_WANT_WRITE) continue;
         var input: [8192]u8 = undefined;
-        const received = try tls_helpers.read_pattern_socket(client.stream.socket.handle, &input);
+        const received = try tls_helpers.read_pattern_socket(client.stream, &input);
         if (received == 0) return error.FileResponseTruncated;
         const written = c.BIO_write(client.bio.?, &input, @intCast(received));
         if (written != received) return error.FileClientBioFull;

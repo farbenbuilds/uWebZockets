@@ -200,7 +200,7 @@ pub fn static_files(comptime file_capacity: usize) type {
 
         /// Holds at most three representation descriptors; releases every unselected one.
         fn select_file(self: *Self, path: []const u8, request: *const Request) !?Representation {
-            const file = self.open_no_symlinks(path, true) catch |err| switch (err) {
+            const file = self.open_no_symlinks(path, false) catch |err| switch (err) {
                 error.NotRegularFile => return error.FileNotFound,
                 else => return err,
             };
@@ -310,7 +310,7 @@ pub fn static_files(comptime file_capacity: usize) type {
         /// Zig 0.16 ignores `resolve_beneath` on Linux, and `O_NOFOLLOW` only
         /// covers the final component, so each directory level is opened with
         /// `follow_symlinks = false` explicitly.
-        fn open_no_symlinks(self: *Self, path: []const u8, regular_candidate: bool) !std.Io.File {
+        fn open_no_symlinks(self: *Self, path: []const u8, sidecar: bool) !std.Io.File {
             var current = self.directory;
             var owns_current = false;
             defer if (owns_current) current.close(self.io);
@@ -326,21 +326,32 @@ pub fn static_files(comptime file_capacity: usize) type {
                 if (owns_current) current.close(self.io);
                 current = child;
                 owns_current = true;
+                // Windows can open the reparse point itself with no-follow.
+                // Check that handle before using it as a lookup root.
+                if (builtin.os.tag == .windows) {
+                    if ((try current.stat(self.io)).kind != .directory) return error.SymLinkLoop;
+                }
                 component = next;
             }
-            if (regular_candidate) {
-                // Reject special files before opening: a stable FIFO would
-                // otherwise block the worker in the readable open. Hostile
-                // regular-to-FIFO replacement after this check remains a
-                // documented operator-controlled filesystem boundary.
-                if (component.len > std.Io.Dir.max_name_bytes) return error.NotRegularFile;
-                const metadata = try current.statFile(self.io, component, .{ .follow_symlinks = false });
-                switch (metadata.kind) {
-                    .file => {},
-                    .directory => return error.IsDir,
-                    .sym_link => return error.SymLinkLoop,
-                    else => return error.NotRegularFile,
+            // Reject special files before opening: a stable FIFO would
+            // otherwise block the worker in the readable open. Hostile
+            // regular-to-FIFO replacement after this check remains a
+            // documented operator-controlled filesystem boundary.
+            if (component.len > std.Io.Dir.max_name_bytes) return error.NotRegularFile;
+            const metadata = current.statFile(self.io, component, .{ .follow_symlinks = false }) catch |err| {
+                // Windows may reject only the suffixed leaf as OBJECT_NAME_INVALID.
+                if (builtin.os.tag == .windows and sidecar and err == error.BadPathName) {
+                    const units = std.unicode.calcWtf16LeLen(component) catch return err;
+                    if (units > std.os.windows.NAME_MAX) return error.NameTooLong;
                 }
+                return err;
+            };
+            switch (metadata.kind) {
+                .file => {},
+                .directory => return error.IsDir,
+                .sym_link => return error.SymLinkLoop,
+                .unknown => return if (builtin.os.tag == .windows) error.SymLinkLoop else error.NotRegularFile,
+                else => return error.NotRegularFile,
             }
             return current.openFile(self.io, component, .{
                 .allow_directory = false,

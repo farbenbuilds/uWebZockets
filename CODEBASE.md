@@ -198,8 +198,15 @@ freelist until its close, read, and write completions have all drained,
 preventing an old completion from observing a reused connection.
 
 Shutdown reverses that ownership graph. The application first rejects new
-work, stops recurring timers, cancels accept/read/write/UDP completions, closes
-descriptors through libxev, and runs the loop until every callback is disarmed.
+work, stops recurring timers, requests cancellation of accept, read, write and
+UDP operations, and runs the loop until every callback is disarmed. On Windows,
+the transport submits queued IOCP operations before requesting cancellation
+as described in [ADR 0004](docs/adr/0004-windows-iocp-accept-and-queued-close.md).
+Both the target and its cancellation need a live socket. Whichever callback
+retires last closes it once. Idle sockets close immediately. A late successful
+accept releases the new socket without dispatching it. TCP slots remain owned
+until any read or write handler on the stack returns.
+
 `src/core/udp.zig` owns its fixed receive buffer, QUIC engine, read, timer,
 cancellation, and close completions as one unit. Only after both transports
 drain are TLS state, QUIC state, the loop, and contiguous slabs released.

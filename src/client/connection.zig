@@ -214,9 +214,9 @@ pub const ClientConnection = struct {
         self.phase = .teardown;
         const loop = self.loop.?;
 
-        if ((self.connect_active or self.read_active or self.write_active) and
-            (builtin.os.tag == .windows or xev.submit_before_cancel()))
-        {
+        const socket_pending = self.connect_active or self.read_active or self.write_active;
+        const submit_socket = socket_pending and (builtin.os.tag == .windows or xev.submit_before_cancel());
+        if (submit_socket or (builtin.os.tag == .windows and self.timer_active)) {
             // IOCP and kqueue drop the callback of a completion canceled before
             // it starts. Flush queued work so the target callback owns its flag.
             xev.submit(loop) catch |err| {
@@ -276,12 +276,6 @@ pub const ClientConnection = struct {
         }
 
         if (builtin.os.tag == .windows) {
-            tcp.close_socket(xev.tcp_fd(self.socket));
-            self.close_complete = true;
-            if (self.connect_completion.state() != .active) self.connect_active = false;
-            if (self.read_completion.state() != .active) self.read_active = false;
-            if (self.write_completion.state() != .active) self.write_active = false;
-            if (self.timer_completion.state() != .active) self.timer_active = false;
             self.maybe_release();
             return;
         }
@@ -292,10 +286,16 @@ pub const ClientConnection = struct {
     /// Delivers the outcome and returns the slot once no completion can fire.
     fn maybe_release(self: *ClientConnection) void {
         if (!self.active or self.phase != .teardown) return;
-        if (!self.close_complete) return;
         if (self.connect_active or self.read_active or self.write_active) return;
         if (self.connect_cancel_active or self.read_cancel_active or self.write_cancel_active) return;
         if (self.timer_active or self.timer_cancel_active) return;
+
+        // CancelIoEx and the target callbacks both need the original socket.
+        if (builtin.os.tag == .windows and !self.close_complete) {
+            tcp.close_socket(xev.tcp_fd(self.socket));
+            self.close_complete = true;
+        }
+        if (!self.close_complete) return;
 
         const callback = self.callback orelse return;
         const release_callback = self.release_callback orelse return;
@@ -780,7 +780,8 @@ pub const ClientConnection = struct {
         result: xev.CancelError!void,
     ) xev.CallbackAction {
         const self = user_data.?;
-        self.timer_active = false;
+        // IOCP delivers the submitted timer's own cancellation callback.
+        if (builtin.os.tag != .windows) self.timer_active = false;
         self.timer_cancel_active = false;
         _ = result catch |err| {
             if (err != error.NotFound) log.debug("client timer cancel failed: {}", .{err});

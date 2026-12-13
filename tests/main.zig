@@ -7,6 +7,7 @@ comptime {
     _ = @import("sql-test/sql_wire_tests.zig");
     if (@import("module_options").sql) {
         _ = @import("sql-test/sql_runtime_tests.zig");
+        if (@import("builtin").os.tag == .windows) _ = @import("sql-test/sql_iocp_tests.zig");
         _ = @import("sql-test/sql_allocation_ownership_tests.zig");
         if (@import("builtin").os.tag == .linux or @import("builtin").os.tag == .macos) {
             _ = @import("sql-test/sql_receive_tests.zig");
@@ -30,6 +31,7 @@ comptime {
     _ = @import("core-test/datagram_ring_tests.zig");
     _ = @import("observability-test/dev_log_tests.zig");
     _ = @import("core-test/core_tests.zig");
+    if (@import("builtin").os.tag == .windows) _ = @import("core-test/iocp_tests.zig");
     _ = @import("core-test/connection_parking_tests.zig");
     _ = @import("fuzz-test/fuzz_main.zig");
     _ = @import("http-test/multipart_large_tests.zig");
