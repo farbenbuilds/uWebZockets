@@ -332,3 +332,56 @@ fn bytes(value: CSlice) []const u8 {
     if (value.length == 0) return "";
     return value.data[0..value.length];
 }
+
+fn create_failed_app(handle: *?*anyopaque) !*support.CApp {
+    try std.testing.expectEqual(ok, uwz_app_create(handle));
+    errdefer _ = uwz_app_destroy(handle);
+    // Let the C library construct the timer with its own libxev backend.
+    const address = "127.0.0.1";
+    try std.testing.expectEqual(ok, uwz_app_listen(handle.*, address, address.len, 0));
+    const owner: *support.CApp = @ptrCast(@alignCast(handle.*.?));
+    try std.testing.expect(!owner.app.scheduler.?.active);
+    owner.app.scheduler.?.record_tick_error(error.Unexpected);
+    return owner;
+}
+
+test "C destroy releases a failed scheduler directly" {
+    var handle: ?*anyopaque = null;
+    _ = try create_failed_app(&handle);
+    try std.testing.expectEqual(ok, uwz_app_destroy(&handle));
+    try std.testing.expect(handle == null);
+}
+
+test "C destroy releases a failed scheduler after repeated shutdown" {
+    var handle: ?*anyopaque = null;
+    _ = try create_failed_app(&handle);
+    try std.testing.expectEqual(invalid_state, uwz_app_shutdown(handle));
+    try std.testing.expectEqual(invalid_state, uwz_app_shutdown(handle));
+    try std.testing.expectEqual(ok, uwz_app_destroy(&handle));
+    try std.testing.expect(handle == null);
+}
+
+test "C destroy retains a failed scheduler while running or undrained" {
+    var handle: ?*anyopaque = null;
+    const owner = try create_failed_app(&handle);
+    const original = handle;
+    owner.app.running = true;
+    try std.testing.expectEqual(invalid_state, uwz_app_destroy(&handle));
+    try std.testing.expectEqual(original, handle);
+    try std.testing.expect(!owner.app.shutting_down);
+    owner.app.running = false;
+    owner.app.service_timer_active = true;
+    try std.testing.expectEqual(invalid_state, uwz_app_destroy(&handle));
+    try std.testing.expectEqual(original, handle);
+    try std.testing.expect(!owner.app.deinitialized);
+    owner.app.service_timer_active = false;
+    try std.testing.expectEqual(ok, uwz_app_destroy(&handle));
+    try std.testing.expect(handle == null);
+}
+
+test "C destroy releases a fresh application" {
+    var handle: ?*anyopaque = null;
+    try std.testing.expectEqual(ok, uwz_app_create(&handle));
+    try std.testing.expectEqual(ok, uwz_app_destroy(&handle));
+    try std.testing.expect(handle == null);
+}
