@@ -1,6 +1,6 @@
 # orchestration project note
 
-Vendored with `orca skills get orchestration` from Orca **1.4.287** (the
+Vendored with `orca skills get orchestration` from Orca **1.4.295** (the
 version reported by `orca --version` when this copy was taken).
 
 Source: https://www.skills.sh/stablyai/orca/orca-cli
