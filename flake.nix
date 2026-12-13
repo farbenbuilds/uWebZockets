@@ -2,7 +2,7 @@
   description = "µWebZockets Zig WebSocket and HTTP server library";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     flake-parts.url = "github:hercules-ci/flake-parts";
     zig-overlay.url = "github:mitchellh/zig-overlay";
     zon2nix.url = "github:jcollie/zon2nix";
