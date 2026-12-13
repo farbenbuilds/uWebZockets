@@ -146,15 +146,59 @@ test "core: timer scheduler fires one wheel deadline and drains" {
     try event_loop.xev_loop.run(.until_done);
 }
 
-test "core: scheduler tick delay stays inside the current second" {
-    const ns_per_ms = std.time.ns_per_ms;
-    try std.testing.expectEqual(timer.tick_ms, timer.tick_delay_ms(0));
-    try std.testing.expectEqual(timer.tick_ms, timer.tick_delay_ms(994 * ns_per_ms));
-    try std.testing.expectEqual(@as(u64, 4), timer.tick_delay_ms(995 * ns_per_ms));
-    try std.testing.expectEqual(@as(u64, 2), timer.tick_delay_ms(997 * ns_per_ms));
-    try std.testing.expectEqual(@as(u64, 1), timer.tick_delay_ms(998 * ns_per_ms));
-    try std.testing.expectEqual(@as(u64, 0), timer.tick_delay_ms(999 * ns_per_ms));
-    try std.testing.expectEqual(@as(u64, 0), timer.tick_delay_ms(std.time.ns_per_s - 1));
+// Linux timer arms use the loop's cached timespec. Freeze both clocks so
+// the scheduler cannot hide a missing carry by arming early.
+fn boundary_now(data: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
+    const nsec: *const u64 = @ptrCast(@alignCast(data.?));
+    return .{ .nanoseconds = 4 * std.time.ns_per_s + nsec.* };
+}
+
+fn set_boundary(event_loop: *loop.Loop, nsec: u64) void {
+    switch (@import("xev").backend()) {
+        inline else => |tag| {
+            const native = &@field(event_loop.xev_loop.backend, @tagName(tag));
+            native.update_now();
+            native.cached_now = .{ .sec = 4, .nsec = @intCast(nsec) };
+        },
+    }
+}
+
+fn expect_boundary(completion: *const @import("xev").Completion, expected_ns: u64) !void {
+    switch (completion.value) {
+        inline else => |*native| {
+            const deadline = native.op.timer.next;
+            try std.testing.expectEqual(4 + expected_ns / std.time.ns_per_s, @as(i128, deadline.sec));
+            try std.testing.expectEqual(expected_ns % std.time.ns_per_s, @as(i128, deadline.nsec));
+        },
+    }
+}
+
+test "core: scheduler arms a full tick across a second boundary" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var io = std.testing.io;
+    var vtable = io.vtable.*;
+    vtable.now = boundary_now;
+    io.vtable = &vtable;
+    const ms = std.time.ns_per_ms;
+    var offsets = [_]u64{ 0, 994 * ms, 995 * ms, 997 * ms, 998 * ms, 999 * ms, 999_500_000, std.time.ns_per_s - 1 };
+    for (&offsets) |*nsec| {
+        io.userdata = nsec;
+        var scheduler = try timer.Scheduler.init(io);
+        defer scheduler.deinit();
+
+        var fired = false;
+        var node: support.timer_wheel.TimerNode = .{};
+        timer.sleep(&scheduler, &node, 60_000, &fired, mark_fired);
+        set_boundary(&event_loop, nsec.*);
+        scheduler.start(&event_loop);
+        const check = expect_boundary(&scheduler.completion, nsec.* + timer.tick_ms * ms);
+        scheduler.stop(&event_loop);
+        try event_loop.xev_loop.run(.until_done);
+        try check;
+        try std.testing.expect(!fired);
+    }
 }
 
 test "core: scheduler advances at the next timer interval" {
@@ -163,16 +207,6 @@ test "core: scheduler advances at the next timer interval" {
 
     var scheduler = try timer.Scheduler.init(std.testing.io);
     defer scheduler.deinit();
-
-    // Keep the two measured ticks away from a libxev second boundary; the
-    // scheduler deliberately shortens an arm there for the timespec guard.
-    while (@mod(std.Io.Clock.now(.awake, std.testing.io).nanoseconds, std.time.ns_per_s) >
-        std.time.ns_per_s / 2)
-    {
-        try std.Io.sleep(std.testing.io, .{
-            .nanoseconds = 10 * std.time.ns_per_ms,
-        }, .awake);
-    }
 
     var fired = false;
     var node: support.timer_wheel.TimerNode = .{};
@@ -183,6 +217,21 @@ test "core: scheduler advances at the next timer interval" {
     const first_tick = std.Io.Clock.now(.awake, std.testing.io).nanoseconds;
     try event_loop.xev_loop.run(.once);
     const second_tick = std.Io.Clock.now(.awake, std.testing.io).nanoseconds;
+    // Measure wheel advances, since a submit-only loop turn is not a tick.
+    // One full second guarantees a rollover regardless of the start phase.
+    const start_ms = scheduler.wheel.now_ms;
+    var previous_ms = start_ms;
+    var max_gap_ms: u64 = 0;
+    var ticks: usize = 0;
+    for (0..512) |_| {
+        try event_loop.xev_loop.run(.once);
+        const now_ms = scheduler.wheel.now_ms;
+        if (now_ms == previous_ms) continue;
+        max_gap_ms = @max(max_gap_ms, now_ms - previous_ms);
+        previous_ms = now_ms;
+        ticks += 1;
+        if (now_ms - start_ms >= std.time.ms_per_s) break;
+    }
     try std.testing.expect(scheduler.active);
 
     scheduler.stop(&event_loop);
@@ -194,6 +243,10 @@ test "core: scheduler advances at the next timer interval" {
     const max_interval_ns = std.time.ns_per_s;
     try std.testing.expect(interval_ns >= min_interval_ns);
     try std.testing.expect(interval_ns < max_interval_ns);
+    try std.testing.expect(previous_ms - start_ms >= std.time.ms_per_s);
+    try std.testing.expect(ticks >= 10);
+    // Allow host scheduling jitter while rejecting the one-second stall.
+    try std.testing.expect(max_gap_ms <= timer.tick_ms + 100);
     try std.testing.expect(!fired);
 }
 
@@ -991,19 +1044,29 @@ test "timer: stop from inside the tick callback terminates the timer" {
 
     var event_loop = try loop.init();
     defer loop.deinit(&event_loop);
-    var stopping_timer = try timer.init_timer(1, Stop.tick);
-    defer timer.deinit_timer(&stopping_timer);
-    Stop.timer_context = &stopping_timer;
-    Stop.loop_ptr = &event_loop;
-    Stop.ticks = 0;
+    // Keep the real-clock case and also verify an exact Linux rollover.
+    const cases = if (builtin.os.tag == .linux) [_]bool{ false, true } else [_]bool{false};
+    inline for (cases) |cross_boundary| {
+        var stopping_timer = try timer.init_timer(1, Stop.tick);
+        defer timer.deinit_timer(&stopping_timer);
+        Stop.timer_context = &stopping_timer;
+        Stop.loop_ptr = &event_loop;
+        Stop.ticks = 0;
 
-    timer.start_timer(&stopping_timer, &event_loop);
-    // The callback stops the timer, so an until_done run must return after
-    // exactly one tick; a re-arm would hang this test instead of failing it.
-    try event_loop.xev_loop.run(.until_done);
-    try std.testing.expectEqual(@as(usize, 1), Stop.ticks);
-    try std.testing.expect(!stopping_timer.active);
-    try std.testing.expect(stopping_timer.stopping);
+        if (cross_boundary) set_boundary(&event_loop, 999_500_000);
+        const start = std.Io.Clock.now(.awake, std.testing.io);
+        timer.start_timer(&stopping_timer, &event_loop);
+        const check = if (cross_boundary) expect_boundary(&stopping_timer.completion, 1_000_500_000) else {};
+        // The callback stops the timer, so an until_done run must return after
+        // exactly one tick; a re-arm would hang this test instead of failing it.
+        try event_loop.xev_loop.run(.until_done);
+        try std.testing.expectEqual(@as(usize, 1), Stop.ticks);
+        try std.testing.expect(!stopping_timer.active);
+        try std.testing.expect(stopping_timer.stopping);
+        if (cross_boundary) try check;
+        const elapsed = std.Io.Clock.now(.awake, std.testing.io).nanoseconds - start.nanoseconds;
+        try std.testing.expect(elapsed <= (stopping_timer.interval_ms + 100) * std.time.ns_per_ms);
+    }
 }
 
 test "core: darwin_reset_keeps_unknown_fault_visible" {

@@ -25,9 +25,6 @@ const log = std.log.scoped(.quic);
 /// Reports that the build includes the lsquic-backed QUIC engine.
 pub const available = true;
 
-/// lsquic congestion controller identifier for BBRv1 (`es_cc_algo`).
-const cc_algo_bbr: c_uint = 2;
-
 const pending_per_connection = 4;
 const pending_lifetime_us = std.time.us_per_s;
 
@@ -287,12 +284,10 @@ pub fn quic_engine(
 
         /// Applies the fixed engine policy over lsquic's defaults.
         ///
-        /// BBRv1 paces against the bottleneck bandwidth estimate, which keeps
-        /// queues short and tail latency low on lossy paths; lsquic's default
-        /// adaptive controller drops to CUBIC at low RTT.
+        /// Pin BBRv1 explicitly so changes to the fork default cannot switch controllers.
         pub fn apply_settings(settings: *c.lsquic_engine_settings) void {
             c.lsquic_engine_init_settings(settings, c.LSENG_HTTP_SERVER);
-            settings.es_cc_algo = cc_algo_bbr;
+            settings.es_cc_algo = c.LSQUIC_CC_BBR;
             // BBR depends on pacing; pin it so a future default cannot weaken it.
             settings.es_pace_packets = 1;
             settings.es_max_streams_in = @intCast(capacity);
