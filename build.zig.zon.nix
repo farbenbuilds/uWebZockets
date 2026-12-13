@@ -53,11 +53,11 @@ let
       rev = "92e6a0db9fa848d742f9eb286c92afc60f2c3dda";
       hash = "sha256-QVF2XL8Qu3mTszKKtx+8BExkTGkpMANXjkAe3XXPUJQ=";
     };
-    "libxev-0.0.0-86vtc6VOFABwZi_Ea4unIF6d1y6aFMKSFhRWq1WoaHwW" = fetchZigGit {
+    "libxev-0.0.0-86vtc4xnFQBJRXrobncsVSvXd3lPil3HKqXrFoI-J5Qa" = fetchZigGit {
       name = "libxev";
       url = "https://github.com/farbenbuilds/libxev";
-      rev = "b2b9304825fc8fe3c42a32d5308a554633bc8abf";
-      hash = "sha256-m0X69FfQKd69qo9WH488TG1icCR9G0K8JRCdCpCWC/4=";
+      rev = "a8090ddf385af40c05c1d24c202646eaeed23ec8";
+      hash = "sha256-taFF4AJarS1o+hRLgSNIXe19NSHL6Eqfd8uQTaJ9yyU=";
     };
     "N-V-__8AABdJVQA4Si44bpY_UYIuBqJm--4p63YluoS15TT-" = fetchZigGit {
       name = "lshpack";
@@ -71,16 +71,16 @@ let
       rev = "91567706c41c0d97ab8dc576873ecd472d7869fa";
       hash = "sha256-kbwtvlEmWBA+qUUwYhpZuh5rvNxBum30d6RQDbAF5AM=";
     };
-    "N-V-__8AAFARaAAW3uYGr-QpzcZWwIGc0wDlbirl1-4Cz_vZ" = fetchZigGit {
+    "N-V-__8AAM6TdAA3jJueByCGZu8PsHHydVIad496J2Fhc--L" = fetchZigGit {
       name = "lsquic";
       url = "https://github.com/farbenbuilds/lsquic";
-      rev = "e09014948172e96666c9f7a450bfcdfde834d7bb";
-      hash = "sha256-zCravW7kJR6jpuwYKeKh+6wc9PnvZL6x8VgjEjtHf28=";
+      rev = "8882961f65a9dfa06f187b54ad85a63ed57ae326";
+      hash = "sha256-lCLPZ8DC3An5EeHRzLOeYyWb87Nqr6KAB8UNDzW7DMo=";
     };
     "tachyon-0.1.6-YdCJDqpCBQAdLMd__87m-joNY_bQbNKB_HSfY_kRLBQL" = fetchZigGit {
       name = "tachyon";
       url = "https://github.com/farbenbuilds/tachyon";
-      rev = "6c65e09b50ee847afb1c78d4a54dfc66f0c58bd7";
+      rev = "87e80489c6bca92c3892c7d834b13c8b35db4c18";
       hash = "sha256-To4BfHkk+qg5EOBO6nFURbXNDsXgQ9Ctv0+J12R814c=";
     };
     "N-V-__8AAJ2cNgAgfBtAw33Bxfu1IWISDeKKSr3DAqoAysIJ" = fetchzip {
