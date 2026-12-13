@@ -344,14 +344,40 @@ esac
                 sorted(p.name for p in output.iterdir()), ["README.md", "manifest.sha256", "raw.tar.gz"]
             )
             readme = (output / "README.md").read_bytes()
+            text = readme.decode()
             archive = output / "raw.tar.gz"
-            self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), readme.decode())
+            self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), text)
             self.assertEqual(
                 (output / "manifest.sha256").read_text(),
                 hashlib.sha256(readme).hexdigest() + "  README.md\n",
             )
+            self.assertNotIn("](raw/", text)
+            self.assertIn("`raw/plaintext_cluster_metadata.txt`", text)
+            self.assertIn("`raw/tls_cluster_c64_m1_1.txt`", text)
             with tarfile.open(archive) as files:
                 self.assertIn("raw/tls_cluster_c2048_m8_3.txt", files.getnames())
+
+    def test_package_reuses_external_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "raw"
+            root.mkdir()
+            output = root.parent / "results"
+            output.mkdir()
+            for mode in ("plaintext-cluster", "tls-cluster"):
+                fixture(root, mode)
+            archive = root.parent / "retained.tar.gz"
+            with tarfile.open(archive, "w:gz") as files:
+                files.add(root, arcname="raw")
+            subprocess.run(["python3", CHECK, root, output, "--archive", archive], check=True)
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ["README.md", "manifest.sha256"])
+            readme = (output / "README.md").read_bytes()
+            text = readme.decode()
+            self.assertIn(hashlib.sha256(archive.read_bytes()).hexdigest(), text)
+            self.assertNotIn("](raw/", text)
+            self.assertEqual(
+                (output / "manifest.sha256").read_text(),
+                hashlib.sha256(readme).hexdigest() + "  README.md\n",
+            )
 
     def test_matrix_rejects_missing_cohort(self):
         with tempfile.TemporaryDirectory() as directory:

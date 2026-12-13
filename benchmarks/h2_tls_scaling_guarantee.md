@@ -203,10 +203,13 @@ nix develop "path:." -c nix shell --no-update-lock-file --inputs-from "path:." \
 Download each successful artifact into a separate directory or use the
 local `/tmp/h2-pair/results`. Check `manifest.sha256` against `README.md`,
 then compare the SHA-256 of `raw.tar.gz` with the digest in that README.
-Extract the verified archive beside the README to follow its sample links.
-With Python 3.11 or newer, run `python3 scripts/check_h2_matrix.py /path/to/raw`
-to validate both modes and regenerate the table. The deterministic regression
-command is `python3 tests/matrix_rejects_missing_cohort.py`.
+Extract the verified archive beside the README to inspect the recorded sample
+paths. With Python 3.11 or newer, run `python3 scripts/check_h2_matrix.py
+/path/to/raw` to validate both modes and regenerate the table. Add
+`--archive /path/to/raw.tar.gz` with an output directory to regenerate
+`README.md` and `manifest.sha256` from the retained archive without repackaging
+it. The deterministic regression command is
+`python3 tests/matrix_rejects_missing_cohort.py`.
 
 ## Committed artifact policy
 
