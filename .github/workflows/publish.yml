@@ -251,7 +251,42 @@ jobs:
               ;;
           esac
 
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          release_action=edit
+          if ! diagnostic=$(gh release view "$GITHUB_REF_NAME" 2>&1 >/dev/null); then
+            if [[ "$diagnostic" != "release not found" ]]; then
+              echo "Release lookup failed" >&2
+              exit 1
+            fi
+            release_action=create
+          fi
+
+          git_api="repos/$GITHUB_REPOSITORY/git"
+          read_tag_ref() {
+            gh api "$git_api/ref/tags/$GITHUB_REF_NAME" |
+              jq -ers --arg ref "refs/tags/$GITHUB_REF_NAME" '
+                select(length == 1) | .[0] |
+                select(.ref == $ref and .object.type == "tag") |
+                .object.sha | select(test("^[0-9a-f]{40}$"))
+              '
+          }
+
+          trap 'echo "Release requires a verified annotated tag on the push commit" >&2' ERR
+          head=$(git rev-parse HEAD)
+          [[ "$head" == "$GITHUB_SHA" ]]
+          tag_sha=$(read_tag_ref)
+          gh api "$git_api/tags/$tag_sha" |
+            jq -es --arg sha "$tag_sha" --arg name "$GITHUB_REF_NAME" --arg head "$head" '
+              length == 1 and (.[0] |
+                .sha == $sha and .tag == $name and .verification.verified == true and
+                .object.type == "commit" and .object.sha == $head)
+            ' >/dev/null
+
+          # A tag can move while its signature is being checked.
+          live_sha=$(read_tag_ref)
+          [[ "$live_sha" == "$tag_sha" ]]
+          trap - ERR
+
+          if [[ "$release_action" == edit ]]; then
             gh release edit "$GITHUB_REF_NAME" \
               --title "uWebZockets $GITHUB_REF_NAME" \
               --notes-file release_notes.md \

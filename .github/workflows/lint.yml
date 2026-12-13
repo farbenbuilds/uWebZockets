@@ -51,6 +51,7 @@ jobs:
         run: |
           /usr/bin/python3 scripts/publish_requires_native_runtimes.py
           /usr/bin/python3 -B scripts/test_publish_requires_native_runtimes.py
+          /usr/bin/python3 -B scripts/test_publish_requires_verified_annotated_tag.py
 
       - name: Check repository conventions
         run: sh scripts/check_conventions.sh
