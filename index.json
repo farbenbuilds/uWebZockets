@@ -2,6 +2,17 @@
   "benchmark_id": "http-throughput-v1",
   "records": [
     {
+      "baseline_median_rps": 217276.65,
+      "baseline_sha": "9abc1db545adff494124b9435d9a17204cfe79bd",
+      "candidate_median_rps": 219700.34,
+      "candidate_sha": "9abc1db545adff494124b9435d9a17204cfe79bd",
+      "candidate_to_baseline_ratio": 1.011154857183227,
+      "passed": true,
+      "record_id": "49672604747-1-9abc1db545ad",
+      "record_path": "records/2026/49672604747-1-9abc1db545ad.json",
+      "recorded_at": "2026-12-15T23:33:08Z"
+    },
+    {
       "baseline_median_rps": 105051.67,
       "baseline_sha": "9abc1db545adff494124b9435d9a17204cfe79bd",
       "candidate_median_rps": 105718.16,
