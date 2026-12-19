@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # Nixpkgs 26.11 dropped Intel macOS.
-    nixpkgs-intel-darwin.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs-intel-darwin.url = "github:NixOS/nixpkgs/nixos-26.11";
     flake-parts.url = "github:hercules-ci/flake-parts";
     zig-overlay.url = "github:mitchellh/zig-overlay";
     zon2nix.url = "github:jcollie/zon2nix";
