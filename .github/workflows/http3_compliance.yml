@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           install_url: https://releases.nixos.org/nix/nix-2.34.1/install
           install_sha256: eb0c05bce83a79024845ebbc7d1370ae56d20e1c5870e096cdf3a298ea9500f3
