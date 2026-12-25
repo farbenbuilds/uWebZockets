@@ -4,7 +4,7 @@
     "formula": "candidate_median_rps >= baseline_median_rps * minimum_baseline_ratio",
     "minimum_baseline_ratio": 0.9,
     "passed": true,
-    "threshold_rps": 97692.885
+    "threshold_rps": 115528.869
   },
   "methodology": {
     "baseline_build_optimize": "fast",
@@ -34,36 +34,36 @@
     "git_ref": "refs/heads/main",
     "repository": "farbenbuilds/uWebZockets",
     "run_attempt": 1,
-    "run_id": 51566645672,
-    "workflow_run_url": "https://github.com/farbenbuilds/uWebZockets/actions/runs/51566645672"
+    "run_id": 51772348479,
+    "workflow_run_url": "https://github.com/farbenbuilds/uWebZockets/actions/runs/51772348479"
   },
-  "record_id": "51566645672-1-9abc1db545ad",
-  "recorded_at": "2026-12-24T10:54:05Z",
+  "record_id": "51772348479-1-9abc1db545ad",
+  "recorded_at": "2026-12-25T10:59:22Z",
   "results": {
     "baseline": {
-      "median_rps": 108547.65,
+      "median_rps": 128365.41,
       "samples_rps": [
-        98747.24,
-        109222.71,
-        108547.65
+        128365.41,
+        134927.97,
+        127634.82
       ]
     },
     "candidate": {
-      "median_rps": 97835.67,
+      "median_rps": 133252.68,
       "samples_rps": [
-        96431.93,
-        106209.73,
-        97835.67
+        133252.68,
+        136622.57,
+        131777.73
       ]
     },
-    "candidate_to_baseline_ratio": 0.9013154130927754
+    "candidate_to_baseline_ratio": 1.0380731070776776
   },
   "runner": {
     "architecture": "X64",
-    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
     "image": "ubuntu24/20261129.29.1",
     "kernel": "Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 GNU/Linux",
-    "name": "GitHub Actions 1000010911",
+    "name": "GitHub Actions 1000011034",
     "os": "Linux"
   },
   "schema_version": 1,

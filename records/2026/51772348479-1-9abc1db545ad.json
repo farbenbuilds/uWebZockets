@@ -1,0 +1,76 @@
+{
+  "benchmark_id": "http-throughput-v1",
+  "guarantee": {
+    "formula": "candidate_median_rps >= baseline_median_rps * minimum_baseline_ratio",
+    "minimum_baseline_ratio": 0.9,
+    "passed": true,
+    "threshold_rps": 115528.869
+  },
+  "methodology": {
+    "baseline_build_optimize": "fast",
+    "build_optimize": "ReleaseFast",
+    "candidate_build_optimize": "fast",
+    "contract_sha256": "d6de76594a2e7b587f016eed86a1f99fc19027eb19ad9a50cd2a15257e3cdb85",
+    "execution_order": [
+      "candidate",
+      "baseline"
+    ],
+    "server_binary": "hello_world",
+    "wrk": {
+      "connections": 64,
+      "duration_seconds": 10,
+      "samples": 3,
+      "statistic": "median",
+      "target_url": "http://127.0.0.1:3000/",
+      "threads": 2
+    }
+  },
+  "provenance": {
+    "baseline_flake_lock_sha256": "718fbfa4f22e8f4fbaf7bc7cc72cda234ffed2bf0a2a73a1344b52863078fc2d",
+    "baseline_sha": "9abc1db545adff494124b9435d9a17204cfe79bd",
+    "candidate_flake_lock_sha256": "718fbfa4f22e8f4fbaf7bc7cc72cda234ffed2bf0a2a73a1344b52863078fc2d",
+    "candidate_sha": "9abc1db545adff494124b9435d9a17204cfe79bd",
+    "event_name": "schedule",
+    "git_ref": "refs/heads/main",
+    "repository": "farbenbuilds/uWebZockets",
+    "run_attempt": 1,
+    "run_id": 51772348479,
+    "workflow_run_url": "https://github.com/farbenbuilds/uWebZockets/actions/runs/51772348479"
+  },
+  "record_id": "51772348479-1-9abc1db545ad",
+  "recorded_at": "2026-12-25T10:59:22Z",
+  "results": {
+    "baseline": {
+      "median_rps": 128365.41,
+      "samples_rps": [
+        128365.41,
+        134927.97,
+        127634.82
+      ]
+    },
+    "candidate": {
+      "median_rps": 133252.68,
+      "samples_rps": [
+        133252.68,
+        136622.57,
+        131777.73
+      ]
+    },
+    "candidate_to_baseline_ratio": 1.0380731070776776
+  },
+  "runner": {
+    "architecture": "X64",
+    "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+    "image": "ubuntu24/20261129.29.1",
+    "kernel": "Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026 x86_64 GNU/Linux",
+    "name": "GitHub Actions 1000011034",
+    "os": "Linux"
+  },
+  "schema_version": 1,
+  "toolchain": {
+    "baseline_zig_version": "0.17.1",
+    "nix_version": "nix (Nix) 2.36.0",
+    "wrk_version": "unknown",
+    "zig_version": "0.17.1"
+  }
+}
