@@ -77,9 +77,13 @@ pub const TcpListenEndpoint = struct {
     tls: ?bool = null,
 };
 
+const BindSet = struct {
+    endpoints: []const TcpListenEndpoint,
+    mode: core_tcp.BindMode = .exclusive,
+};
+
 const ListenerSource = union(enum) {
-    bind: []const TcpListenEndpoint,
-    reuse_port: []const TcpListenEndpoint,
+    bind: BindSet,
     systemd: *const std.process.Environ.Map,
 };
 
@@ -1896,7 +1900,7 @@ pub fn configured_app_with_route_params(
         /// bound and reported a local port. A failure closes the sockets bound
         /// by this call and leaves routes unlocked, so startup is all-or-none.
         pub fn listen_all(self: *Self, endpoints: []const TcpListenEndpoint) !void {
-            return self.listen_all_options(.{ .bind = endpoints });
+            return self.listen_all_options(.{ .bind = .{ .endpoints = endpoints } });
         }
 
         /// On Linux, consume the TCP listeners in `LISTEN_FDS` starting at fd 3.
@@ -1913,7 +1917,7 @@ pub fn configured_app_with_route_params(
             var inherited: [max_tcp_listeners]TcpListenEndpoint = undefined;
             var addresses: [max_tcp_listeners][64]u8 = undefined;
             const endpoints = switch (source) {
-                .bind, .reuse_port => |configured| configured,
+                .bind => |configured| configured.endpoints,
                 .systemd => |env| try systemd_endpoints(env, &inherited, &addresses),
             };
             if (endpoints.len == 0) return error.EmptyListenerSet;
@@ -1941,17 +1945,12 @@ pub fn configured_app_with_route_params(
                 const use_tls = endpoint.tls orelse (self.tls_ctx != null);
                 self.bindings[index] = .{ .app = self, .tls = use_tls };
                 self.listeners[index] = switch (source) {
-                    .reuse_port => try core_tcp.init_reuse_port_server(
+                    .bind => |configured| try core_tcp.init_server_options(
                         endpoint.address,
                         endpoint.port,
                         on_new_connection,
                         &self.bindings[index],
-                    ),
-                    .bind => try core_tcp.init_server(
-                        endpoint.address,
-                        endpoint.port,
-                        on_new_connection,
-                        &self.bindings[index],
+                        configured.mode,
                     ),
                     .systemd => try core_tcp.init_activated_server(
                         activation.first_fd + @as(i32, @intCast(index)),
@@ -2258,10 +2257,23 @@ pub fn configured_app_with_route_params(
             return cluster_runtime.cluster(Self, ClusterInbox, capacity, default_config);
         }
 
-        /// Bind a shared port for a worker group or overlapping Linux workers.
+        /// Bind a shared port for a load-balanced worker group.
         /// Each worker must choose this mode before the first bind.
         pub fn listen_reuse_port(self: *Self, address: []const u8, port: u16) !void {
-            return self.listen_all_options(.{ .reuse_port = &.{.{ .address = address, .port = port }} });
+            return self.listen_all_options(.{ .bind = .{
+                .endpoints = &.{.{ .address = address, .port = port }},
+                .mode = .reuse_port,
+            } });
+        }
+
+        /// Linux only. Reserve a dedicated SO_REUSEPORT group for one worker
+        /// and one replacement. Both must use this mode. Check the replacement
+        /// before signaling the incumbent and wait for exit before repeating.
+        pub fn listen_rolling(self: *Self, address: []const u8, port: u16) !void {
+            return self.listen_all_options(.{ .bind = .{
+                .endpoints = &.{.{ .address = address, .port = port }},
+                .mode = .rolling,
+            } });
         }
 
         /// Internal ownership transfer of a worker-local inbox and wakeup.

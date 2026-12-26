@@ -1,7 +1,7 @@
 """Linux process test for overlapping listeners, signal delivery and drain."""
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
@@ -132,6 +132,19 @@ def requests(port, allowed, count):
     return set(replies)
 
 
+def signal_under_load(old, port, activated):
+    allowed = {b"old", b"new"} if activated else {b"new"}
+    seen = set()
+    with ThreadPoolExecutor(max_workers=12) as workers:
+        futures = [workers.submit(request, port) for _ in range(216)]
+        for index, future in enumerate(as_completed(futures), 1):
+            seen.add(future.result())
+            if index == 56:
+                require(b"new" in seen, "successor did not serve traffic before shutdown")
+                old.send_signal(signal.SIGINT if activated else signal.SIGTERM)
+    require(seen <= allowed, f"fresh requests reached {seen} during handoff")
+
+
 def open_websocket(stack, port, tls=False):
     ws = stack.enter_context(connect(port, "http/1.1" if tls else None))
     key = base64.b64encode(os.urandom(16))
@@ -210,6 +223,7 @@ def restart(binary, activated):
         require(request(port) == b"old", "initial worker unavailable")
         if activated:
             require(request(second.getsockname()[1]) == b"old", "second fd unavailable")
+        first_requests = [stack.enter_context(connect(port)) for _ in range(8)]
         peers = [open_websocket(stack, port) for _ in range(16)]
         pending = [stack.enter_context(connect(port)) for _ in range(24)]
         for client in pending:
@@ -217,12 +231,13 @@ def restart(binary, activated):
             require(read_head(client) == b"HTTP/1.1 100 Continue\r\n\r\n", "request not admitted")
         h2 = open_h2(stack, port, False)
         new = stack.enter_context(worker(binary, port, "new", listeners))
-        seen = requests(port, {b"old", b"new"}, 64)
-        require(b"new" in seen, "successor did not accept traffic before shutdown")
-        old.send_signal(signal.SIGINT if activated else signal.SIGTERM)
+        signal_under_load(old, port, activated)
         for ws in peers:
             require(read_exact(ws, 4) == b"\x88\x02\x03\xe9", "expected Close 1001")
         finish_h2(h2)
+        for client in first_requests:
+            client.sendall(REQUEST)
+            require(result(client, draining=True) == b"old", "preconnected client lost")
         for client in pending:
             client.sendall(b"x" + REQUEST)
             require(result(client, draining=True) == b"old", "in-flight request lost")
@@ -232,6 +247,11 @@ def restart(binary, activated):
             confirm_close(ws)
         expect_exit(old)
         requests(port, {b"new"}, 64)
+        if not activated:
+            # Linux moves the last listener to index zero on removal. Check
+            # that a second replacement takes over the same group.
+            third = stack.enter_context(worker(binary, port, "third"))
+            requests(port, {b"third"}, 32)
         new.terminate()
         expect_exit(new)
         if activated:
@@ -240,10 +260,12 @@ def restart(binary, activated):
             queued.sendall(REQUEST)
             third = stack.enter_context(worker(binary, port, "third", listeners))
             require(result(queued) == b"third", "supervisor lost the queued client")
-            third.terminate()
-            expect_exit(third)
+        requests(port, {b"third"}, 32)
+        third.terminate()
+        expect_exit(third)
     mode = "LISTEN_FDS" if activated else "SO_REUSEPORT"
-    print(f"{mode} passed 192 fresh requests, 24 pending uploads, 2 HTTP/2 streams and 16 WebSockets without retries")
+    print(f"{mode} passed 216 concurrent handoff requests, 8 preconnected clients, "
+          "24 uploads, 2 HTTP/2 streams and 16 WebSockets without retries")
 
 
 def deadline_and_tls(binary):

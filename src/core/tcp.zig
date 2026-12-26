@@ -3426,19 +3426,12 @@ pub const TcpServer = struct {
     }
 };
 
+/// Only the dedicated Linux pair steers new flows to a replacement.
+pub const BindMode = enum { exclusive, reuse_port, rolling };
+
 /// Binds a non-blocking TCP listener without starting accept completions.
 pub fn init_server(address: []const u8, port: u16, callback: AcceptCallback, user_data: ?*anyopaque) !TcpServer {
-    return init_server_options(address, port, callback, user_data, false);
-}
-
-/// Binds a listener with kernel port sharing for thread-per-core clusters.
-pub fn init_reuse_port_server(
-    address: []const u8,
-    port: u16,
-    callback: AcceptCallback,
-    user_data: ?*anyopaque,
-) !TcpServer {
-    return init_server_options(address, port, callback, user_data, true);
+    return init_server_options(address, port, callback, user_data, .exclusive);
 }
 
 /// Adopt a manager-owned listening socket without changing its bind, backlog
@@ -3454,17 +3447,21 @@ pub fn init_activated_server(fd: i32, callback: AcceptCallback, user_data: ?*any
     };
 }
 
-fn init_server_options(
+/// Prepare all per-listener resources before joining a reuseport group.
+pub fn init_server_options(
     address: []const u8,
     port: u16,
     callback: AcceptCallback,
     user_data: ?*anyopaque,
-    reuse_port: bool,
+    mode: BindMode,
 ) !TcpServer {
+    if (mode == .rolling and builtin.os.tag != .linux) return error.UnsupportedPlatform;
     const parsed_address = try std.Io.net.IpAddress.parse(address, port);
+    var timer = try xev.Timer.init();
+    errdefer timer.deinit();
     var listener = try xev.TCP.init(parsed_address);
     errdefer close_unregistered_socket(listener);
-    if (reuse_port) {
+    if (mode != .exclusive) {
         if (builtin.os.tag == .windows) {
             // Windows has no SO_REUSEPORT. SO_REUSEADDR permits every worker to
             // bind the address, and each accepted connection stays wholly inside
@@ -3479,12 +3476,15 @@ fn init_server_options(
             );
         }
     }
-    apply_listener_tuning(xev.tcp_fd(listener));
+    // TCP_DEFER_ACCEPT would strand connected clients waiting to send their
+    // first request on the incumbent's kernel queue when it shuts down.
+    if (mode != .rolling) apply_listener_tuning(xev.tcp_fd(listener));
     try listener.bind(parsed_address);
     try listener.listen(128);
+    if (builtin.os.tag == .linux and mode == .rolling) try activation.select_successor(xev.tcp_fd(listener));
 
     return .{
-        .accept_retry_timer = try xev.Timer.init(),
+        .accept_retry_timer = timer,
         .listener = listener,
         .on_connection = callback,
         .user_data = user_data,

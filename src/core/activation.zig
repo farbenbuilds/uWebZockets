@@ -1,4 +1,4 @@
-//! Linux systemd socket activation for inherited TCP listeners.
+//! Linux listener takeover through a rolling pair or systemd activation.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -7,6 +7,36 @@ const linux = std.os.linux;
 
 /// The service manager passes consecutive descriptors after standard I/O.
 pub const first_fd: i32 = 3;
+
+// Linux UAPI sock_filter and sock_fprog for SO_ATTACH_REUSEPORT_CBPF.
+const SocketFilter = extern struct {
+    code: u16,
+    jt: u8 = 0,
+    jf: u8 = 0,
+    k: u32,
+};
+
+const SocketProgram = extern struct {
+    len: u16,
+    filter: *const SocketFilter,
+};
+
+/// TCP numbers a reuseport group in listen order. Select the successor
+/// while both are present. With a sole listener the out-of-range index falls
+/// back to that socket. Removing the incumbent moves the successor to zero.
+pub fn select_successor(fd: i32) !void {
+    if (builtin.os.tag != .linux) return error.UnsupportedPlatform;
+    const select = SocketFilter{ .code = linux.BPF.RET | linux.BPF.K, .k = 1 };
+    const program = SocketProgram{ .len = 1, .filter = &select };
+    const bytes = std.mem.asBytes(&program);
+    const result = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.ATTACH_REUSEPORT_CBPF, bytes, bytes.len);
+    switch (linux.errno(result)) {
+        .SUCCESS => {},
+        .PERM, .ACCES => return error.PermissionDenied,
+        .NOPROTOOPT, .INVAL, .OPNOTSUPP => return error.RollingListenerUnsupported,
+        else => return error.RollingListenerSetupFailed,
+    }
+}
 
 fn positive_decimal(raw: ?[]const u8) error{InvalidActivation}!u31 {
     const field = raw orelse return error.InvalidActivation;

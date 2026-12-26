@@ -35,7 +35,7 @@ pub fn main(init: std.process.Init) !void {
         try app.listen_systemd(env);
     } else {
         const port = try std.fmt.parseInt(u16, env.get("UWZ_HTTP_PORT") orelse "3000", 10);
-        try app.listen_reuse_port("127.0.0.1", port);
+        try app.listen_rolling("127.0.0.1", port);
     }
     std.log.info("rolling worker ready", .{});
     try app.run();

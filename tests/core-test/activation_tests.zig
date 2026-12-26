@@ -6,6 +6,29 @@ const linux = std.os.linux;
 const testing = std.testing;
 const IpAddress = std.Io.net.IpAddress;
 
+test "activation: a rolling pair can bind before either worker drains" {
+    const support = @import("test_support");
+    const TestApp = support.app.configured_app_with_timeout(1, 1024, 4096, 0);
+    var old = try TestApp.init(testing.io);
+    defer old.deinit();
+    if (builtin.os.tag != .linux) {
+        try testing.expectError(error.UnsupportedPlatform, old.listen_rolling("127.0.0.1", 0));
+        try testing.expectEqual(0, old.listener_count);
+        try testing.expect(!old.routes_locked);
+        return;
+    }
+    try old.listen_rolling("127.0.0.1", 0);
+    const port = try support.tcp.listener_port(&old.listeners[0]);
+    var successor = try TestApp.init(testing.io);
+    defer successor.deinit();
+    try successor.listen_rolling("127.0.0.1", port);
+    try testing.expectEqual(port, try support.tcp.listener_port(&successor.listeners[0]));
+    try testing.expectError(error.AlreadyListening, successor.listen_rolling("127.0.0.1", port));
+    try old.shutdown();
+    try testing.expect(old.listeners[0].is_drained());
+    try testing.expect(!successor.listeners[0].is_drained());
+}
+
 test "activation: invalid systemd metadata leaves the app free to bind normally" {
     const TestApp = @import("test_support").app.configured_app_with_timeout(1, 1024, 4096, 0);
     var app = try TestApp.init(testing.io);
