@@ -35,6 +35,16 @@ from the package. Enable the native HTTP/2 gRPC profile with `-Dgrpc=true` and
 import `uz.grpc`. The gRPC option also enables the codec.
 [Protobuf contract](docs/proto.md) · [gRPC contract](docs/grpc.md) · [gRPC application guide](https://github.com/farbenbuilds/uWebZockets/wiki/grpc)
 
+Enable sealed-cookie sessions with `-Dsessions=true` and signed JWT
+verification with `-Djwt=true`. Either option can be used independently.
+Sessions accept up to 512 bytes. The optional `uz.sessions.json` codec
+encodes flat records with up to 16 fields. Add `-Dsql=true` for shared
+PostgreSQL revocation and idle refresh. `Claims.keep` retains registered JWT
+claims in caller buffers for deferred work. The [auth example](examples/auth_routes.zig)
+combines login, session-bound CSRF, logout, and bearer verification.
+[Build and provision the example](examples/readme_examples_test.md#https-authentication)
+[Sessions guide](https://github.com/farbenbuilds/uWebZockets/wiki/sessions) · [JWT and JWKS guide](https://github.com/farbenbuilds/uWebZockets/wiki/jwt)
+
 The optional SQLite backend additionally requires `-Dsqlite=true` and uses
 the documented SQL-ALLOC-001 exception for upstream C allocations. The SQL
 feature still has an open strict allocation gate for PostgreSQL TLS:
@@ -320,10 +330,14 @@ request path.
 ## Authentication, rate limiting, and shutdown
 
 `middleware.Auth` validates Basic and Bearer credentials with constant-time
-comparison; `middleware.RateLimit` charges caller-owned token buckets keyed by
-a custom function, a header your proxy sets, or a constant, and answers an
-empty bucket with `429 Too Many Requests` plus `Retry-After`. Both are
-allocation-free:
+comparison. `middleware.RateLimit` charges caller-owned token buckets keyed
+by a custom function, a header your trusted proxy sets, or a constant.
+An empty bucket returns `429 Too Many Requests` with `X-RateLimit-Remaining: 0`.
+A positive rate also sends `Retry-After`. A zero rate never refills.
+
+For an indexed limiter, keep one `RateLimitWorker` at a stable address
+per worker. Each worker has its own budget for the same key. Both handlers
+use caller-owned storage.
 
 ```zig
 var credentials = uz.middleware.auth(.{
@@ -332,14 +346,19 @@ var credentials = uz.middleware.auth(.{
 });
 _ = try app.use(&credentials, uz.middleware.Auth.handler);
 
-var buckets: [256]uz.middleware.RateLimitBucket = @splat(.{});
-var limiter = uz.middleware.rate_limit(init.io, .{
+var worker: uz.middleware.RateLimitWorker(256) = .{};
+try worker.init(init.io, .{
     .rate_per_second = 20,
     .burst = 40,
     .key_header = "x-api-key",
-}, &buckets);
-_ = try app.use(&limiter, uz.middleware.RateLimit.handler);
+});
+_ = try app.use(&worker.limiter, uz.middleware.RateLimit.handler);
 ```
+
+`middleware.rate_limit(io, options, buckets)` still accepts an existing
+bucket array, including one restored from a previous snapshot. For direct
+use, `RateLimitBucket.consume` keeps fractional credit in the 32-byte
+bucket. The older `rate_limit_step` interface carries whole nanoseconds.
 
 `try app.catch_shutdown_signals();` installs a process-wide SIGINT/SIGTERM
 watcher (Windows console control on Windows) that drains the server through the
@@ -350,7 +369,7 @@ normal shutdown path; clusters use `Cluster.catch_shutdown_signals()`.
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.5.5  ready in
+summary before the first accepting listener: `µWebZockets v2.7.0  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
@@ -521,7 +540,7 @@ in the repository so offline checkouts and gates retain the contract.
   runtime and sanitizer matrix and cross-compiles the ARM64 macOS test graph in
   branch and matching release-tag checks. Intel macOS cross-compiles on demand.
   Pull requests and matching release tags also run the
-  [native macOS suite](.github/workflows/macos.yml) on `macos-latest`.
+  [native macOS suite](.github/workflows/macos.yml) on `macos-latest` and `macos-15-intel`.
 - Native Windows coverage: `x86_64-windows-gnu` now has compile gates plus a
   `windows-2025` runtime job. The 1.9.0 accept and queued-close fixes are
   recorded in

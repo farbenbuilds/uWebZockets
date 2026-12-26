@@ -7,6 +7,7 @@ const Example = struct {
     name: []const u8,
     source: []const u8,
     description: []const u8,
+    passthru_args: bool = false,
 };
 
 const examples = [_]Example{
@@ -20,6 +21,7 @@ const examples = [_]Example{
     .{ .name = "shared_nothing_cluster", .source = "examples/shared_nothing_cluster.zig", .description = "Run the shared-nothing worker group example" },
     .{ .name = "tls_cluster", .source = "examples/tls_cluster.zig", .description = "Run the TLS-enabled worker group example" },
     .{ .name = "delay_server", .source = "examples/delay_server.zig", .description = "Run the async /delay timing-wheel example" },
+    .{ .name = "sse_tokens", .source = "examples/sse_tokens.zig", .description = "Run the Server-Sent Events token stream example" },
 };
 
 const sql_examples = [_]Example{
@@ -35,9 +37,31 @@ pub fn inject(
     module: *std.Build.Module,
     sanitizer: sanitizers.Config,
     sql_config: sql.Config,
+    xev: *std.Build.Module,
+    auth_enabled: bool,
 ) void {
     for (examples) |example| {
         _ = add_example(b, target, optimize, module, sanitizer, example);
+    }
+    if (auth_enabled) {
+        const auth = add_example(b, target, optimize, module, sanitizer, .{
+            .name = "auth_routes",
+            .source = "examples/auth_routes.zig",
+            .description = "Run the HTTPS session, bearer-token and JWKS routes",
+            .passthru_args = true,
+        });
+        const compile = b.step("auth-example", "Install the HTTPS authentication example without starting it");
+        compile.dependOn(&b.addInstallArtifact(auth, .{}).step);
+    }
+    if (target.result.os.tag == .linux) {
+        const benchmark = add_example(b, target, optimize, module, sanitizer, .{
+            .name = "sse_benchmark",
+            .source = "examples/sse_benchmark.zig",
+            .description = "Run the TLS SSE delivery benchmark server",
+        });
+        benchmark.root_module.addImport("xev", xev);
+        const compile = b.step("sse-benchmark-server", "Install the TLS SSE delivery benchmark server");
+        compile.dependOn(&b.addInstallArtifact(benchmark, .{}).step);
     }
     const sql_compile = b.step("sql-examples", "Compile enabled SQL examples without starting their servers");
     if (!sql_config.enabled) return;
@@ -74,6 +98,7 @@ fn add_example(
     b.installArtifact(executable);
 
     const run = sanitizers.add_run_artifact(b, executable, sanitizer.run);
+    if (example.passthru_args) run.addPassthruArgs();
     const step = b.step(example.name, example.description);
     step.dependOn(&run.step);
     return executable;

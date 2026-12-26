@@ -2,7 +2,7 @@
 
 ## Scope
 
-µWebZockets 2.5.5 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
+µWebZockets 2.7.0 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
 server library with bounded HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
@@ -48,6 +48,13 @@ worker-owned asynchronous pool, transactions, and migration runners.
 SQL dependency. The optional SQLite amalgamation links only with
 `-Dsqlite=true`. See [SQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql), [module lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/modules),
 and [ADR 0013](docs/adr/0013-worker-local-sql.md) for ownership and acceptance limits.
+
+`src/sessions/` owns the sealed-cookie format, keyring, durable nonce source,
+bounded JSON codec, and optional PostgreSQL revocation adapter. `src/jwt/`
+owns prepared verification keys, compact parsing, claims policy and HTTPS
+key refresh. Both modules use the worker lifecycle in `src/modules/service.zig`.
+See [ADR 0023](docs/adr/0023-sealed-sessions.md) and
+[ADR 0024](docs/adr/0024-jwt-verification.md).
 
 `src/template/` validates HTML templates at compile time and performs
 allocation-free HTML escaping at render time; it writes escaped text to a
@@ -265,7 +272,8 @@ storage, and fails closed on missing, duplicate, or malformed fields.
 is pure and clamped, a full table evicts the oldest key and starts it empty so
 key rotation cannot reset a budget, and the handler reads the monotonic clock at
 the middleware boundary. The dedicated module owns the bucket table, index, and
-LRU; the public `middleware` names remain re-exports.
+LRU. `middleware.RateLimitWorker(capacity)` combines this storage for a single
+worker. Initialize each instance in place before registering the middleware.
 
 2.2.0 adds the streaming and static-asset modules. `src/http/body_decoder.zig`
 is the pure HTTP/1 head/body framing state machine; `src/http/streaming_request.zig`
@@ -528,14 +536,14 @@ Unit tests live under `tests/`, grouped by subsystem in `*-test/` directories.
 `zig build test` runs the core suite from `main.zig` and the independent
 Protobuf and gRPC test roots. The core suite's
 `tests/fuzz-test/fuzz_main.zig` Smith corpus also serves as the root for
-extended `zig build fuzz` runs. Nine
+extended `zig build fuzz` runs. Eleven
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
 QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
 incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,
-and gRPC framing. `oss-fuzz/build.sh` links them with the
+gRPC framing, JWT compact tokens, and session envelopes. `oss-fuzz/build.sh` links them with the
 Google-provided fuzzing engine, while `zig build oss-fuzz-smoke` exercises
 fixed local seeds. The reusable ClusterFuzzLite gate runs the OSS-Fuzz builder,
-bad-build validation, and bounded execution for all nine targets without
+bad-build validation, and bounded execution for all eleven targets without
 assuming hosted-service enrollment. It advertises address builds only: Zig
 objects carry sanitizer coverage and `safe` checks, while the separate
 library sanitizer matrix instruments the C/C++ graph with ASan/UBSan/MSan.
@@ -557,6 +565,15 @@ shared memory, kTLS, AF_XDP, the allocation-free terminal `dev_log` sink, and
 the transport-independent protocol core.
 It also exposes `init_http3` and `listen_udp` through the application type. Live lsquic
 engine, stream, packet, and QPACK callbacks remain internal.
+
+`-Dsessions=true` exposes `uz.sessions`, `App.sessions` and `Request.session`.
+Only the active dispatch borrows the request handle. The PostgreSQL
+`RouteOperation` retains authenticated session data through admission and
+checks the original expiry before refreshing idle time on its worker.
+`-Djwt=true` independently exposes `uz.jwt.verify` and `uz.jwt.jwks.Cache`.
+Both verifiers clear caller-owned scratch on failure. Successful views
+borrow that scratch. `Claims.keep` copies registered claims into separate
+caller buffers before the scratch is reused.
 
 `webtransport_stream` names the App-affine child/session handles and borrowed
 receive callbacks. Stream and datagram registration share sixteen endpoint

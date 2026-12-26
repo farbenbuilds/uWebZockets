@@ -406,6 +406,36 @@ test "client request: brackets IPv6 hosts and omits default ports" {
     try std.testing.expectEqualStrings("TRACE /probe HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", trace);
 }
 
+test "client request: configured DNS authority controls Host for a numeric peer" {
+    var buffer: [512]u8 = undefined;
+    const request: client.Request = .{ .host = "127.0.0.1", .authority = "issuer.example", .path = "/jwks" };
+    const head = try request_writer.write_head(request, .{ .port = 8443, .tls = true }, &buffer);
+    try std.testing.expectEqualStrings(
+        "GET /jwks HTTP/1.1\r\nHost: issuer.example:8443\r\nConnection: close\r\n\r\n",
+        head,
+    );
+    for ([_][]const u8{ "", "a..example", "-issuer.example", "issuer.example:8443", "issuer.example/path" }) |name| {
+        var invalid = request;
+        invalid.authority = name;
+        try std.testing.expectError(error.InvalidHost, request_writer.write_head(invalid, .{ .port = 443, .tls = true }, &buffer));
+    }
+}
+
+test "JWKS rejects endpoint configuration before starting network work" {
+    if (!@import("module_options").jwt) return error.SkipZigTest;
+    const jwks = support.public_api.jwt.jwks;
+    var config: jwks.Config = .{ .peer = "127.0.0.1", .authority = "issuer.example", .path = "/jwks", .ca_path = "ca.pem" };
+    try jwks.validate_config(config);
+    config.peer = "issuer.example";
+    try std.testing.expectError(error.InvalidConfiguration, jwks.validate_config(config));
+    config.peer = "127.0.0.1";
+    config.path = "//different.example/jwks";
+    try std.testing.expectError(error.InvalidConfiguration, jwks.validate_config(config));
+    config.path = "/jwks";
+    config.capacity = jwks.max_keys + 1;
+    try std.testing.expectError(error.InvalidConfiguration, jwks.validate_config(config));
+}
+
 test "client request: rejects reserved and malformed fields" {
     const reserved = [_]client.Header{.{ .name = "Content-Length", .value = "9" }};
     var buffer: [512]u8 = undefined;
@@ -468,10 +498,11 @@ fn listen_loopback(io: std.Io) !net.Server {
 /// The caller owns the context until the peer has stopped.
 const TlsReply = struct {
     context: *c.SSL_CTX,
-    response: []const u8,
+    responses: []const []const u8,
+    expected_host: ?[]const u8 = null,
 };
 
-/// Behavior for the single connection accepted by a test peer.
+/// A TLS peer accepts one connection per response.
 const Reply = union(enum) {
     plain: []const u8,
     tls: TlsReply,
@@ -488,7 +519,7 @@ fn start_peer(reply: Reply) !Peer {
     const io = std.testing.io;
     var listener = try listen_loopback(io);
     errdefer listener.deinit(io);
-    const task = try io.concurrent(serve_one, .{ listener, reply });
+    const task = try io.concurrent(serve_peer, .{ listener, reply });
     return .{ .listener = listener, .task = task };
 }
 
@@ -498,26 +529,23 @@ fn stop_peer(peer: *Peer) void {
     peer.listener.deinit(std.testing.io);
 }
 
-fn serve_one(listener: net.Server, reply: Reply) void {
+fn serve_peer(listener: net.Server, reply: Reply) void {
     const io = std.testing.io;
     var server = listener;
+    if (reply == .tls) {
+        // Rejected certificates and protocol versions deliberately abort handshakes.
+        for (reply.tls.responses) |wire| serve_tls(&server, reply.tls, wire) catch return;
+        return;
+    }
     var stream = server.accept(io) catch return;
     defer stream.close(io);
+    // Outlast the 50 ms read deadline even if cleanup is delayed.
+    if (reply == .stall) return std.Io.sleep(io, .fromSeconds(5), .awake) catch return;
     const handle = stream.socket.handle;
-    switch (reply) {
-        // Outlast the 50 ms read deadline even if cleanup is delayed.
-        .stall => std.Io.sleep(io, .fromSeconds(5), .awake) catch return,
-        .tls => |tls| {
-            // Rejected certificates and protocol versions deliberately abort handshakes.
-            serve_tls(io, handle, tls.context, tls.response) catch return;
-        },
-        .plain => |response| {
-            if (!read_request_head(io, handle)) return;
-            if (!write_all(io, handle, response)) return;
-            // The response is complete even if the peer has already closed.
-            stream.shutdown(io, .send) catch return;
-        },
-    }
+    if (!read_request_head(io, handle)) return;
+    if (!write_all(io, handle, reply.plain)) return;
+    // The response is complete even if the peer has already closed.
+    stream.shutdown(io, .send) catch return;
 }
 
 /// Test-only CA and leaf generated with BoringSSL.
@@ -691,13 +719,12 @@ fn bio_fill(io: std.Io, handle: net.Socket.Handle, incoming: *c.BIO) bool {
 }
 
 /// Serves one request/response exchange on a blocking memory-BIO session.
-fn serve_tls(
-    io: std.Io,
-    handle: net.Socket.Handle,
-    ctx: *c.SSL_CTX,
-    response: []const u8,
-) !void {
-    const ssl = c.SSL_new(ctx) orelse return error.SslCreationFailed;
+fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
+    const io = std.testing.io;
+    var stream = try server.accept(io);
+    defer stream.close(io);
+    const handle = stream.socket.handle;
+    const ssl = c.SSL_new(tls.context) orelse return error.SslCreationFailed;
     defer c.SSL_free(ssl);
 
     var ssl_bio: ?*c.BIO = null;
@@ -744,6 +771,12 @@ fn serve_tls(
     }
     if (std.mem.indexOf(u8, request[0..request_len], "\r\n\r\n") == null) {
         return error.RequestTooLarge;
+    }
+    if (tls.expected_host) |host| {
+        const port = server.socket.address.getPort();
+        var header: [280]u8 = undefined;
+        const expected = try std.fmt.bufPrint(&header, "\r\nHost: {s}:{d}\r\n", .{ host, port });
+        if (std.mem.indexOf(u8, request[0..request_len], expected) == null) return error.UnexpectedHost;
     }
 
     var written_total: usize = 0;
@@ -952,7 +985,7 @@ test "client: tls verification rejects an untrusted trust anchor" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
     const context = try prepare_tls(&serving_pki, null, .default);
     defer c.SSL_CTX_free(context);
-    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    var peer = try start_peer(.{ .tls = .{ .context = context, .responses = &.{wire} } });
     defer stop_peer(&peer);
 
     const port = peer.listener.socket.address.getPort();
@@ -990,7 +1023,7 @@ test "client: tls verification rejects the wrong server name" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
     const context = try prepare_tls(&pki, ca_path, .default);
     defer c.SSL_CTX_free(context);
-    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    var peer = try start_peer(.{ .tls = .{ .context = context, .responses = &.{wire} } });
     defer stop_peer(&peer);
 
     const port = peer.listener.socket.address.getPort();
@@ -1028,7 +1061,7 @@ test "client: rejects a tls 1.2 only server" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
     const context = try prepare_tls(&pki, ca_path, .tls12_only);
     defer c.SSL_CTX_free(context);
-    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    var peer = try start_peer(.{ .tls = .{ .context = context, .responses = &.{wire} } });
     defer stop_peer(&peer);
 
     const port = peer.listener.socket.address.getPort();
@@ -1121,7 +1154,7 @@ test "client: fetches over tls without verification" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
     var context = try support.tls.TlsContext.init_ephemeral(.{});
     defer context.deinit();
-    var peer = try start_peer(.{ .tls = .{ .context = context.ctx, .response = wire } });
+    var peer = try start_peer(.{ .tls = .{ .context = context.ctx, .responses = &.{wire} } });
     defer stop_peer(&peer);
 
     const port = peer.listener.socket.address.getPort();
@@ -1162,7 +1195,7 @@ test "client: fetches over tls with a generated trust anchor" {
     const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
     const context = try prepare_tls(&pki, ca_path, .default);
     defer c.SSL_CTX_free(context);
-    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    var peer = try start_peer(.{ .tls = .{ .context = context, .responses = &.{wire} } });
     defer stop_peer(&peer);
 
     const port = peer.listener.socket.address.getPort();
@@ -1360,4 +1393,261 @@ test "client IOCP retains a write whose completion races the deadline" {
     try instance.run();
     try std.testing.expect(pending);
     try capture.expect_failure(.timeout);
+}
+
+const Ed25519 = std.crypto.sign.Ed25519;
+const jwks_encoding = std.base64.url_safe_no_pad.Encoder;
+
+fn jwks_token(out: []u8, key: Ed25519.KeyPair, kid: []const u8) ![]const u8 {
+    var header: [128]u8 = undefined;
+    const json = try std.fmt.bufPrint(&header, "{{\"alg\":\"EdDSA\",\"kid\":\"{s}\"}}", .{kid});
+    const payload = "{\"exp\":200,\"sub\":\"fixture\",\"iss\":\"loopback\",\"aud\":\"production-stack\"}";
+    const header_encoded = jwks_encoding.encode(out, json);
+    out[header_encoded.len] = '.';
+    const payload_encoded = jwks_encoding.encode(out[header_encoded.len + 1 ..], payload);
+    const input_len = header_encoded.len + 1 + payload_encoded.len;
+    const signature = try key.sign(out[0..input_len], null);
+    out[input_len] = '.';
+    const encoded_signature = jwks_encoding.encode(out[input_len + 1 ..], &signature.toBytes());
+    return out[0 .. input_len + 1 + encoded_signature.len];
+}
+
+fn jwks_response(out: []u8, kid: []const u8, encoded_key: []const u8, extra_keys: []const u8) ![]const u8 {
+    var buffer: [2048]u8 = undefined;
+    const body = try std.fmt.bufPrint(
+        &buffer,
+        "{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"{s}\",\"alg\":\"EdDSA\",\"x\":\"{s}\"}}{s}{s}]}}",
+        .{ kid, encoded_key, if (extra_keys.len == 0) "" else ",", extra_keys },
+    );
+    return std.fmt.bufPrint(out, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body });
+}
+
+test "JWKS loopback verifies authority, replaces keys, and expires after a failed refresh" {
+    if (!@import("module_options").jwt) return error.SkipZigTest;
+    const vectors = @import("../support/jwt_vectors.zig");
+    const uz = support.public_api;
+    const jwt = uz.jwt;
+    const key = try Ed25519.KeyPair.generateDeterministic(@splat(7));
+    const replacement = try Ed25519.KeyPair.generateDeterministic(@splat(8));
+    var encoded: [jwks_encoding.calcSize(32)]u8 = undefined;
+    var first_wire: [1024]u8 = undefined;
+    var next_wire: [2304]u8 = undefined;
+    const untagged = "{\"kty\":\"RSA\",\"kid\":\"RS384\",\"e\":\"AQAB\",\"n\":\"" ++ vectors.rs384_n ++ "\"}";
+    const first = try jwks_response(&first_wire, "initial", jwks_encoding.encode(&encoded, &key.public_key.toBytes()), untagged);
+    const next = try jwks_response(&next_wire, "next", jwks_encoding.encode(&encoded, &replacement.public_key.toBytes()), vectors.jwks_members);
+    var token_buffer: [256]u8 = undefined;
+    var next_buffer: [256]u8 = undefined;
+    const token = try jwks_token(&token_buffer, key, "initial");
+    const next_token = try jwks_token(&next_buffer, replacement, "next");
+
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    const ca_path = try std.fs.path.joinZ(std.testing.allocator, &.{ ".zig-cache", "tmp", &directory.sub_path, "ca.pem" });
+    defer std.testing.allocator.free(ca_path);
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+    var issuer = try start_peer(.{ .tls = .{
+        .context = context,
+        .responses = &.{ first, next },
+        .expected_host = "localhost",
+    } });
+    defer stop_peer(&issuer);
+    const port = issuer.listener.socket.address.getPort();
+
+    var loop = try support.loop.init();
+    defer support.loop.deinit(&loop);
+    var scheduler = try support.timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+    scheduler.start(&loop);
+    var cache: jwt.jwks.Cache = .{ .config = .{
+        .peer = "127.0.0.1",
+        .authority = "localhost",
+        .path = "/jwks",
+        .ca_path = ca_path,
+        .port = port,
+        .ttl_ms = 1000,
+        .refresh_interval_ms = 100,
+        .timeout_ms = 350,
+    } };
+    const server_config: uz.ServerConfig = .{};
+    const worker: uz.modules.WorkerContext = .{
+        .worker_index = 0,
+        .io = std.testing.io,
+        .loop = &loop,
+        .scheduler = &scheduler,
+        .config = &server_config,
+    };
+    var registry: uz.modules.Registry = .{};
+    try registry.provide(cache.hooks());
+    defer {
+        registry.stop(&worker);
+        scheduler.stop(&loop);
+        loop.xev_loop.run(.until_done) catch @panic("JWKS test did not drain");
+        registry.deinit();
+    }
+    try registry.start(&worker);
+
+    var storage: jwt.Storage = undefined;
+    const options: jwt.jwks.VerifyOptions = .{ .algorithms = &.{.eddsa}, .storage = &storage, .policy = .{ .now = 100 } };
+    for ([_][]const u8{ token, next_token }, 0..) |current, index| {
+        if (index == 1) {
+            // A miss signals the timer immediately, without starting a fetch.
+            try std.testing.expect(!cache.refresh_requested);
+            const gate = cache.fetch_after;
+            const fetching = cache.connection.is_active();
+            try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, current, options));
+            try std.testing.expect(cache.refresh_requested);
+            for (0..32) |_| try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, current, options));
+            try std.testing.expectEqual(gate, cache.fetch_after);
+            try std.testing.expectEqual(fetching, cache.connection.is_active());
+            // The same RSA key needs an explicit RS384 binding in the new set.
+            try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, vectors.rs384_token, .{
+                .algorithms = &.{.rs384},
+                .storage = &storage,
+                .policy = .{ .now = 100 },
+            }));
+        }
+        const deadline = scheduler.current_time_ms() + 2000;
+        while (true) {
+            if (cache.verify(jwt.Claims, current, options)) |claims| {
+                try std.testing.expectEqualStrings("fixture", claims.sub.?);
+                break;
+            } else |err| {
+                try std.testing.expectEqual(error.KeyNotFound, err);
+            }
+            if (scheduler.current_time_ms() >= deadline) return error.JwksTestTimeout;
+            for (0..32) |_| try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, current, options));
+            try loop.xev_loop.run(.once);
+        }
+    }
+    try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, token, options));
+    for (vectors.tokens) |signed| {
+        try std.testing.expectError(error.AlgorithmNotAllowed, cache.verify(jwt.Claims, signed, options));
+        const claims = try cache.verify(jwt.Claims, signed, .{
+            .algorithms = &.{ .rs384, .rs512, .es384 },
+            .storage = &storage,
+            .policy = .{ .now = 100 },
+        });
+        try std.testing.expectEqualStrings("fixture", claims.sub.?);
+    }
+    const expires_at = cache.expires_at;
+    while (scheduler.current_time_ms() < expires_at) try loop.xev_loop.run(.once);
+    try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, next_token, options));
+    try std.testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&storage), 0));
+}
+
+const JwksRouteClock = struct {
+    fn now(_: *anyopaque) i64 {
+        return 100;
+    }
+
+    fn reserve(context: *anyopaque, _: usize, _: [32]u8) error{NonceUnavailable}!u64 {
+        const epoch: *u64 = @ptrCast(@alignCast(context));
+        defer epoch.* += 1;
+        return epoch.*;
+    }
+};
+
+test "JWKS-backed auth route admits a verified bearer token over loopback" {
+    const options = @import("module_options");
+    if (!options.jwt or !options.sessions) return error.SkipZigTest;
+    const routes_module = @import("auth_routes");
+    const uz = support.public_api;
+    const key = try Ed25519.KeyPair.generateDeterministic(@splat(9));
+    var encoded: [jwks_encoding.calcSize(32)]u8 = undefined;
+    const x = jwks_encoding.encode(&encoded, &key.public_key.toBytes());
+    var wire: [1024]u8 = undefined;
+    const response = try jwks_response(&wire, "remote", x, "");
+    var token_buffer: [320]u8 = undefined;
+    const prefix = "Bearer ";
+    @memcpy(token_buffer[0..prefix.len], prefix);
+    const token = try jwks_token(token_buffer[prefix.len..], key, "remote");
+
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    const ca_path = try std.fs.path.joinZ(std.testing.allocator, &.{ ".zig-cache", "tmp", &directory.sub_path, "ca.pem" });
+    defer std.testing.allocator.free(ca_path);
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+    var issuer = try start_peer(.{ .tls = .{
+        .context = context,
+        .responses = &.{response},
+        .expected_host = "localhost",
+    } });
+    defer stop_peer(&issuer);
+
+    var app = try routes_module.App.init(std.testing.io);
+    defer app.deinit();
+    var cache: uz.jwt.jwks.Cache = .{ .config = .{
+        .peer = "127.0.0.1",
+        .authority = "localhost",
+        .path = "/jwks",
+        .ca_path = ca_path,
+        .port = issuer.listener.socket.address.getPort(),
+        .refresh_interval_ms = 100,
+    } };
+    var epoch: u64 = 1;
+    const clock: uz.sessions.Clock = .{ .context = &epoch, .now = JwksRouteClock.now };
+    const session_key: uz.sessions.Key = .{ .id = 1, .material = @splat(0x41) };
+    var routes: routes_module.Routes = .{ .keys = &.{}, .clock = clock, .issuer = "loopback", .audience = "production-stack", .jwks = &cache };
+    try routes.configure(&app, .{
+        .active_key = &session_key,
+        .clock = clock,
+        .audience = "production-stack",
+        .nonce_source = .{ .context = &epoch, .reserve = JwksRouteClock.reserve },
+    });
+    try app.listen("127.0.0.1", 0);
+    app.cluster_wakeup = try support.xev.Async.init();
+    const port = try support.tcp.listener_port(&app.listeners[0]);
+    const AppThread = struct {
+        fn run(server: *routes_module.App) void {
+            server.run() catch |err| std.debug.panic("JWKS route fixture failed: {s}", .{@errorName(err)});
+        }
+    };
+    const app_thread = try std.Thread.spawn(.{}, AppThread.run, .{&app});
+    defer {
+        app.request_shutdown();
+        app_thread.join();
+    }
+
+    var storage: client.FetchStorage = .{};
+    const missing = try client.fetch_blocking(std.testing.io, .{
+        .host = "127.0.0.1",
+        .path = "/jwks-bearer",
+    }, .{ .port = port, .read_timeout_ms = 1000 }, &storage);
+    if (missing != .response) return error.FetchFailed;
+    try std.testing.expectEqual(401, missing.response.status);
+    for (missing.response.headers) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "www-authenticate")) continue;
+        try std.testing.expectEqualStrings("Bearer realm=\"uwz\"", header.value);
+        break;
+    } else return error.MissingBearerChallenge;
+
+    for (0..100) |_| {
+        const outcome = try client.fetch_blocking(std.testing.io, .{
+            .host = "127.0.0.1",
+            .path = "/jwks-bearer",
+            .headers = &.{.{ .name = "Authorization", .value = token_buffer[0 .. prefix.len + token.len] }},
+        }, .{ .port = port, .read_timeout_ms = 1000 }, &storage);
+        const view = switch (outcome) {
+            .failure => return error.FetchFailed,
+            .response => |view| view,
+        };
+        if (view.status == 200) {
+            try std.testing.expectEqualStrings("fixture", view.body);
+            for (view.headers) |header| {
+                if (!std.ascii.eqlIgnoreCase(header.name, "content-type")) continue;
+                try std.testing.expectEqualStrings("text/plain; charset=utf-8", header.value);
+                return;
+            }
+            return error.MissingContentType;
+        }
+        try std.testing.expectEqual(@as(u16, 401), view.status);
+        try std.testing.io.sleep(.fromMilliseconds(20), .awake);
+    }
+    return error.JwksRouteTimeout;
 }

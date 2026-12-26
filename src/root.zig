@@ -2,6 +2,10 @@
 
 /// Optional bounded per-worker SQL module, enabled with `-Dsql=true`.
 pub const sql = if (@import("module_options").sql) @import("sql/root.zig") else struct {};
+/// Optional sealed-cookie sessions, enabled with `-Dsessions=true`.
+pub const sessions = if (@import("module_options").sessions) @import("sessions/root.zig") else struct {};
+/// Optional JWT verification and JWKS cache, enabled with `-Djwt=true`.
+pub const jwt = if (@import("module_options").jwt) @import("jwt/root.zig") else struct {};
 /// Explicit lifecycle hooks for worker-owned optional modules.
 pub const modules = @import("modules/service.zig");
 /// Bounded stream lifecycle and output for optional HTTP/2 profiles.
@@ -78,6 +82,12 @@ pub const BodyControl = @import("http/request_body.zig").BodyControl;
 pub const OwnedRequest = @import("http/request.zig").OwnedRequest;
 /// Bounded response writer passed to route callbacks.
 pub const Response = @import("http/response.zig").Response;
+/// Generation-checked, worker-local Server-Sent Events response handle.
+pub const SseSession = @import("http/sse.zig").Session;
+/// Route options for a persistent Server-Sent Events response.
+pub const SseOptions = @import("http/sse.zig").Options;
+/// Fixed-capacity event history and fan-out owned by one worker.
+pub const SseFeed = @import("http/sse.zig").Feed;
 /// Copyable, generation-checked one-shot asynchronous response token.
 pub const AsyncResponse = @import("http/response.zig").AsyncResponse;
 /// Renders a body synchronously into the supplied bounded writer.

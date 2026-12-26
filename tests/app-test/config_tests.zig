@@ -239,11 +239,14 @@ test "config: default slab carries the router region at the end" {
     // Five kqueue completions save 80 bytes per connection versus Linux.
     // The parking action union saves eight bytes in each of nine slots.
     // Tachyon's negotiated RSV1 flag grows each inline Conn by eight bytes.
-    const expected_total: usize = switch (builtin.os.tag) {
+    const baseline_total: usize = switch (builtin.os.tag) {
         .macos => 689_739_392,
         .windows => 690_321_024,
         else => 689_829_504,
     };
+    // Only the HTTP/1 request is inline. The slab also holds eight HTTP/2 requests.
+    const session_binding = if (@import("module_options").sessions) @sizeOf(usize) else 0;
+    const expected_total = baseline_total + config.max_connections * 9 * session_binding;
     if (comptime support.tcp.max_http2_streams == 8) {
         comptime std.debug.assert(total == expected_total);
         const expected_conn_stride: usize = switch (builtin.os.tag) {
@@ -251,7 +254,7 @@ test "config: default slab carries the router region at the end" {
             .windows => 31_640,
             else => 31_160,
         };
-        comptime std.debug.assert(@sizeOf(support.tcp.TcpConnection) == expected_conn_stride);
+        comptime std.debug.assert(@sizeOf(support.tcp.TcpConnection) == expected_conn_stride + session_binding);
         try std.testing.expectEqual(expected_total, total);
     } else {
         // A deliberately enlarged build must reserve additional stream slots.

@@ -13,12 +13,14 @@ it is not a proof that all memory or security defects are absent.
 | `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
 | `windows.yml` | pull requests, manual, reusable from matching release tags | — | Native `windows-2025` safe compilation, fast static-library build, and full runtime suite |
-| `macos.yml` | pull requests, manual, reusable from matching release tags | — | Full native runtime suite on `macos-latest` |
+| `macos.yml` | pull requests, manual, reusable from Test and matching release tags | — | Full native runtime suite on `macos-latest` and `macos-15-intel` |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
 | `http3_compliance.yml` | pushes and pull requests to `main`, manual | `HTTP3 Compliance` | curl/ngtcp2 and aioquic HTTP/3 interoperability |
 | `benchmark.yml` | pull requests to `main`, nightly, manual | `Benchmarking` | HTTP throughput regression |
+| `h2_matrix.yml` | manual | — | Validate paired plaintext and TLS cohorts on Linux and macOS |
+| `h2_macos.yml` | manual | — | Collect diagnostics for both macOS cluster modes even if one fails |
 | `dependency_mirrors.yml` | weekly, manual | `Linting` | Exact live equality of every maintained fork mirror |
 | `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and source-only release |
 
@@ -85,7 +87,8 @@ UBSan, MemorySanitizer, safe compilation, the downstream package
 consumer, the bounded fuzz run, and fast artifacts. Each job checks out
 the h1spec submodule and restores the shared build cache before entering the Nix
 development shell. A final `Checks & Tests` job aggregates the parallel results,
-so one status reflects the whole workflow. The jobs run:
+including the native macOS suites on pushes and manual runs. Pull requests
+trigger the macOS workflow separately. The Linux jobs run:
 
 ```sh
 zig build test --summary all
@@ -135,6 +138,20 @@ The SQL workflow runs both selectors explicitly. The general fuzz workflow
 also runs `zig build udp-fuzz --fuzz=100K -Doptimize=safe`, so ancillary
 metadata receives its own coverage run rather than only seed execution in
 the combined test binary.
+
+### Authentication gates
+
+`zig build test-unit -Dsessions=true -Djwt=true` runs the authentication
+fixtures. The sanitizer job runs the full suite with both flags enabled.
+`scripts/test_sql.sh -Dsessions=true` covers PostgreSQL-backed logout,
+rotation, and idle refresh across workers.
+
+`sh scripts/check_auth_feature_gates.sh` checks disabled, unused, session-only,
+JWT-only, combined and PostgreSQL session consumers. It also provisions a
+temporary nonce record, checks repeat provisioning and invalid arguments,
+then starts the installed example. A certificate-verified loopback request
+checks the bearer challenge and verifies that synthetic credentials stay
+out of the rejection and server logs.
 
 ### Protobuf and gRPC gates
 
@@ -205,18 +222,20 @@ The fuzz job runs Zig's native fuzzer for 100,000 iterations over bounded
 HTTP, multipart streaming, HTTP/3 metadata, WebSocket extension and
 incremental frame inputs. The WebSocket receive target drives Tachyon's
 transitive `tachyon.zslay.Conn` parser through staged reads.
+`zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1` runs separate bounded
+Smith campaigns for JWT and session envelopes.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
-It separately compiles the nine sanitizer-coverage libFuzzer objects used by
+It separately compiles the eleven sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
-parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, and
-gRPC.
+parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, gRPC,
+JWT compact tokens, and session envelopes.
 
 ## OSS-Fuzz compatibility
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
 Docker build copies the exact revision under test, verifies the Zig 0.17.1
-archive checksum, builds all nine `LLVMFuzzerTestOneInput` entrypoints, links
+archive checksum, builds all eleven `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
@@ -380,12 +399,11 @@ sweep on the repository host and stored raw artifacts, host metadata, and the
 filled hypothesis table under
 [`benchmarks/results/h2_tls_scaling_v1/2026_10_19/`](benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md).
 
-The contract remains intentionally out of `benchmark.yml`: shared runners
-cannot satisfy the quiet-host evidence contract, and mixing their numbers with
-the dedicated-host series would be invalid. When a dedicated quiet runner
-exists, add a `workflow_dispatch`-only, non-gating job that uploads raw
-artifacts and records provenance; never compare its numbers to shared runners.
-`http-throughput-v1` remains the only CI-enforced performance guarantee.
+Use [H2 matrix](.github/workflows/h2_matrix.yml) for validated paired
+measurements on the same host and backend. The manual
+[macOS diagnostics](.github/workflows/h2_macos.yml) run both modes even if
+one fails and retain the raw output and per-mode status for 30 days.
+Only `http-throughput-v1` gates performance in CI.
 
 ## Publishing
 
@@ -433,7 +451,7 @@ Existing releases need no retagging. Downstream verification tags skip this job.
 - Run formatting, convention, and documentation link checks.
 - Run Debug tests and safe/fast build checks.
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
-- Run the ClusterFuzzLite bad-build check and bounded batch for all nine
+- Run the ClusterFuzzLite bad-build check and bounded batch for all eleven
   OSS-Fuzz targets.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the

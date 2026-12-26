@@ -391,6 +391,18 @@ test "C destroy retains a failed scheduler while running or undrained" {
     try std.testing.expect(handle == null);
 }
 
+test "C destroy releases a drained handle after scheduler failure" {
+    var handle: ?*anyopaque = null;
+    const owner = try create_failed_app(&handle);
+    try std.testing.expectEqual(invalid_state, uwz_app_shutdown(handle));
+    owner.app.service_timer_active = true;
+    try std.testing.expectEqual(invalid_state, uwz_app_destroy(&handle));
+    try std.testing.expectEqual(@as(?*anyopaque, owner), handle);
+    owner.app.service_timer_active = false;
+    try std.testing.expectEqual(ok, uwz_app_destroy(&handle));
+    try std.testing.expect(handle == null);
+}
+
 test "C destroy releases a fresh application" {
     var handle: ?*anyopaque = null;
     try std.testing.expectEqual(ok, uwz_app_create(&handle));

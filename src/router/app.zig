@@ -11,6 +11,7 @@ const PubSubEngine = @import("../ws/pubsub.zig").PubSubEngine;
 const deflate = @import("../ws/deflate.zig");
 const DeflateContext = deflate.Context;
 const HttpCompressionPool = @import("../http/compression_pool.zig").Pool;
+const sse = @import("../http/sse.zig");
 const ClientAuthConfig = @import("../crypto/tls.zig").ClientAuthConfig;
 const TlsContext = @import("../crypto/tls.zig").TlsContext;
 const quic = @import("../quic/engine.zig");
@@ -42,6 +43,8 @@ const ebpf_module = @import("../observability/ebpf.zig");
 const xdp_transport_module = @import("../xdp/transport.zig");
 const http_rejection = @import("../http/rejection.zig");
 const http2_profile = @import("../http2/profile.zig");
+const sessions_enabled = @import("module_options").sessions;
+const session_module = if (sessions_enabled) @import("../sessions/root.zig") else struct {};
 /// Worker-local resource registration and lifecycle contracts.
 pub const module_service = @import("../modules/service.zig");
 
@@ -114,17 +117,6 @@ pub fn init_http3_ephemeral_in_place(comptime AppType: type, instance: *AppType,
     try init_in_place(AppType, instance, io);
     errdefer instance.deinit();
     try instance.enable_http3_ephemeral();
-}
-
-/// Releases any configured App after its loop and all borrowers have drained.
-/// A prior scheduler failure affects shutdown health, not storage ownership.
-pub fn deinit_checked(comptime AppType: type, self: *AppType) !void {
-    if (self.deinitialized) return;
-    if (self.running) return error.ApplicationAlreadyRunning;
-    self.begin_shutdown();
-    try self.drive_shutdown();
-    try self.verify_drain();
-    self.release_resources();
 }
 
 /// Returns the default fixed-capacity application type.
@@ -234,6 +226,8 @@ pub fn configured_app_with_route_params(
         worker_index: usize = 0,
         worker_config: config_module.ServerConfig = default_config,
         services: module_service.Registry = .{},
+        session_config: if (sessions_enabled) ?session_module.Config else void = if (sessions_enabled) null else {},
+        session_worker: if (sessions_enabled) session_module.Worker else void = if (sessions_enabled) .{} else {},
         service_timer: ?xev.Timer = null,
         service_completion: xev.Completion = .{},
         service_timer_active: bool = false,
@@ -241,6 +235,7 @@ pub fn configured_app_with_route_params(
         pending_ready_count: usize = 0,
         loop: core_loop.Loop,
         pool: Pool,
+        sse_pool: sse.Pool,
         // One contiguous startup slab backs the pool, request, message, queue,
         // and router regions so deinit releases exactly one allocation.
         slab: []u8,
@@ -468,6 +463,10 @@ pub fn configured_app_with_route_params(
                 .worker_config = config,
                 .loop = loop,
                 .pool = pool,
+                .sse_pool = if (config.max_sse_sessions > 0)
+                    sse.Pool.from_storage(layout.sse_slots, layout.sse_bytes, config.sse_pending_bytes)
+                else
+                    .{},
                 .slab = slab,
                 .slab_allocator = allocator,
                 .slab_allocation_size = std.mem.absorbSentinel(memory).len,
@@ -660,7 +659,7 @@ pub fn configured_app_with_route_params(
 
         /// Releases all application resources after shutdown has drained completions.
         pub fn deinit(self: *Self) void {
-            deinit_checked(Self, self) catch |err| switch (err) {
+            self.deinit_checked() catch |err| switch (err) {
                 error.ApplicationAlreadyRunning => std.debug.panic(
                     "cannot deinitialize an application from its event loop",
                     .{},
@@ -668,6 +667,17 @@ pub fn configured_app_with_route_params(
                 // Returning earlier would leave kernel completions pointing at freed storage.
                 else => std.debug.panic("application shutdown failed: {}", .{err}),
             };
+        }
+
+        /// Releases the drained application. The caller retains ownership on error.
+        /// A prior scheduler failure affects shutdown health, not storage ownership.
+        pub fn deinit_checked(self: *Self) !void {
+            if (self.deinitialized) return;
+            if (self.running) return error.ApplicationAlreadyRunning;
+            self.begin_shutdown();
+            try self.drive_shutdown();
+            try self.verify_drain();
+            self.release_resources();
         }
 
         fn release_resources(self: *Self) void {
@@ -770,6 +780,47 @@ pub fn configured_app_with_route_params(
                 return error.ServiceRegistrationClosed;
             }
             try self.services.provide(hooks);
+        }
+
+        /// Installs one worker-local session service and binds Request.session.
+        /// Register after placing the App at its stable worker address.
+        pub fn sessions(self: *Self, config: if (sessions_enabled) session_module.Config else void) !*Self {
+            if (!sessions_enabled) @compileError("App.sessions requires -Dsessions=true");
+            try self.ensure_routes_mutable();
+            if (self.session_config != null) return error.SessionAlreadyConfigured;
+            if (self.router.middleware_count == self.router.middleware.len) return error.MiddlewareCapacityReached;
+            try self.provide(.{
+                .name = "sessions",
+                .context = self,
+                .start = start_sessions,
+                .stop = stop_sessions,
+                .deinit = deinit_sessions,
+            });
+            self.session_config = config;
+            try self.router.use(&self.session_worker, bind_session);
+            return self;
+        }
+
+        fn start_sessions(context: *anyopaque, worker: *const module_service.WorkerContext) module_service.ServiceError!void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            const config = self.session_config orelse return error.InvalidConfiguration;
+            self.session_worker.start(config, worker.worker_index) catch return error.InvalidConfiguration;
+            self.session_config = null;
+        }
+
+        fn stop_sessions(_: *anyopaque, _: *const module_service.WorkerContext) void {
+            // The worker owns no completions. Keep its keys until dispatch drains.
+        }
+
+        fn deinit_sessions(context: *anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            self.session_worker.deinit();
+            self.session_config = null;
+        }
+
+        fn bind_session(context: *anyopaque, request: *Request, _: *Response) radix.MiddlewareResult {
+            request.session_worker = @ptrCast(@alignCast(context));
+            return .continue_dispatch;
         }
 
         /// Installs one worker-local HTTP/2 profile before any listener binds.
@@ -894,7 +945,7 @@ pub fn configured_app_with_route_params(
         }
 
         fn verify_core_shutdown(self: *const Self) !void {
-            if (self.pool.count_active() != 0) return error.ShutdownIncomplete;
+            if (self.pool.count_active() != 0 or self.sse_pool.active_count() != 0) return error.ShutdownIncomplete;
             if (self.scheduler) |*scheduler| {
                 if (scheduler.active) return error.ShutdownIncomplete;
             }
@@ -1758,6 +1809,7 @@ pub fn configured_app_with_route_params(
             // Phase 3: publish state, then arm accepts for the whole set.
             self.listener_count = bound;
             self.routes_locked = true;
+            self.router.sse_pool = if (self.worker_config.max_sse_sessions > 0) &self.sse_pool else null;
             self.scheduler = scheduler;
             for (self.listeners[0..bound]) |*server| {
                 core_tcp.accept_start(server, &self.loop);

@@ -1,6 +1,8 @@
 const std = @import("std");
 const async_response = @import("async_response.zig");
 const response_fields = @import("response_fields.zig");
+const sse_module = @import("sse.zig");
+const Request = @import("request.zig").Request;
 const is_tchar = response_fields.is_tchar;
 const tcp = @import("../core/tcp.zig");
 const tcp_file = @import("../core/tcp_file.zig");
@@ -129,6 +131,8 @@ pub const Http2Target = struct {
     stream_file_fn: ?Http2FileBeginFn = null,
     /// Optional per-worker gzip pool for `Response.end_gzip`.
     compression_pool: ?*CompressionPool = null,
+    /// Set by TCP-owned HTTP/2 targets that can arm persistent SSE sessions.
+    sse_connection: ?*TcpConnection = null,
 };
 
 /// Active transport receiving response bytes.
@@ -228,6 +232,9 @@ pub const Response = struct {
 
     target: ConnectionTarget,
     state: ResponseState = .idle,
+    // Persistent SSE owns terminal framing even if it closes inside the route.
+    sse_started: bool = false,
+    sse_pool: ?*sse_module.Pool = null,
     close_after_end: bool = false,
     stream_framing: StreamFraming = .chunked,
     pending_headers: [pending_header_capacity]u8 = undefined,
@@ -657,6 +664,67 @@ pub const Response = struct {
             "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\n",
         );
         return .{ .response = self };
+    }
+
+    /// Opens a worker-local HTTP/1.1 or HTTP/2 event stream that outlives the handler.
+    /// The request is borrowed for cursor lookup only. Feed and resync context
+    /// must belong to the worker. An unknown cursor requires a resync callback.
+    pub fn begin_sse(self: *Response, request: *const Request, options: sse_module.Options) !sse_module.Session {
+        if (self.state != .idle) return error.ResponseAlreadyStarted;
+        if (!self.request_body_complete) return error.BodyNotComplete;
+        if (std.mem.eql(u8, request.method, "HEAD") or std.mem.eql(u8, request.method, "CONNECT")) {
+            return error.BodyNotAllowed;
+        }
+
+        const connection = switch (self.target) {
+            .tcp => |conn| conn,
+            .http2 => |target| target.sse_connection orelse return error.SseUnsupported,
+            .http3 => return error.SseUnsupported,
+        };
+        var route_options = options;
+        const stream_id = switch (self.target) {
+            .tcp => blk: {
+                const capacity = connection.sse_http1_record_capacity();
+                route_options.max_record_bytes = @min(options.max_record_bytes orelse capacity, capacity);
+                break :blk 0;
+            },
+            .http2 => |target| target.stream_id,
+            .http3 => return error.SseUnsupported,
+        };
+        const pool = self.sse_pool orelse return error.SseDisabled;
+
+        const raw_cursor = request.get_header("last-event-id");
+        var cursor: ?[]const u8 = null;
+        if (raw_cursor) |id| {
+            if (request.count_headers("last-event-id") != 1 or !sse_module.valid_event_id(id)) {
+                return error.InvalidLastEventId;
+            }
+            if (id.len != 0) cursor = id;
+        }
+
+        const session = try pool.acquire(route_options);
+        errdefer session.release();
+        try prepare_sse(session, cursor, route_options);
+        try self.begin_stream(
+            "200 OK",
+            "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\n",
+            session.slot,
+            TcpConnection.produce_sse,
+        );
+        self.sse_started = true;
+        if (!session.is_active()) return error.SseSessionClosed;
+        session.slot.activate(connection.sse_binding(stream_id));
+        return session;
+    }
+
+    fn prepare_sse(session: sse_module.Session, cursor: ?[]const u8, options: sse_module.Options) !void {
+        if (options.feed) |feed| {
+            if (try feed.prepare(session, cursor)) return;
+        }
+        const id = cursor orelse return;
+        const resync = options.on_resync orelse return error.UnknownEventId;
+        try resync(options.resync_context, id);
+        if (options.feed) |feed| _ = try feed.prepare(session, null);
     }
 
     /// Sends a 200 OK plain text response (Web Standards Response.text).

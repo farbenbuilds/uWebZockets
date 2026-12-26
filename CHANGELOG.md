@@ -3,6 +3,50 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.7.0] - Unreleased
+
+### Added
+
+- `-Dsessions=true` enables sealed session cookies, worker-local key rotation,
+  expiry, session-bound CSRF tokens, and a bounded JSON payload codec.
+  `-Dsql=true` also enables PostgreSQL revocation and CSRF-checked idle
+  refresh after authoritative admission.
+- `-Djwt=true` enables HS256, RS256, RS384, RS512, ES256, ES384, and
+  Ed25519 JWT verification with an explicit algorithm allowlist and an
+  optional worker-local HTTPS JWKS cache for public keys. `Claims.keep`
+  copies registered claims into caller buffers for deferred use.
+- `zig build auth-example -Dsessions=true -Djwt=true` installs the HTTPS
+  example. The `auth_routes` run step accepts `-- --provision-nonce`.
+
+### Changed
+
+- Rate-limit responses include `X-RateLimit-Remaining`. Worker-owned tables
+  preserve bounded eviction, and CORS validates the configured origins,
+  methods, credentials, and headers before sending preflight responses.
+- HTTP clients can configure a DNS authority for `Host` and TLS verification
+  while connecting to a numeric TCP peer.
+
+### Fixed
+
+- Local and JWKS verification clear decode storage on every failure.
+- The example sends a Bearer challenge on rejected bearer requests.
+- Rate limiters preserve fractional credit, discard excess time at a full
+  burst and keep occupied slots distinct from a zero clock reading. A full
+  probe table breaks ties by lowest index.
+
+## [2.6.0] - Unreleased
+
+### Added
+
+- `Response.begin_sse(request, options)` opens a server-sent event session
+  over HTTP/1.1 or HTTP/2. An opt-in worker pool keeps sessions active after
+  the route returns so later callbacks can send events and comments.
+- Worker-local `SseFeed` supports bounded replay from `Last-Event-ID` and a
+  route resynchronization hook when the requested cursor is unavailable.
+- SSE routes disconnect slow subscribers by default. Dashboard routes can
+  drop the newest whole event and inspect the queued, dropped, and
+  disconnected subscriber counts returned by a publish call.
+
 ## [2.5.5] - 2026-12-13
 
 ### Fixed

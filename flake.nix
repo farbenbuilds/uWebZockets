@@ -30,7 +30,7 @@
           else inputs.nixpkgs.legacyPackages.${system};
         inherit (pkgs) lib;
         isLinux = pkgs.stdenv.hostPlatform.isLinux;
-        releaseVersion = "2.5.5";
+        releaseVersion = "2.7.0";
         pkgsMusl =
           if isLinux
           then pkgs.pkgsMusl
