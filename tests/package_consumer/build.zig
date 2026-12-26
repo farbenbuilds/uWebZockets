@@ -9,6 +9,8 @@ pub fn build(b: *std.Build) void {
     const sqlite_enabled = b.option(bool, "sqlite", "Compile the optional SQLite consumer") orelse false;
     const sessions_enabled = b.option(bool, "sessions", "Compile the optional sealed-session consumer") orelse false;
     const jwt_enabled = b.option(bool, "jwt", "Compile the optional JWT consumer") orelse false;
+    const s3_enabled = b.option(bool, "s3", "Compile the optional S3 consumer") orelse false;
+    const exercise_s3 = b.option(bool, "exercise-s3", "Reference S3 from the consumer") orelse true;
     const metrics = b.option(bool, "metrics", "Compile worker metrics");
     const trace = b.option(bool, "trace", "Compile tracing and OTLP");
     const exercise_observability = b.option(Observability, "exercise-observability", "Select the observability consumer") orelse .unused;
@@ -22,6 +24,7 @@ pub fn build(b: *std.Build) void {
         .sqlite = sqlite_enabled,
         .sessions = sessions_enabled,
         .jwt = jwt_enabled,
+        .s3 = s3_enabled,
         // A null override deliberately tests the dependency's own defaults.
         .metrics = metrics,
         .trace = trace,
@@ -45,6 +48,8 @@ pub fn build(b: *std.Build) void {
         options.addOption(bool, "exercise_auth", exercise_auth);
         options.addOption(bool, "sessions", sessions_enabled);
         options.addOption(bool, "jwt", jwt_enabled);
+        options.addOption(bool, "s3", s3_enabled);
+        options.addOption(bool, "exercise_s3", exercise_s3);
         options.addOption(bool, "metrics", metrics orelse true);
         options.addOption(bool, "trace", trace orelse false);
         options.addOption(Observability, "exercise_observability", exercise_observability);

@@ -20,6 +20,8 @@ comptime {
     if (@hasDecl(uz.sessions, "Worker") != consumer.sessions) @compileError("session feature mismatch");
     if (@hasDecl(uz.sessions, "json") != consumer.sessions) @compileError("session codec feature mismatch");
     if (@hasDecl(uz.jwt, "verify") != consumer.jwt) @compileError("JWT feature mismatch");
+    if (@hasDecl(uz.s3, "S3") != consumer.s3) @compileError("S3 feature mismatch");
+    if (@hasDecl(uz.s3, "presign") != consumer.s3) @compileError("S3 signing feature mismatch");
     for (.{ "rs384_key", "rs512_key", "es384_key" }) |constructor| {
         if (@hasDecl(uz.jwt, constructor) != consumer.jwt) @compileError("JWT key feature mismatch");
     }
@@ -418,6 +420,11 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_S3") != null) {
+        if (consumer.s3 and consumer.exercise_s3) try s3_surface();
+        return;
+    }
+
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_AUTH") != null) {
         if (!consumer.exercise_auth) return;
         if (consumer.sessions) try session_surface(init);
@@ -449,6 +456,38 @@ pub fn main(init: std.process.Init) !void {
     _ = try app.ws("/echo", .{ .message = echo, .compression = .permessage_deflate });
     try app.listen("0.0.0.0", 3000);
     try app.run();
+}
+
+fn on_storage(context: *anyopaque, _: uz.s3.Result) void {
+    const called: *bool = @ptrCast(@alignCast(context));
+    called.* = true;
+}
+
+fn s3_surface() !void {
+    const target: uz.s3.Object = .{ .bucket = "example", .key = "input" };
+    var service: uz.s3.S3 = .{ .config = .{
+        .endpoint = .{ .peer = "52.216.1.2", .authority = "s3.us-east-1.amazonaws.com" },
+        .ca_path = "unused.pem",
+        .credentials = .{ .access_key_id = "synthetic-id", .secret_access_key = "synthetic-secret" },
+        .region = "us-east-1",
+    } };
+    var registry: uz.modules.Registry = .{};
+    try registry.provide(uz.s3.hooks(&service));
+    defer registry.deinit();
+    var output: [2048]u8 = undefined;
+    defer std.crypto.secureZero(u8, &output);
+    const url = try uz.s3.presign(&output, service.config, .{
+        .object = target,
+        .method = .get,
+        .expires_seconds = 60,
+        .unix_seconds = 1_709_251_199,
+    });
+    if (std.mem.find(u8, url, "&X-Amz-Signature=") == null) return error.MissingSignature;
+    var called = false;
+    if (uz.s3.submit(&service, .{ .head_object = target }, .{ .context = &called, .callback = on_storage })) {
+        return error.UnexpectedSubmission;
+    } else |err| if (err != error.NotRunning) return err;
+    if (called or uz.s3.cancel(&service)) return error.UnexpectedCompletion;
 }
 
 fn metrics_surface() !void {
