@@ -106,7 +106,6 @@ fn socket_flags(fd: i32, command: i32) !usize {
 
 test "activation: invalid descriptors remain caller-owned and unchanged" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    try xev.detect();
     try testing.expectError(error.InvalidActivationSocket, activation.inspect(-1));
     const file = linux.openat(linux.AT.FDCWD, "/dev/null", .{}, 0);
     if (linux.errno(file) != .SUCCESS) return error.OpenFailed;
@@ -129,7 +128,6 @@ test "activation: invalid descriptors remain caller-owned and unchanged" {
 
 test "activation: a listening Unix stream is not an IP listener" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    try xev.detect();
     const raw = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM, 0);
     if (linux.errno(raw) != .SUCCESS) return error.SocketFailed;
     const fd: i32 = @intCast(raw);
@@ -200,6 +198,5 @@ test "activation: io_uring preserves the inherited IPv4 file status flags" {
 
 test "activation: adopt the listening IPv6 descriptor in place" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    try xev.detect();
     try exercise_listener(.{ .ip6 = .loopback(0) }, 0);
 }
