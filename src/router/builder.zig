@@ -258,7 +258,16 @@ pub fn configured_builder(comptime config: ServerConfig) type {
             return .{ .io = self.io };
         }
 
-        /// Overrides the incomplete-request head/body timeout; zero disables it.
+        /// Sets the worker's graceful shutdown budget in milliseconds.
+        /// Zero closes all connections immediately.
+        pub fn with_drain_grace_ms(
+            self: Self,
+            comptime value: u64,
+        ) configured_builder(config.with(.{ .drain_grace_ms = value })) {
+            return .{ .io = self.io };
+        }
+
+        /// Overrides the incomplete-request head/body timeout. Zero disables it.
         pub fn with_header_read_timeout_ms(
             self: Self,
             comptime value: u64,

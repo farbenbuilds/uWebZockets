@@ -166,6 +166,9 @@ pub const ServerConfig = struct {
     /// Inactivity timeout for a drained keep-alive connection in milliseconds;
     /// zero disables the idle deadline.
     idle_timeout_ms: u64 = 120_000,
+    /// Worker shutdown budget for in-flight TCP requests and close handshakes.
+    /// Zero requests immediate cancellation.
+    drain_grace_ms: u64 = 5000,
     /// Time allowed to finish an incomplete HTTP/1 request head or body;
     /// zero disables the header deadline. HTTP/2 header blocks are bounded by
     /// `max_h2_header_block_size` and the connection idle deadline.
@@ -258,6 +261,8 @@ pub const ServerConfig = struct {
         max_h3_response_header_count: ?usize = null,
         /// Replaces `idle_timeout_ms` when non-null.
         idle_timeout_ms: ?u64 = null,
+        /// Replaces `drain_grace_ms` when non-null.
+        drain_grace_ms: ?u64 = null,
         /// Replaces `header_read_timeout_ms` when non-null.
         header_read_timeout_ms: ?u64 = null,
         /// Replaces `compression` when non-null.
@@ -313,6 +318,7 @@ pub const ServerConfig = struct {
         if (overrides.max_h3_response_header_size) |value| result.max_h3_response_header_size = value;
         if (overrides.max_h3_response_header_count) |value| result.max_h3_response_header_count = value;
         if (overrides.idle_timeout_ms) |value| result.idle_timeout_ms = value;
+        if (overrides.drain_grace_ms) |value| result.drain_grace_ms = value;
         if (overrides.header_read_timeout_ms) |value| result.header_read_timeout_ms = value;
         if (overrides.compression) |value| result.compression = value;
         if (overrides.http_compression) |value| result.http_compression = value;
