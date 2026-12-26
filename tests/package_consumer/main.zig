@@ -9,6 +9,14 @@ const uz = @import("uWebZockets");
 const consumer = @import("consumer_options");
 
 comptime {
+    if (@hasDecl(uz.metrics, "Registry") != consumer.metrics) @compileError("metrics feature mismatch");
+    if (@hasDecl(uz.trace, "Worker") != consumer.trace) @compileError("trace feature mismatch");
+    if (@hasDecl(uz.otlp, "Exporter") != consumer.trace) @compileError("OTLP feature mismatch");
+    const Metrics = if (consumer.metrics) ?*uz.metrics.Registry else void;
+    const Parent = if (consumer.trace) ?uz.trace.Handle else void;
+    if (@FieldType(uz.client.Request, "metrics") != Metrics) @compileError("client metrics mismatch");
+    if (@FieldType(uz.client.Request, "trace_parent") != Parent) @compileError("client trace mismatch");
+    if (consumer.jwt and @FieldType(uz.jwt.jwks.Cache, "metrics") != Metrics) @compileError("JWKS metrics mismatch");
     if (@hasDecl(uz.sessions, "Worker") != consumer.sessions) @compileError("session feature mismatch");
     if (@hasDecl(uz.sessions, "json") != consumer.sessions) @compileError("session codec feature mismatch");
     if (@hasDecl(uz.jwt, "verify") != consumer.jwt) @compileError("JWT feature mismatch");
@@ -403,6 +411,13 @@ pub fn main(init: std.process.Init) !void {
     var template_writer = std.Io.Writer.fixed(&template_storage);
     try uz.template.render(&template_writer, "<p>{{ greeting }}</p>", .{ .greeting = "hello" });
 
+    if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_OBSERVABILITY") != null) {
+        if (consumer.exercise_observability == .unused) return;
+        if (consumer.metrics) try metrics_surface();
+        if (consumer.trace) try trace_surface(init.io);
+        return;
+    }
+
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_AUTH") != null) {
         if (!consumer.exercise_auth) return;
         if (consumer.sessions) try session_surface(init);
@@ -434,6 +449,47 @@ pub fn main(init: std.process.Init) !void {
     _ = try app.ws("/echo", .{ .message = echo, .compression = .permessage_deflate });
     try app.listen("0.0.0.0", 3000);
     try app.run();
+}
+
+fn metrics_surface() !void {
+    var registry: uz.metrics.Registry = .{};
+    uz.metrics.add(&registry, .client_calls, 1);
+    var buffer: [uz.metrics.render_capacity]u8 = undefined;
+    const body = try uz.metrics.render(&registry, .openmetrics, null, &buffer);
+    if (!std.mem.containsAtLeast(u8, body, 1, "uwz_client_calls_total 1\n")) return error.MissingCounter;
+    if (!std.mem.endsWith(u8, body, "# EOF\n")) return error.IncompleteOpenMetrics;
+}
+
+fn fixture_entropy(_: ?*anyopaque, bytes: []u8) error{EntropyFailed}!void {
+    @memset(bytes, 1);
+}
+
+fn trace_surface(io: std.Io) !void {
+    var active: [1]uz.trace.Slot = @splat(.{});
+    var completed: [1]uz.trace.Span = undefined;
+    var worker: uz.trace.Worker = .{
+        .slots = &active,
+        .queue = .{ .storage = &completed },
+        .entropy = .{ .fill = fixture_entropy },
+    };
+    const handle = try uz.trace.start(&worker, .{ .name = "consumer", .start_ns = 1 });
+    uz.trace.end(handle, 2);
+    var batch: [1]uz.trace.Span = undefined;
+    if (!uz.trace.pop(&worker.queue, &batch[0])) return error.MissingSpan;
+    if (consumer.exercise_observability == .noop) return uz.otlp.noop(&batch);
+    if (consumer.exercise_observability != .otlp) return;
+
+    var exporter: uz.otlp.Exporter = .{
+        .queue = &worker.queue,
+        .config = .{ .destination = .development, .resource = .{ .service_name = "consumer" } },
+    };
+    var app = try uz.ConfiguredApp(1, 1024, 4096).init(io);
+    defer app.deinit();
+    try app.set_tracer(&worker);
+    try app.provide(uz.otlp.hooks(&exporter));
+    var buffer: [uz.otlp.max_request_bytes]u8 = undefined;
+    const payload = try uz.otlp.encode(&batch, exporter.config.resource, &buffer);
+    if (payload.len == 0) return error.EmptyExport;
 }
 
 /// Epochs belong only to this fixture's fresh, single-process key.

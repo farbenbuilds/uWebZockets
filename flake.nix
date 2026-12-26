@@ -115,7 +115,7 @@
             '';
           };
 
-        mkDevShell = packagePkgs: targetTriple: let
+        mkDevShell = packagePkgs: targetTriple: extraPackages: let
           llvmCompilerRt = packagePkgs.llvmPackages_22.compiler-rt;
           supportsSanitizers =
             isLinux && packagePkgs.stdenv.hostPlatform.isGnu;
@@ -129,6 +129,7 @@
                   pkgs.ripgrep
                   pkgs.wrk
                 ]
+                ++ extraPackages
                 ++ lib.optional
                 (zon2nixPackage != null && isLinux && packagePkgs.stdenv.hostPlatform.isGnu)
                 zon2nixPackage
@@ -166,10 +167,14 @@
 
         devShells =
           {
-            default = mkDevShell pkgs nativeTarget;
+            default = mkDevShell pkgs nativeTarget [];
+            # Independent scrape validation only. Zig consumers need no Python.
+            observability = mkDevShell pkgs nativeTarget [
+              (pkgs.python3.withPackages (ps: [ps.prometheus-client]))
+            ];
           }
           // lib.optionalAttrs isLinux {
-            musl = mkDevShell pkgsMusl muslTarget;
+            musl = mkDevShell pkgsMusl muslTarget [];
           };
       };
     };

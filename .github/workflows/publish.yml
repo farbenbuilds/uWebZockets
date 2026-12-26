@@ -146,6 +146,16 @@ jobs:
       - name: Run optional authentication tests
         run: nix develop "path:." -c zig build test-unit -Dsessions=true -Djwt=true --summary all
 
+      - name: Run tracing with and without the metrics registry
+        run: |
+          nix develop "path:." -c zig build test-unit -Dtrace=true --summary all
+          nix develop "path:." -c zig build test-unit -Dtrace=true -Dmetrics=false --summary all
+
+      - name: Validate live Prometheus, OpenMetrics and JSON access logs
+        run: |
+          nix develop "path:." -c zig build observability-example -Dtrace=true
+          nix develop "path:.#observability" -c python3 -B scripts/check_observability.py zig-out/bin/observability
+
       - name: Verify gRPC loopback interoperability
         if: needs.metadata.outputs.release == 'true'
         run: |
@@ -158,7 +168,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true -Dtrace=true --summary all
 
       - name: Run MemorySanitizer tests
         env:
@@ -179,6 +189,7 @@ jobs:
         run: |
           nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=safe
           nix develop "path:." -c zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1
+          nix develop "path:." -c zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1
           nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=safe
           nix develop "path:." -c zig build test-proto test-grpc --fuzz=100K -Doptimize=safe
 
@@ -198,6 +209,10 @@ jobs:
       - name: Verify optional authentication consumers
         if: needs.metadata.outputs.release == 'true'
         run: nix develop "path:." -c sh scripts/check_auth_feature_gates.sh
+
+      - name: Verify metrics, tracing and exporter consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: nix develop "path:." -c sh scripts/check_observability_feature_gates.sh
 
   release:
     name: Create GitHub release
