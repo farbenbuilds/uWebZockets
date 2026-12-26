@@ -396,6 +396,8 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_CLUSTER") != null) {
+        var default_app = try uz.App(128).init(init.io);
+        try default_app.deinit_checked();
         try cluster_surface(init, std.heap.page_allocator);
     }
 

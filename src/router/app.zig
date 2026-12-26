@@ -117,17 +117,6 @@ pub fn init_http3_ephemeral_in_place(comptime AppType: type, instance: *AppType,
     try instance.enable_http3_ephemeral();
 }
 
-/// Releases any configured App after its loop and all borrowers have drained.
-/// A prior scheduler failure affects shutdown health, not storage ownership.
-pub fn deinit_checked(comptime AppType: type, self: *AppType) !void {
-    if (self.deinitialized) return;
-    if (self.running) return error.ApplicationAlreadyRunning;
-    self.begin_shutdown();
-    try self.drive_shutdown();
-    try self.verify_drain();
-    self.release_resources();
-}
-
 /// Returns the default fixed-capacity application type.
 pub fn app(comptime max_connections: usize) type {
     return configured_app(max_connections, default_max_ws_message_size, default_write_queue_size);
@@ -666,7 +655,7 @@ pub fn configured_app_with_route_params(
 
         /// Releases all application resources after shutdown has drained completions.
         pub fn deinit(self: *Self) void {
-            deinit_checked(Self, self) catch |err| switch (err) {
+            self.deinit_checked() catch |err| switch (err) {
                 error.ApplicationAlreadyRunning => std.debug.panic(
                     "cannot deinitialize an application from its event loop",
                     .{},
@@ -674,6 +663,17 @@ pub fn configured_app_with_route_params(
                 // Returning earlier would leave kernel completions pointing at freed storage.
                 else => std.debug.panic("application shutdown failed: {}", .{err}),
             };
+        }
+
+        /// Releases the drained application. The caller retains ownership on error.
+        /// A prior scheduler failure affects shutdown health, not storage ownership.
+        pub fn deinit_checked(self: *Self) !void {
+            if (self.deinitialized) return;
+            if (self.running) return error.ApplicationAlreadyRunning;
+            self.begin_shutdown();
+            try self.drive_shutdown();
+            try self.verify_drain();
+            self.release_resources();
         }
 
         fn release_resources(self: *Self) void {

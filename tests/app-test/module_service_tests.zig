@@ -381,7 +381,7 @@ test "modules: shutdown reports scheduler failure after the active service drain
     try std.testing.expect(probe.stop_drained_http);
     try std.testing.expect(!app.service_timer_active and !probe.active);
     try std.testing.expectEqual(@as(usize, 1), probe.stops);
-    app.deinit();
+    try app.deinit_checked();
     try std.testing.expectEqual(@as(usize, 1), probe.deinits);
 }
 
