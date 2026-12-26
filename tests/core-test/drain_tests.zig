@@ -4,6 +4,32 @@ const testing = std.testing;
 const TcpConnection = support.tcp.TcpConnection;
 const TestApp = support.app.configured_app_with_timeout(2, 1024, 4096, 0);
 
+test "drain: a late HTTP/2 EOF preserves the last queued output" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var loop = try support.loop.init();
+    defer support.loop.deinit(&loop);
+    var pair: [2]std.posix.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0)
+        return error.SocketPairFailed;
+    var queue = [_]u8{0};
+    var conn = TcpConnection{
+        .socket = @import("xev").TCP.initFd(pair[0]),
+        .protocol_state = .http2,
+        .write_queue = &queue,
+        .write_len = queue.len,
+        .draining = true,
+        .io = testing.io,
+    };
+    support.tcp.read_start(&conn, &loop);
+    support.tcp.close_after_flush(&conn);
+    support.tcp.close_socket(pair[1]);
+    try support.loop.run(&loop);
+    const preserved = !conn.closing and !conn.read_active and conn.write_len == queue.len;
+    support.tcp.close_connection(&conn);
+    try support.loop.run(&loop);
+    try testing.expect(preserved);
+}
+
 const ShutdownProbe = struct {
     app: *TestApp,
     calls: u32 = 0,

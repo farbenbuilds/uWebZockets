@@ -2935,7 +2935,8 @@ fn on_read_complete(
         release_closed_connection(conn);
         return .disarm;
     }
-    if (conn.close_when_drained and conn.protocol_state == .http) return .disarm;
+    // A pending read (including EOF) must not cancel the final queued bytes.
+    if (conn.close_when_drained) return .disarm;
 
     const bytes_read = result catch |err| {
         if (should_warn_read_error(err)) {
