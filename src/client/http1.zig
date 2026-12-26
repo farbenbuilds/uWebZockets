@@ -69,14 +69,17 @@ pub const Parser = struct {
     mark: usize = 0,
     /// Absolute input offset where the next delimiter search resumes.
     scan: usize = 0,
-    /// Bytes examined by delimiter searches for the current response.
+    /// Saturating diagnostic counter. Long streams can exceed the platform index range.
     scan_work: usize = 0,
     /// First decoded body byte.
     body_start: usize = 0,
-    /// Decoded body byte count.
+    /// Decoded bytes currently held in the accumulator.
     body_length: usize = 0,
-    content_length: usize = 0,
-    chunk_length: usize = 0,
+    content_length: u64 = 0,
+    chunk_length: u64 = 0,
+    /// Set before parsing to stream HTTP 200 responses via `take_streamed`.
+    stream_limit: ?u64 = null,
+    drained_length: u64 = 0,
     body_capacity: usize = 0,
     head_limit: usize = max_head_bytes,
     status: u16 = 0,
@@ -126,7 +129,7 @@ pub const Parser = struct {
         if (self.failure) |failure| return .{ .failed = failure };
         switch (self.state) {
             .eof_body => {
-                if (raw_len - self.body_start > self.body_capacity) {
+                if (raw_len - self.body_start > self.remaining_capacity()) {
                     return self.fail(.body_too_large);
                 }
                 self.body_length = raw_len - self.body_start;
@@ -137,6 +140,21 @@ pub const Parser = struct {
             .done => return .{ .complete = self.view(buffer) },
             else => return self.fail(.malformed),
         }
+    }
+
+    /// Returns each decoded prefix once. Compact before appending more input.
+    /// The borrow ends at compaction. Headers stay in place and the terminal view body is empty.
+    pub fn take_streamed(self: *Parser, buffer: []const u8) []const u8 {
+        if (self.stream_limit == null or self.failure != null) return "";
+        const bytes = buffer[self.body_start..][0..self.body_length];
+        self.drained_length += self.body_length;
+        self.body_length = 0;
+        return bytes;
+    }
+
+    fn remaining_capacity(self: *const Parser) u64 {
+        const limit = self.stream_limit orelse return self.body_capacity;
+        return limit - self.drained_length;
     }
 
     /// Reclaims consumed framing bytes by shifting the unconsumed tail down to
@@ -173,17 +191,18 @@ pub const Parser = struct {
     }
 
     fn view(self: *const Parser, buffer: []u8) ResponseView {
+        const length = if (self.stream_limit != null) 0 else self.body_length;
         return .{
             .status = self.status,
             .headers = self.headers[0..self.header_count],
-            .body = buffer[self.body_start .. self.body_start + self.body_length],
+            .body = buffer[self.body_start..][0..length],
         };
     }
 
     fn parse_status_line(self: *Parser, buffer: []u8, raw_len: usize) ?Progress {
         const start = @min(@max(self.mark, self.scan), raw_len);
         const search = buffer[start..raw_len];
-        self.scan_work += search.len;
+        self.scan_work +|= search.len;
         const relative = std.mem.indexOfScalar(u8, search, '\n') orelse {
             self.scan = raw_len;
             if (raw_len > self.head_limit) return self.fail(.head_too_large);
@@ -207,6 +226,8 @@ pub const Parser = struct {
             return null;
         }
 
+        // Partial, redirect and error payloads belong to the buffered control response.
+        if (code != 200) self.stream_limit = null;
         self.status = code;
         self.state = .headers;
         return null;
@@ -284,9 +305,9 @@ pub const Parser = struct {
                 if (has_cl) return self.fail(.conflicting_framing);
                 has_cl = true;
                 if (!is_decimal(value)) return self.fail(.malformed);
-                const length = std.fmt.parseInt(usize, value, 10) catch return self.fail(.malformed);
+                const length = std.fmt.parseInt(u64, value, 10) catch return self.fail(.malformed);
                 if (!body_forbidden) {
-                    if (length > self.body_capacity) return self.fail(.body_too_large);
+                    if (length > self.remaining_capacity()) return self.fail(.body_too_large);
                 }
                 self.content_length = length;
             }
@@ -324,14 +345,12 @@ pub const Parser = struct {
     }
 
     fn parse_fixed_body(self: *Parser, buffer: []u8, raw_len: usize) ?Progress {
-        if (raw_len - self.body_start < self.content_length) {
-            // Keep the arrived prefix accounted so compaction is a no-op.
-            self.body_length = raw_len - self.body_start;
-            return .need_more;
-        }
-        self.body_length = self.content_length;
-        self.mark = self.body_start + self.content_length;
+        // RFC 9112 §6.3 counts the entire body, including already drained prefixes.
+        const remaining = self.content_length - self.drained_length;
+        self.body_length = @intCast(@min(raw_len - self.body_start, remaining));
+        self.mark = self.body_start + self.body_length;
         self.scan = self.mark;
+        if (self.body_length < remaining) return .need_more;
         self.state = .done;
         return .{ .complete = self.view(buffer) };
     }
@@ -339,7 +358,7 @@ pub const Parser = struct {
     fn parse_chunk_size(self: *Parser, buffer: []u8, raw_len: usize) ?Progress {
         const start = @min(@max(self.mark, self.scan), raw_len);
         const search = buffer[start..raw_len];
-        self.scan_work += search.len;
+        self.scan_work +|= search.len;
         const relative = simd.index_of_either_byte(search, '\r', ';') orelse {
             self.scan = raw_len;
             if (raw_len - self.mark > 1024) return self.fail(.malformed);
@@ -352,8 +371,10 @@ pub const Parser = struct {
             if (!is_hexadecimal(byte)) return self.fail(.malformed);
         }
         const length = std.fmt.parseInt(u64, hex, 16) catch return self.fail(.malformed);
-        if (length > self.body_capacity - self.body_length) return self.fail(.body_too_large);
-        self.chunk_length = @intCast(length);
+        if (length > self.remaining_capacity() - self.body_length) {
+            return self.fail(.body_too_large);
+        }
+        self.chunk_length = length;
         self.mark = end;
 
         if (buffer[end] == ';') {
@@ -371,7 +392,7 @@ pub const Parser = struct {
     fn parse_chunk_ext(self: *Parser, buffer: []u8, raw_len: usize) ?Progress {
         const start = @min(@max(self.mark, self.scan), raw_len);
         const search = buffer[start..raw_len];
-        self.scan_work += search.len;
+        self.scan_work +|= search.len;
         const relative = simd.index_of_crlf(search) orelse {
             // Keep a one-byte overlap so a trailing CR is rechecked with the
             // next read instead of being skipped.
@@ -412,17 +433,22 @@ pub const Parser = struct {
     }
 
     fn parse_chunk_data(self: *Parser, buffer: []u8, raw_len: usize) ?Progress {
-        if (raw_len - self.mark < self.chunk_length) return .need_more;
-
+        // RFC 9112 §7.1.3 counts payload only. One chunk may exceed the entire accumulator.
+        const count: usize = @intCast(@min(raw_len - self.mark, self.chunk_length));
+        if (count == 0) return .need_more;
         const destination = self.body_start + self.body_length;
-        std.mem.copyForwards(
-            u8,
-            buffer[destination .. destination + self.chunk_length],
-            buffer[self.mark .. self.mark + self.chunk_length],
-        );
-        self.body_length += self.chunk_length;
-        self.mark += self.chunk_length;
+        if (destination != self.mark) {
+            std.mem.copyForwards(
+                u8,
+                buffer[destination..][0..count],
+                buffer[self.mark..][0..count],
+            );
+        }
+        self.body_length += count;
+        self.mark += count;
         self.scan = self.mark;
+        self.chunk_length -= count;
+        if (self.chunk_length != 0) return .need_more;
         self.state = .chunk_crlf;
         return null;
     }
@@ -466,7 +492,9 @@ pub const Parser = struct {
     }
 
     fn parse_eof_body(self: *Parser, raw_len: usize) ?Progress {
-        if (raw_len - self.body_start > self.body_capacity) return self.fail(.body_too_large);
+        if (raw_len - self.body_start > self.remaining_capacity()) {
+            return self.fail(.body_too_large);
+        }
         self.body_length = raw_len - self.body_start;
         self.mark = raw_len;
         return .need_more;
@@ -477,7 +505,7 @@ pub const Parser = struct {
         // found without rescanning the accumulated prefix.
         const start = @min(@max(self.mark, self.scan -| 3), raw_len);
         const search = buffer[start..raw_len];
-        self.scan_work += search.len;
+        self.scan_work +|= search.len;
         const relative = simd.index_of_header_end(search) orelse {
             self.scan = raw_len;
             return null;

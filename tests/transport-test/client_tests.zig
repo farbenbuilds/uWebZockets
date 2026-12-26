@@ -382,6 +382,19 @@ test "client request: formats an origin-form head" {
     );
 }
 
+test "client streaming: empty PUT and POST declare a zero length" {
+    var buffer: [256]u8 = undefined;
+    for ([_]client.Method{ .put, .post, .get }) |method| {
+        const head = try request_writer.write_head(
+            .{ .method = method, .host = "127.0.0.1" },
+            .{ .port = 80, .tls = false },
+            &buffer,
+        );
+        const zero = std.mem.indexOf(u8, head, "\r\nContent-Length: 0\r\n") != null;
+        try std.testing.expectEqual(method != .get, zero);
+    }
+}
+
 test "client request: brackets IPv6 hosts and omits default ports" {
     var buffer: [256]u8 = undefined;
     const secure = try request_writer.write_head(
@@ -508,11 +521,13 @@ const TlsReply = struct {
     responses: []const []const u8,
     expected_host: ?[]const u8 = null,
     expected_post: ?ExpectedPost = null,
+    close_notify: bool = false,
 };
 
 /// A TLS peer accepts one connection per response.
 const Reply = union(enum) {
     plain: []const u8,
+    early: []const u8,
     tls: TlsReply,
     stall,
 };
@@ -551,6 +566,11 @@ fn serve_peer(listener: net.Server, reply: Reply) void {
     if (reply == .stall) return std.Io.sleep(io, .fromSeconds(5), .awake) catch return;
     const handle = stream.socket.handle;
     if (!read_request_head(io, handle)) return;
+    if (reply == .early) {
+        if (!write_all(io, handle, reply.early)) return;
+        // Keep the socket open so a reset cannot hide an early final response.
+        return std.Io.sleep(io, .fromSeconds(5), .awake) catch return;
+    }
     if (!write_all(io, handle, reply.plain)) return;
     // The response is complete even if the peer has already closed.
     stream.shutdown(io, .send) catch return;
@@ -774,7 +794,7 @@ fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
     }
     if (c.SSL_is_init_finished(ssl) != 1) return error.HandshakeStalled;
 
-    var request: [4096]u8 = undefined;
+    var request: [test_response_capacity]u8 = undefined;
     var request_len: usize = 0;
     while (request_len < request.len) {
         const read = c.SSL_read(ssl, request[request_len..].ptr, @intCast(request.len - request_len));
@@ -816,9 +836,413 @@ fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
             return error.ResponseWriteFailed;
         }
         if (!bio_flush(io, handle, network_bio.?)) return error.ResponseWriteFailed;
-        if (!bio_fill(io, handle, network_bio.?)) return error.ResponseWriteFailed;
+        if (ssl_error == c.SSL_ERROR_WANT_READ and !bio_fill(io, handle, network_bio.?)) {
+            return error.ResponseWriteFailed;
+        }
     }
+    if (tls.close_notify and c.SSL_shutdown(ssl) < 0) return error.ShutdownFailed;
     if (!bio_flush(io, handle, network_bio.?)) return error.ResponseWriteFailed;
+}
+
+/// Each callback checks progress against a binary fixture across transport splits.
+pub const Transfer = struct {
+    bytes: []const u8,
+    offset: usize = 0,
+    calls: usize = 0,
+    fail: bool = false,
+    overreport: bool = false,
+    dirty: bool = false,
+    cancel: ?*client.ClientConnection = null,
+
+    fn read(context: *anyopaque, out: []u8) error{SourceFailed}!usize {
+        const transfer: *Transfer = @ptrCast(@alignCast(context));
+        transfer.calls += 1;
+        if (!std.mem.allEqual(u8, out, 0)) transfer.dirty = true;
+        if (transfer.fail) return error.SourceFailed;
+        if (transfer.overreport) return out.len + 1;
+        const remaining = transfer.bytes[transfer.offset..];
+        const limit = if (transfer.calls == 1) @min(13, out.len) else out.len;
+        const count = @min(limit, remaining.len);
+        @memcpy(out[0..count], remaining[0..count]);
+        transfer.offset += count;
+        if (transfer.cancel) |slot| slot.cancel();
+        return count;
+    }
+
+    fn write(context: *anyopaque, bytes: []const u8) error{SinkFailed}!void {
+        const transfer: *Transfer = @ptrCast(@alignCast(context));
+        transfer.calls += 1;
+        if (transfer.fail or bytes.len == 0) return error.SinkFailed;
+        const remaining = transfer.bytes[transfer.offset..];
+        if (!std.mem.startsWith(u8, remaining, bytes)) return error.SinkFailed;
+        transfer.offset += bytes.len;
+        if (transfer.cancel) |slot| slot.cancel();
+    }
+
+    pub fn source(transfer: *Transfer) client.BodySource {
+        return .{ .context = transfer, .length = transfer.bytes.len, .read = read };
+    }
+
+    pub fn sink(transfer: *Transfer) client.BodySink {
+        return .{ .context = transfer, .limit = transfer.bytes.len, .write = write };
+    }
+};
+
+test "client streaming: request length is explicit and mutually exclusive with buffered data" {
+    var transfer = Transfer{ .bytes = "" };
+    var request = client.Request{
+        .host = "127.0.0.1",
+        .method = .put,
+        .source = transfer.source(),
+    };
+    request.source.?.length = 4_294_967_297;
+    const options = request_writer.HeadOptions{ .port = 443, .tls = true };
+    var buffer: [256]u8 = undefined;
+    const head = try request_writer.write_head(request, options, &buffer);
+    try std.testing.expect(std.mem.indexOf(u8, head, "\r\nContent-Length: 4294967297\r\n") != null);
+    request.body = "conflict";
+    try std.testing.expectError(
+        error.ConflictingBody,
+        request_writer.write_head(request, options, &buffer),
+    );
+    try std.testing.expectEqual(0, transfer.calls);
+}
+
+test "client streaming: dribbled responses release each decoded prefix exactly once" {
+    const wires = [_][]const u8{
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nhello!",
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+            "5;a=b\r\nhello\r\n1\r\n!\r\n0\r\nX-Trailer: yes\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\r\nhello!",
+    };
+    for (wires) |wire| {
+        var parser = http1.Parser.init(1, false);
+        parser.stream_limit = 6;
+        var transfer = Transfer{ .bytes = "hello!" };
+        var buffer: [96]u8 = undefined;
+        var raw_len: usize = 0;
+        var progress: http1.Progress = .need_more;
+        for (wire) |byte| {
+            try std.testing.expect(progress == .need_more);
+            buffer[raw_len] = byte;
+            raw_len += 1;
+            progress = parser.consume(&buffer, raw_len);
+            const bytes = parser.take_streamed(&buffer);
+            if (bytes.len > 0) try Transfer.write(&transfer, bytes);
+            try std.testing.expectEqual(0, parser.take_streamed(&buffer).len);
+            raw_len = parser.compact(&buffer, raw_len);
+        }
+        if (progress == .need_more) progress = parser.finish_eof(&buffer, raw_len);
+        try std.testing.expect(progress == .complete);
+        try std.testing.expectEqual(0, progress.complete.body.len);
+        try std.testing.expectEqual(6, transfer.offset);
+        try std.testing.expectEqual(6, transfer.calls);
+    }
+}
+
+test "client streaming: decoded limits outlive compaction and diagnostic scan counts" {
+    var parser = http1.Parser.init(0, false);
+    parser.stream_limit = 3;
+    const first = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n";
+    var buffer: [128]u8 = undefined;
+    @memcpy(buffer[0..first.len], first);
+    try std.testing.expect(parser.consume(&buffer, first.len) == .need_more);
+    try std.testing.expectEqualStrings("abc", parser.take_streamed(&buffer));
+    const offset = parser.compact(&buffer, first.len);
+    // A large number of tiny chunks can exhaust the diagnostic counter on a 32-bit target.
+    parser.scan_work = std.math.maxInt(usize) - 1;
+    @memcpy(buffer[offset..][0..3], "1\r\n");
+    const progress = parser.consume(&buffer, offset + 3);
+    try std.testing.expect(progress == .failed);
+    try std.testing.expectEqual(http1.ParseFailure.body_too_large, progress.failed);
+    try std.testing.expectEqual(std.math.maxInt(usize), parser.scan_work);
+}
+
+test "client streaming: verified TLS sends partial source reads and decodes a large chunk" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+
+    const head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n14001\r\n";
+    const tail = "\r\n0\r\nX-Trailer: ok\r\n\r\n";
+    const size = 0x14001;
+    var wire: [head.len + size + tail.len]u8 = undefined;
+    @memcpy(wire[0..head.len], head);
+    const body = wire[head.len..][0..size];
+    for (body, 0..) |*byte, index| byte.* = @truncate(index *% 73);
+    @memcpy(wire[head.len + size ..], tail);
+    const mime = "application/octet-stream";
+    var peer = try start_peer(.{ .tls = .{
+        .context = context,
+        .responses = &.{&wire},
+        .expected_post = .{ .path = "/", .content_type = mime, .body = body },
+    } });
+    defer stop_peer(&peer);
+    var upload = Transfer{ .bytes = body };
+    var download = Transfer{ .bytes = body };
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(std.testing.io, .{
+        .host = "127.0.0.1",
+        .method = .post,
+        .headers = &.{.{ .name = "Content-Type", .value = mime }},
+        .source = upload.source(),
+    }, .{
+        .port = peer.listener.socket.address.getPort(),
+        .tls = .{ .ca_path = ca_path, .server_name = "localhost" },
+        .response_body_capacity = 1,
+        .sink = download.sink(),
+    }, &storage);
+    try std.testing.expect(outcome == .response);
+    try std.testing.expectEqual(200, outcome.response.status);
+    try std.testing.expectEqualStrings("chunked", outcome.response.headers[0].value);
+    try std.testing.expectEqual(0, outcome.response.body.len);
+    try std.testing.expectEqual(size, upload.offset);
+    try std.testing.expectEqual(size, download.offset);
+    try std.testing.expect(upload.calls > 2);
+    try std.testing.expect(download.calls > 2);
+    try std.testing.expect(!upload.dirty);
+}
+
+test "client streaming: TLS close-delimited success requires a closure alert" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+    for ([_]bool{ true, false }) |notify| {
+        var peer = try start_peer(.{ .tls = .{
+            .context = context,
+            .responses = &.{"HTTP/1.1 200 OK\r\n\r\nend"},
+            .close_notify = notify,
+        } });
+        defer stop_peer(&peer);
+        var download = Transfer{ .bytes = "end" };
+        var storage = client.FetchStorage{};
+        const outcome = try client.fetch_blocking(std.testing.io, .{ .host = "127.0.0.1" }, .{
+            .port = peer.listener.socket.address.getPort(),
+            .tls = .{ .ca_path = ca_path, .server_name = "localhost" },
+            .sink = download.sink(),
+        }, &storage);
+        try std.testing.expectEqual(3, download.offset);
+        if (notify) {
+            try std.testing.expect(outcome == .response);
+        } else {
+            try std.testing.expect(outcome == .failure);
+            try std.testing.expectEqual(client.FailureKind.closed, outcome.failure.kind);
+        }
+    }
+}
+
+fn fill_upload(_: *anyopaque, bytes: []u8) error{SourceFailed}!usize {
+    @memset(bytes, 0xff);
+    return bytes.len;
+}
+
+test "client streaming: a premature final reply cannot acknowledge an unfinished source" {
+    for ([_]u16{ 200, 403 }) |status| {
+        var buffer: [128]u8 = undefined;
+        const wire = try std.fmt.bufPrint(
+            &buffer,
+            "HTTP/1.1 {d} Status\r\nContent-Length: 3\r\n\r\nabc",
+            .{status},
+        );
+        var peer = try start_peer(.{ .early = wire });
+        defer stop_peer(&peer);
+        var download = Transfer{ .bytes = "abc" };
+        var storage = client.FetchStorage{};
+        const outcome = try client.fetch_blocking(std.testing.io, .{
+            .host = "127.0.0.1",
+            .method = .put,
+            .source = .{
+                .context = &download,
+                .read = fill_upload,
+                .length = std.math.maxInt(u64),
+            },
+        }, .{
+            .port = peer.listener.socket.address.getPort(),
+            .sink = download.sink(),
+            .total_timeout_ms = 1000,
+        }, &storage);
+        if (status == 200) {
+            try std.testing.expect(outcome == .failure);
+            try std.testing.expectEqual(client.FailureKind.protocol, outcome.failure.kind);
+        } else {
+            try std.testing.expect(outcome == .response);
+            try std.testing.expectEqualStrings("abc", outcome.response.body);
+        }
+        try std.testing.expectEqual(0, download.calls);
+    }
+}
+
+test "client streaming: plain fixed and close-delimited bodies bypass the buffered bound" {
+    var body: [client.default_response_body_capacity + 763]u8 = undefined;
+    for (&body, 0..) |*byte, index| byte.* = @truncate(index);
+    for ([_][]const u8{ "Content-Length: 66299\r\n", "" }) |framing| {
+        var buffer: [test_response_capacity]u8 = undefined;
+        const wire = try std.fmt.bufPrint(
+            &buffer,
+            "HTTP/1.1 200 OK\r\n{s}\r\n{s}",
+            .{ framing, &body },
+        );
+        var peer = try start_peer(.{ .plain = wire });
+        defer stop_peer(&peer);
+        var download = Transfer{ .bytes = &body };
+        var storage = client.FetchStorage{};
+        const outcome = try client.fetch_blocking(std.testing.io, .{ .host = "127.0.0.1" }, .{
+            .port = peer.listener.socket.address.getPort(),
+            .response_body_capacity = 0,
+            .sink = download.sink(),
+        }, &storage);
+        try std.testing.expect(outcome == .response);
+        try std.testing.expectEqual(0, outcome.response.body.len);
+        try std.testing.expectEqual(body.len, download.offset);
+        try std.testing.expect(download.calls > 1);
+    }
+}
+
+test "client streaming: redirects, partial and error responses remain buffered" {
+    for ([_]u16{ 206, 307, 403 }) |status| {
+        var buffer: [128]u8 = undefined;
+        const wire = try std.fmt.bufPrint(
+            &buffer,
+            "HTTP/1.1 {d} Status\r\nContent-Length: 3\r\n\r\nerr",
+            .{status},
+        );
+        var peer = try start_peer(.{ .plain = wire });
+        defer stop_peer(&peer);
+        var download = Transfer{ .bytes = "", .fail = true };
+        var storage = client.FetchStorage{};
+        const outcome = try client.fetch_blocking(std.testing.io, .{ .host = "127.0.0.1" }, .{
+            .port = peer.listener.socket.address.getPort(),
+            .response_body_capacity = 3,
+            .sink = download.sink(),
+        }, &storage);
+        try std.testing.expect(outcome == .response);
+        try std.testing.expectEqual(status, outcome.response.status);
+        try std.testing.expectEqualStrings("err", outcome.response.body);
+        try std.testing.expectEqual(0, download.calls);
+    }
+}
+
+test "client streaming: zero progress, oversized reads and source errors stop an upload" {
+    var transfers = [_]Transfer{
+        .{ .bytes = "" },
+        .{ .bytes = "x", .overreport = true },
+        .{ .bytes = "x", .fail = true },
+    };
+    for (&transfers) |*upload| {
+        var peer = try start_peer(.stall);
+        defer stop_peer(&peer);
+        var storage = client.FetchStorage{};
+        var source = upload.source();
+        source.length = 1;
+        const outcome = try client.fetch_blocking(std.testing.io, .{
+            .method = .put,
+            .host = "127.0.0.1",
+            .source = source,
+        }, .{ .port = peer.listener.socket.address.getPort() }, &storage);
+        try std.testing.expect(outcome == .failure);
+        try std.testing.expectEqual(client.FailureKind.protocol, outcome.failure.kind);
+        try std.testing.expectEqual(1, upload.calls);
+    }
+}
+
+test "client streaming: sink errors, limits, bad trailers and truncated bodies fail closed" {
+    const Case = struct {
+        wire: []const u8,
+        kind: client.FailureKind,
+        reject: bool = false,
+    };
+    const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const fixed = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n";
+    const cases = [_]Case{
+        .{ .wire = fixed ++ "abc", .kind = .protocol, .reject = true },
+        .{ .wire = fixed ++ "ab", .kind = .closed },
+        .{ .wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n", .kind = .capacity },
+        .{ .wire = "HTTP/1.1 200 OK\r\n\r\nabcd", .kind = .capacity },
+        .{ .wire = chunked ++ "3\r\nabc\r\n1\r\nd\r\n0\r\n\r\n", .kind = .capacity },
+        .{ .wire = chunked ++ "3\r\nabc\r\n0\r\nHost: bad\r\n\r\n", .kind = .protocol },
+        .{ .wire = chunked ++ "3\r\nabc\r\n", .kind = .closed },
+    };
+    for (cases) |case| {
+        var peer = try start_peer(.{ .plain = case.wire });
+        defer stop_peer(&peer);
+        var download = Transfer{ .bytes = "abc", .fail = case.reject };
+        var storage = client.FetchStorage{};
+        const outcome = try client.fetch_blocking(std.testing.io, .{ .host = "127.0.0.1" }, .{
+            .port = peer.listener.socket.address.getPort(),
+            .sink = download.sink(),
+        }, &storage);
+        try std.testing.expect(outcome == .failure);
+        try std.testing.expectEqual(case.kind, outcome.failure.kind);
+        if (case.reject) try std.testing.expectEqual(1, download.calls);
+        try std.testing.expect(download.offset <= 3);
+    }
+}
+
+test "client streaming: total deadline survives connect and returns a reusable slot" {
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    for ([_]u32{ 0, 30 }) |deadline| {
+        var peer = try start_peer(.stall);
+        defer stop_peer(&peer);
+        var capture = OutcomeCapture{};
+        try instance.fetch(.{ .host = "127.0.0.1" }, .{
+            .port = peer.listener.socket.address.getPort(),
+            .total_timeout_ms = deadline,
+        }, &capture, OutcomeCapture.on_outcome);
+        const synchronous = capture.completed;
+        try instance.run();
+        try std.testing.expect(!synchronous);
+        try std.testing.expect(capture.completed);
+        try std.testing.expect(capture.outcome == .failure);
+        try std.testing.expectEqual(client.FailureKind.timeout, capture.outcome.failure.kind);
+    }
+    try expect_reused_slot(&instance);
+}
+
+test "client streaming: cancel from a source or sink preserves one final outcome" {
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    for ([_]bool{ true, false }) |upload| {
+        const wire = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+        var peer = try start_peer(if (upload) .stall else .{ .plain = wire });
+        defer stop_peer(&peer);
+        var capture = OutcomeCapture{};
+        var transfer = Transfer{ .bytes = "abc", .cancel = &instance.slots[0] };
+        try instance.fetch(.{
+            .host = "127.0.0.1",
+            .method = if (upload) .put else .get,
+            .headers = &.{.{ .name = "Authorization", .value = "test-only" }},
+            .source = if (upload) transfer.source() else null,
+        }, .{
+            .port = peer.listener.socket.address.getPort(),
+            .sink = if (upload) null else transfer.sink(),
+        }, &capture, OutcomeCapture.on_outcome);
+        try instance.run();
+        try std.testing.expect(capture.completed);
+        try std.testing.expect(capture.outcome == .failure);
+        try std.testing.expectEqual(client.FailureKind.closed, capture.outcome.failure.kind);
+        try std.testing.expectEqual(1, transfer.calls);
+        if (upload) {
+            try std.testing.expect(!transfer.dirty);
+            try std.testing.expect(std.mem.allEqual(u8, &instance.slots[0].request_head, 0));
+        }
+    }
 }
 
 test "client: fetches a content-length response over loopback" {

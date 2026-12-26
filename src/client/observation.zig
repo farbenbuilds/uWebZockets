@@ -23,13 +23,19 @@ pub fn begin(io: std.Io, request: types.Request) types.Request {
     }) catch null; // Tracing is best effort. Never reuse the caller's span on failure.
     if (outgoing.trace_parent) |span| {
         _ = trace.attribute(span, "http.request.method", method_name(request.method));
-        _ = trace.attribute_int(span, "http.request.body.size", request.body.len);
+        const length = if (request.source) |source| source.length else request.body.len;
+        _ = trace.attribute_int(span, "http.request.body.size", length);
     }
     return outgoing;
 }
 
 /// Only bounded method, status and byte counts enter the trace.
-pub fn finish(io: std.Io, outgoing: types.Request, response: ?types.ResponseView) void {
+pub fn finish(
+    io: std.Io,
+    outgoing: types.Request,
+    response: ?types.ResponseView,
+    drained_length: u64,
+) void {
     const failed = if (response) |view| view.status >= 400 else true;
     if (features.metrics and failed) {
         if (outgoing.metrics) |registry| metrics.add(registry, .client_errors, 1);
@@ -38,7 +44,7 @@ pub fn finish(io: std.Io, outgoing: types.Request, response: ?types.ResponseView
     const span = outgoing.trace_parent orelse return;
     if (response) |view| {
         _ = trace.attribute_int(span, "http.response.status_code", view.status);
-        _ = trace.attribute_int(span, "http.response.body.size", view.body.len);
+        _ = trace.attribute_int(span, "http.response.body.size", drained_length + view.body.len);
     }
     trace.set_status(span, if (failed) .failed else .ok);
     trace.end(span, clock.unix_ns(io));
@@ -46,5 +52,5 @@ pub fn finish(io: std.Io, outgoing: types.Request, response: ?types.ResponseView
 
 /// A rejection before slot ownership still counts as one failed attempt.
 pub fn reject(io: std.Io, request: types.Request) void {
-    finish(io, begin(io, request), null);
+    finish(io, begin(io, request), null, 0);
 }

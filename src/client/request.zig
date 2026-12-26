@@ -29,6 +29,7 @@ pub const HeadError = error{
     InvalidHost,
     InvalidHeaderName,
     InvalidHeaderValue,
+    ConflictingBody,
     ReservedHeader,
     HeadTooLarge,
 };
@@ -54,6 +55,7 @@ pub fn method_name(method: Method) []const u8 {
 /// caller-supplied header with a name this builder emits is rejected instead
 /// of producing a duplicate field.
 pub fn write_head(request: Request, options: HeadOptions, out: []u8) HeadError![]const u8 {
+    if (request.source != null and request.body.len != 0) return error.ConflictingBody;
     if (!valid_path(request.path)) return error.InvalidPath;
     if (!valid_host(request.host)) return error.InvalidHost;
     const host = request.authority orelse request.host;
@@ -68,8 +70,12 @@ pub fn write_head(request: Request, options: HeadOptions, out: []u8) HeadError![
     write_host(&writer, host, options.port, options.tls) catch return error.HeadTooLarge;
     writer.writeAll("\r\n") catch return error.HeadTooLarge;
 
-    if (request.body.len > 0) {
-        writer.print("Content-Length: {d}\r\n", .{request.body.len}) catch return error.HeadTooLarge;
+    // RFC 9110 §8.6 includes a zero length when the method expects content.
+    if (request.source != null or request.body.len > 0 or
+        request.method == .put or request.method == .post)
+    {
+        const length = if (request.source) |source| source.length else request.body.len;
+        writer.print("Content-Length: {d}\r\n", .{length}) catch return error.HeadTooLarge;
     }
     if (options.connection_close) {
         writer.writeAll("Connection: close\r\n") catch return error.HeadTooLarge;

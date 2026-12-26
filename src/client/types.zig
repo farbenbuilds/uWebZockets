@@ -24,6 +24,29 @@ pub const Header = struct {
     value: []const u8,
 };
 
+/// Fill a nonempty prefix of the zeroed, borrowed buffer synchronously on the client loop.
+pub const BodyReadCallback = *const fn (context: *anyopaque, out: []u8) error{SourceFailed}!usize;
+
+/// Provide exactly `length` bytes. Returning zero early or exceeding the slice fails the fetch.
+pub const BodySource = struct {
+    context: *anyopaque,
+    length: u64,
+    read: BodyReadCallback,
+};
+
+/// Consume the entire borrowed slice synchronously on the client loop.
+pub const BodyWriteCallback = *const fn (
+    context: *anyopaque,
+    bytes: []const u8,
+) error{SinkFailed}!void;
+
+/// Accept at most `limit` decoded bytes. A later framing or I/O failure can invalidate a prefix.
+pub const BodySink = struct {
+    context: *anyopaque,
+    limit: u64,
+    write: BodyWriteCallback,
+};
+
 /// Borrowed request description.
 ///
 /// `host` is the numeric address used for the TCP connection and, by default,
@@ -38,6 +61,8 @@ pub const Request = struct {
     path: []const u8 = "/",
     headers: []const Header = &.{},
     body: []const u8 = "",
+    /// Mutually exclusive with a nonempty body. Context is borrowed through completion.
+    source: ?BodySource = null,
     /// Fetch creates a child on this worker before building the HTTP head.
     /// The worker must live through completion. Without a parent no span is started.
     trace_parent: if (features.trace) ?@import("../observability/trace.zig").Handle else void =
@@ -67,8 +92,13 @@ pub const FetchOptions = struct {
     connect_timeout_ms: u32 = 5_000,
     /// Deadline covering the TLS handshake, request send, and response read.
     read_timeout_ms: u32 = 10_000,
-    /// Upper bound on the decoded response body for this fetch.
+    /// Optional monotonic deadline covering both phases from connection start.
+    total_timeout_ms: ?u32 = null,
+    /// Upper bound on the decoded body for buffered responses.
     response_body_capacity: usize = default_response_body_capacity,
+    /// Stream HTTP 200 bodies and return an empty view body. Other statuses stay buffered.
+    /// The context must live through completion, even if the fetch is canceled.
+    sink: ?BodySink = null,
 };
 
 /// Borrowed view of a completed response.

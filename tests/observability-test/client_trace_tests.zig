@@ -242,6 +242,59 @@ test "client observation closes blocking spans and counts each result exactly on
     try testing.expectEqual(0, trace.pending(&fixture.worker.queue));
 }
 
+test "client observation records streamed request and response byte counts" {
+    if (!options.trace) return error.SkipZigTest;
+    var fixture = Fixture{};
+    const parent = try begin(&fixture, true);
+    defer trace.end(parent, 10);
+    var directory = testing.tmpDir(.{});
+    defer directory.cleanup();
+    const ca_path = try std.fs.path.joinZ(testing.allocator, &.{
+        ".zig-cache", "tmp", &directory.sub_path, "ca.pem",
+    });
+    defer testing.allocator.free(ca_path);
+    var pki = try peer.generate_test_pki();
+    defer pki.deinit();
+    const tls = try peer.prepare_tls(&pki, ca_path, .default);
+    defer @import("c").SSL_CTX_free(tls);
+
+    var upload = peer.Transfer{ .bytes = "the request body" };
+    var download = peer.Transfer{ .bytes = "abc" };
+    var server = try peer.start_peer(.{ .tls = .{
+        .context = tls,
+        .expected_post = .{ .path = "/", .content_type = "text/plain", .body = upload.bytes },
+        .responses = &.{
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        },
+    } });
+    defer peer.stop_peer(&server);
+    var storage: client.FetchStorage = .{};
+    const result = try client.fetch_blocking(testing.io, .{
+        .host = "127.0.0.1",
+        .method = .post,
+        .headers = &.{.{ .name = "Content-Type", .value = "text/plain" }},
+        .trace_parent = parent,
+        .source = upload.source(),
+    }, .{
+        .port = server.listener.socket.address.getPort(),
+        .tls = .{ .ca_path = ca_path, .server_name = "localhost" },
+        .sink = download.sink(),
+    }, &storage);
+    try testing.expect(result == .response);
+    try testing.expectEqual(0, result.response.body.len);
+    var span: trace.Span = undefined;
+    try testing.expect(trace.pop(&fixture.worker.queue, &span));
+    var sent: ?i64 = null;
+    var received: ?i64 = null;
+    for (span.attributes[0..span.attribute_count]) |*attr| {
+        const key = attr.key[0..attr.key_len];
+        if (std.mem.eql(u8, key, "http.request.body.size")) sent = attr.integer;
+        if (std.mem.eql(u8, key, "http.response.body.size")) received = attr.integer;
+    }
+    try testing.expectEqual(@as(i64, @intCast(upload.bytes.len)), sent.?);
+    try testing.expectEqual(@as(i64, @intCast(download.bytes.len)), received.?);
+}
+
 test "client observation counts JWKS transport, status and document failures before recovery" {
     if (!options.metrics or !options.jwt) return error.SkipZigTest;
     const uz = support.public_api;

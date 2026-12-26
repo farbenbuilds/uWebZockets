@@ -23,6 +23,14 @@ pub const request_writer = @import("request.zig");
 pub const Method = types.Method;
 /// One borrowed request or response header field.
 pub const Header = types.Header;
+/// Synchronous read into the client's borrowed upload buffer.
+pub const BodyReadCallback = types.BodyReadCallback;
+/// Fixed-length upload producer.
+pub const BodySource = types.BodySource;
+/// Synchronous write of a decoded response prefix.
+pub const BodyWriteCallback = types.BodyWriteCallback;
+/// Bounded streaming destination for HTTP 200 bodies.
+pub const BodySink = types.BodySink;
 /// Borrowed request description.
 pub const Request = types.Request;
 /// TLS trust and server-name policy for one fetch.
@@ -305,6 +313,7 @@ fn setup_failure_kind(err: anyerror) FailureKind {
         error.InvalidHost,
         error.InvalidHeaderName,
         error.InvalidHeaderValue,
+        error.ConflictingBody,
         error.ReservedHeader,
         error.HeadTooLarge,
         => .protocol,
@@ -337,6 +346,7 @@ fn setup_failure_message(err: anyerror) []const u8 {
         error.AuthorityMismatch => "TLS server name differs from the HTTP authority",
         error.InvalidHeaderName => "invalid request header name",
         error.InvalidHeaderValue => "invalid request header value",
+        error.ConflictingBody => "request specifies both a body and a source",
         error.ReservedHeader => "request header is reserved by the builder",
         error.HeadTooLarge => "request head exceeds the client bound",
         else => "request setup failed",
