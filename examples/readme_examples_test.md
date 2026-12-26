@@ -110,6 +110,42 @@ Generation runs once at startup and nothing touches the disk.
 [tls](https://github.com/farbenbuilds/uWebZockets/wiki/tls) covers custom names, production PEM files, and
 the C ABI equivalents.
 
+## HTTPS authentication
+
+Build [auth_routes](auth_routes.zig) with both authentication features enabled.
+
+```sh
+zig build auth-example -Dsessions=true -Djwt=true
+```
+
+Set `UWZ_SESSION_KEY_HEX` to a new 32-byte key encoded as 64 hex digits.
+Set `UWZ_SESSION_NONCE_DIR` to an absolute path to a private, persistent
+directory shared by all workers issuing cookies with this key. Provision
+its nonce record once, before the first server start.
+
+```sh
+zig build auth_routes -Dsessions=true -Djwt=true -- --provision-nonce
+```
+
+Repeated provisioning fails with `AlreadyProvisioned`. Keep the record
+across restarts. If it is lost or rolled back, provision a new key.
+See [ADR 0023](../docs/adr/0023-sealed-sessions.md).
+
+For normal startup, also set `UWZ_JWT_KEY_HEX` to an independent 32-byte
+hex-encoded key, `UWZ_JWT_ISSUER` and `UWZ_JWT_AUDIENCE` to the expected
+claims, and `UWZ_TLS_CERT` and `UWZ_TLS_KEY` to the certificate and private
+key PEM paths. Run `./zig-out/bin/auth_routes`. It listens on
+`127.0.0.1:8443` unless `UWZ_HTTP_PORT` selects another port.
+
+`POST /login` exchanges an accepted HS256 bearer token for a sealed
+session. `GET /session` refreshes its idle time and returns the CSRF
+token for `POST /logout` in `X-CSRF-Token`. `GET /bearer` verifies the
+local token. `GET /jwks-bearer` requires `UWZ_JWKS_PEER` (numeric address),
+`UWZ_JWKS_AUTHORITY`, `UWZ_JWKS_PATH` and `UWZ_JWKS_CA`. The default JWKS
+port is 443. Bearer denials use a
+[challenge](https://www.rfc-editor.org/rfc/rfc6750.html#section-3)
+without exposing token contents.
+
 ## WebSocket pub/sub server
 
 Start the server:

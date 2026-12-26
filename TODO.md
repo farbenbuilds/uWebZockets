@@ -4153,14 +4153,17 @@ rate-limit metadata, rendered fragments, and idempotency data. The existing
 
 **Canonical tasks:** Section 13, M-1 and M-5. Summary:
 
-- [ ] Sealed-cookie sessions with AES-256-GCM and a keyring.
-- [ ] Bounded payload/cookie size; no request-path allocation.
-- [ ] `HttpOnly`, `Secure`, `SameSite`, `Path`, `Max-Age`, expiry.
-- [ ] Session fixation prevention and rotation on privilege change.
-- [ ] Optional store-backed sessions for revocation; stateless default.
-- [ ] CSRF token helper and constant-time comparison.
-- [ ] Tests for tamper, replay, expiry, rotation, size, and concurrent use.
-- [ ] Docs and login/logout examples.
+- [x] Sealed-cookie sessions with AES-256-GCM and a keyring.
+- [x] Bounded payload and cookie buffers with no request-path heap allocation.
+      [JSON field and byte limits](src/sessions/json.zig).
+- [x] `HttpOnly`, `Secure`, `SameSite`, `Path`, `Max-Age`, expiry.
+- [x] Session fixation prevention and rotation on privilege change.
+- [x] Optional [PostgreSQL revocation and idle refresh](tests/sql-test/session_postgres_tests.zig)
+      with stateless sessions by default.
+- [x] CSRF token helper and constant-time comparison.
+- [x] Tests for tamper, replay, expiry, rotation, size, and concurrent use.
+- [x] [Session decisions](docs/adr/0023-sealed-sessions.md) and
+      [login and logout routes](examples/auth_routes.zig).
 
 **Depends on:** FS-0, `uz.cookie`, `uz.crypto_subtle`.
 
@@ -4170,15 +4173,18 @@ rate-limit metadata, rendered fragments, and idempotency data. The existing
 
 **Canonical tasks:** Section 13, M-4 and M-5. Summary:
 
-- [ ] Strict compact JWT parsing; reject `none` and non-canonical base64url.
-- [ ] HS256, RS256, ES256, EdDSA; algorithm allowlist mandatory.
-- [ ] `exp`, `nbf`, `iat`, `iss`, `aud`, `sub`, `jti`; configurable skew.
-- [ ] Bounded token/header/claim sizes; borrowed claims for request lifetime.
-- [ ] Optional JWKS cache with TTL, unknown-`kid` refresh, and SSRF controls.
-- [ ] Constant-time comparison; zeroize secrets; no token logging.
-- [ ] Tests: vectors, alg confusion, expiry, audience/issuer, malformed,
-      oversized, rotation, missing key.
-- [ ] Docs and protected-route examples.
+- [x] Strict compact JWT parsing rejects `none` and non-canonical base64url.
+- [x] HS256, RS256/384/512, ES256/384 and EdDSA with a mandatory allowlist.
+- [x] `exp`, `nbf`, `iat`, `iss`, `aud`, `sub`, `jti` with configurable skew.
+- [x] Bounded tokens, headers and claims. Views borrow caller-owned storage.
+      `Claims.keep` copies registered claims for deferred work.
+- [x] Optional JWKS cache with TTL, unknown-`kid` refresh, and SSRF controls.
+- [x] Constant-time MAC comparison, key clearing and no token logging.
+- [x] [Verification tests](tests/app-test/jwt_tests.zig) cover vectors, algorithm
+      confusion, expiry, audience, issuer, malformed and oversized input.
+      [HTTPS tests](tests/transport-test/client_tests.zig) cover rotation and key misses.
+- [x] [Verification decisions](docs/adr/0024-jwt-verification.md) and
+      [protected routes](examples/auth_routes.zig).
 
 **Depends on:** FS-0, `uz.crypto_subtle`/BoringSSL, optional `uz.client` for
 JWKS.
@@ -4351,7 +4357,7 @@ change that lands the module.
       schedules with at-least-once documentation.
 - [ ] `uz.memory_cache` is fixed-capacity, evicting, TTL-aware, and
       allocation-free after init.
-- [ ] `uz.sessions` and `uz.jwt` pass tamper, replay, and algorithm-confusion
+- [x] `uz.sessions` and `uz.jwt` pass tamper, replay, and algorithm-confusion
       suites.
 - [ ] `uz.proto` passes canonical vectors and backs gRPC and OTLP.
 - [ ] `uz.metrics` and `uz.trace` are integrated, redacted, bounded, and
@@ -6384,8 +6390,8 @@ Design summary:
   choose the verifier from the token header alone.
 - Claims: exp, nbf, iat, iss, aud, sub, jti; configurable skew and required
   claims; duplicate keys rejected.
-- Bounded token/header/claim sizes; claims borrow the token for request
-  lifetime; `.keep()` for deferred use.
+- Bounded token, header and claim sizes. Views borrow verification scratch.
+  `Claims.keep` copies registered fields for deferred use.
 - Optional JWKS service: bounded cache, `kid` lookup, unknown-key refresh with
   rate limit, TTL, TLS verification, SSRF controls.
 - Constant-time comparisons; zeroize secrets; never log a token or key.
@@ -6987,8 +6993,8 @@ Create these as decisions land. Keep them short and link the evidence.
 | 0020 | S3 module: SigV4, streaming, multipart, presigned URLs, SSRF policy | FS-2 |
 | 0021 | Jobs module: SQL queue, leases, retries, schedules, at-least-once | FS-3 |
 | 0022 | In-process cache: fixed capacity, eviction, TTL, per-worker isolation | FS-4 |
-| 0023 | Sessions: sealed cookies, key rotation, fixation, revocation | FS-5 |
-| 0024 | JWT: algorithm allowlist, claims, JWKS, key zeroization | FS-6 |
+| [0023](docs/adr/0023-sealed-sessions.md) | Sealed cookies, key rotation, fixation and revocation | FS-5 |
+| [0024](docs/adr/0024-jwt-verification.md) | JWT algorithm allowlist, claims, JWKS and key zeroization | FS-6 |
 | 0025 | Proto: shared wire codec, gRPC, OTLP, unknown fields | FS-7 |
 | 0026 | Metrics and tracing: cardinality, redaction, OTLP export | FS-8, FS-9 |
 | 0027 | Module integration, recipes, and release surface | FS-10 |
@@ -7410,14 +7416,15 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [x] Sessions reuse the existing cookie parser and formatter. The HTTP
       middleware retains its public entry points.
 - [x] Sessions (M-1) seal, rotate, expire, and reject tampering. PostgreSQL
-      rejects revoked copies across workers and after restart. The stateless
+      rejects revoked copies across workers and after restart, and refresh
+      checks expiry again after SQL admission. The stateless
       fixture retains valid copies through the documented replay window.
       [Sealed cookies](tests/app-test/sessions_tests.zig) and
       [PostgreSQL routes](tests/sql-test/session_postgres_tests.zig).
 - [x] Rate limiter (M-2) keeps exact-oldest eviction and bounded work.
       CORS and security headers (M-3) emit the configured policies.
       [Middleware tests](tests/http-test/middleware_tests.zig).
-- [x] JWT (M-4) verifies HS256, RS256, ES256, and EdDSA with an algorithm
+- [x] JWT (M-4) verifies HS256, RS256/384/512, ES256/384 and EdDSA with an algorithm
       allowlist. The bounded JWKS cache verifies TLS, limits refresh, and
       expires keys after failed refresh. [JWT tests](tests/app-test/jwt_tests.zig)
       and [client tests](tests/transport-test/client_tests.zig).
@@ -7425,9 +7432,10 @@ migrated Autobahn verification while preserving the 517-case baseline.
       and local and JWKS-backed bearer routes.
       [Example](examples/auth_routes.zig) and
       [production-stack auth fixture](tests/app-test/auth_routes_tests.zig).
-- [x] The authentication code clears owned key material and caller-owned
-      scratch and excludes credentials from diagnostics. Downstream runtime and
-      symbol checks cover all five feature combinations.
+- [x] Authentication clears owned key material and verification scratch on
+      failure. Callers clear successful views after use. The HTTPS example
+      checks credential redaction. Six downstream configurations include
+      both features enabled but unused.
       [Package gate](scripts/check_auth_feature_gates.sh).
 
 ### v2.8.0 checklist (`uz.metrics` and `uz.trace`)

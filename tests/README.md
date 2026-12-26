@@ -14,10 +14,10 @@ directories. Production code under `src/` never imports anything from here.
 | `http2-test/` | HTTP/2 frames, HPACK, server sessions, HTTP/2 file streaming. |
 | `ws-test/` | RFC 6455 framing and bleeding-edge WebSocket integration. |
 | `quic-test/` | QUIC, UDP, HTTP/3, and WebTransport suites. |
-| `sql-test/` | PostgreSQL, SQLite, wire codecs, migrations, runtime, and metrics. |
+| `sql-test/` | PostgreSQL, SQLite, session revocation, wire codecs, migrations, runtime, and metrics. |
 | `observability-test/` | Prometheus metrics, terminal dev log, file watchers. |
-| `app-test/` | Framework, router, RPC, configuration, module services. |
-| `transport-test/` | Client, TLS, and TLS echo. |
+| `app-test/` | Framework, router, RPC, configuration, module services, sealed sessions, JWTs and authentication routes. |
+| `transport-test/` | Client, TLS, HTTPS key rotation and TLS echo. |
 | `ffi-test/` | C ABI and C consumer suites. |
 | `protocol-test/` | Optional Protobuf and gRPC suites. |
 | `fuzz-test/` | Smith corpus harness and the root of the fuzz steps. |
@@ -65,8 +65,16 @@ Fixtures stay outside the category tree: `autobahn/`, `h1spec/`, `c_api/`,
   suite.
 - `zig build fuzz`, `zig build sql-fuzz`, `zig build udp-fuzz`, and
   `zig build sqlite-fuzz` run the Smith corpus and the dedicated fuzz steps.
-- Optional features: `-Dproto=true`, `-Dgrpc=true`, `-Dsql=true`,
-  `-Dsqlite=true`.
+- `zig build test -Dsessions=true -Djwt=true` includes authentication
+  routes and the HTTPS JWKS fixture. `sh scripts/test_sql.sh -Dsessions=true`
+  adds live PostgreSQL revocation and idle refresh tests.
+- `sh scripts/check_auth_feature_gates.sh` checks symbols in six downstream
+  builds and runs the HTTPS example with temporary credentials. The example
+  check needs OpenSSL, curl and loopback access.
+  `zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1`
+  exercises the compact JWT and session envelope parsers.
+- Other optional features include `-Dproto=true`, `-Dgrpc=true`, `-Dsql=true`
+  and `-Dsqlite=true`.
 
 ## Packaging
 

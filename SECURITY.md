@@ -64,17 +64,29 @@ upstream BoringSSL allocates record buffers during queries. The measured
 [audit](benchmarks/results/sql_tls_allocation_v1/2026_11_11/README.md) does not
 approve an exception or establish every post-handshake allocation boundary.
 
-Optional sessions use AES-256-GCM with authenticated key IDs and a durable
-per-key nonce epoch. Stateless cookies copied before logout remain valid up
-to their idle or absolute deadline or key retirement. Enable shared PostgreSQL
-revocation and require authoritative admission for routes that need immediate
-invalidation. Session and CSRF data require TLS in production.
+`uz.cookie.sign` authenticates a readable cookie value with HMAC-SHA256.
+The application supplies its lifetime and any revocation policy.
+
+`uz.sessions` encrypts and authenticates the session identity, deadlines,
+CSRF secret, and application payload. It uses AES-256-GCM with authenticated
+key IDs and a durable per-key nonce epoch. Stateless cookies copied before
+logout remain valid until idle expiry, absolute expiry, or key retirement.
+Enable shared PostgreSQL revocation and require authoritative admission for
+routes that need immediate invalidation. The PostgreSQL `.refresh` action
+requires the session CSRF token and checks the original idle and absolute
+deadlines again after admission. Session and CSRF data require TLS in production.
 [Session security and deployment](https://github.com/farbenbuilds/uWebZockets/wiki/sessions)
 
-Optional JWT verification requires algorithm-bound keys and an explicit
+`uz.jwt` verifies signed compact JWTs. Anyone holding the token can read
+its claims. Keep secrets out of those claims and keep bearer tokens out
+of logs. Verification requires algorithm-bound keys and an explicit
 allowlist. Deployments configure issuer, audience, and required claims for
 their application. JWKS refresh contacts the configured numeric peer over
 verified HTTPS and uses the configured authority for both Host and TLS.
+Verification clears scratch on failure. After success, clear the scratch
+and any `Claims.keep` copies when their last user finishes.
+Clearing a session cookie leaves a separately issued bearer token valid
+under its own verification policy.
 [JWT verification and JWKS](https://github.com/farbenbuilds/uWebZockets/wiki/jwt)
 
 Mutual TLS (`init_https_mtls`) verifies client chains against the caller's CA

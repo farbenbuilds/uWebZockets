@@ -8,10 +8,15 @@ uses Semantic Versioning.
 ### Added
 
 - `-Dsessions=true` enables sealed session cookies, worker-local key rotation,
-  expiry, and session-bound CSRF tokens. `-Dsql=true` also enables the
-  PostgreSQL adapter for shared revocation.
-- `-Djwt=true` enables JWT verification with an explicit algorithm allowlist
-  and an optional worker-local HTTPS JWKS cache.
+  expiry, session-bound CSRF tokens, and a bounded JSON payload codec.
+  `-Dsql=true` also enables PostgreSQL revocation and CSRF-checked idle
+  refresh after authoritative admission.
+- `-Djwt=true` enables HS256, RS256, RS384, RS512, ES256, ES384, and
+  Ed25519 JWT verification with an explicit algorithm allowlist and an
+  optional worker-local HTTPS JWKS cache for public keys. `Claims.keep`
+  copies registered claims into caller buffers for deferred use.
+- `zig build auth-example -Dsessions=true -Djwt=true` installs the HTTPS
+  example. The `auth_routes` run step accepts `-- --provision-nonce`.
 
 ### Changed
 
@@ -20,6 +25,14 @@ uses Semantic Versioning.
   methods, credentials, and headers before sending preflight responses.
 - HTTP clients can configure a DNS authority for `Host` and TLS verification
   while connecting to a numeric TCP peer.
+
+### Fixed
+
+- Local and JWKS verification clear decode storage on every failure.
+- The example sends a Bearer challenge on rejected bearer requests.
+- Rate limiters preserve fractional credit, discard excess time at a full
+  burst and keep occupied slots distinct from a zero clock reading. A full
+  probe table breaks ties by lowest index.
 
 ## [2.6.0] - Unreleased
 

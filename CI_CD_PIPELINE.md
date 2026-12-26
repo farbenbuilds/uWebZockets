@@ -139,6 +139,20 @@ also runs `zig build udp-fuzz --fuzz=100K -Doptimize=safe`, so ancillary
 metadata receives its own coverage run rather than only seed execution in
 the combined test binary.
 
+### Authentication gates
+
+`zig build test-unit -Dsessions=true -Djwt=true` runs the authentication
+fixtures. The sanitizer job runs the full suite with both flags enabled.
+`scripts/test_sql.sh -Dsessions=true` covers PostgreSQL-backed logout,
+rotation, and idle refresh across workers.
+
+`sh scripts/check_auth_feature_gates.sh` checks disabled, unused, session-only,
+JWT-only, combined and PostgreSQL session consumers. It also provisions a
+temporary nonce record, checks repeat provisioning and invalid arguments,
+then starts the installed example. A certificate-verified loopback request
+checks the bearer challenge and verifies that synthetic credentials stay
+out of the rejection and server logs.
+
 ### Protobuf and gRPC gates
 
 `zig build test-proto test-grpc` runs canonical wire vectors, bounded parser
