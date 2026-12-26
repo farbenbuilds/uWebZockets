@@ -134,8 +134,13 @@ different systems into one ratio.
 
 ## Reproduction
 
+Use the same pinned `h2load` as the matrix workflow so that successful
+requests and HTTP status counts cover the same measurement window.
+
 ```sh
 # In the checkout under test, inside the pinned Nix shell:
+generator=$(nix build --impure --no-link --print-out-paths --expr '(import ./scripts/h2_load/default.nix).out')
+export PATH="$generator/bin:$PATH"
 zig build -Doptimize=fast
 
 export SSL_CERT_FILE=/path/to/local-ca.pem
@@ -148,7 +153,7 @@ scripts/benchmark_h2_tls.sh tls_cluster ./zig-out/bin/tls_cluster \
     /tmp/h2-results https://127.0.0.1:8443/
 ```
 
-On macOS, use Zig 0.17.1, `h2load` from nghttp2 1.69.0 or newer, `curl`,
+On macOS, use Zig 0.17.1, the pinned `h2load`, `curl`,
 `lsof`, and a local CA-signed PEM certificate with `SSL_CERT_FILE` set to that
 CA. On Linux, provide `ss` (iproute2) or `lsof` so the runner can verify the
 listener owner. The runner records the native backend and available CPU
@@ -208,8 +213,10 @@ output path outside the checkout. The wrapper generates a temporary local CA
 and leaf for loopback and removes the private keys on exit.
 
 ```sh
+generator=$(nix build --impure --no-link --print-out-paths --expr '(import ./scripts/h2_load/default.nix).out')
+export PATH="$generator/bin:$PATH"
 nix develop "path:." -c nix shell --no-update-lock-file --inputs-from "path:." \
-  nixpkgs#nghttp2 nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
+  nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
   -c sh scripts/run_h2_matrix.sh /tmp/h2-pair
 ```
 
