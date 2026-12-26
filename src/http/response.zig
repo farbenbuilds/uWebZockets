@@ -190,8 +190,41 @@ pub fn write_http1_parts(
     body: []const u8,
 ) !void {
     if (!conn.draining) return tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n", body });
-    var head = response_fields.ClosingHead{};
-    try tcp_file.write_data_parts(conn, try head.collect(framing, pending, headers, body));
+    if (conn.closing or conn.close_when_drained) return error.ConnectionClosed;
+    var parts = response_fields.ResponseParts{
+        .current = framing,
+        .pending = pending,
+        .headers = headers,
+        .body = body,
+        .draining = true,
+    };
+    const length = try parts.measure(conn.write_queue.len);
+    if (conn.ssl != null) return write_closing_tls(conn, &parts, length);
+
+    try tcp_file.preflight_plain_write(conn, length);
+    const tail = (conn.write_head + conn.write_len) % conn.write_queue.len;
+    const first = @min(length, conn.write_queue.len - tail);
+    parts.fill(conn.write_queue[tail..][0..first]);
+    parts.fill(conn.write_queue[0 .. length - first]);
+    tcp_file.commit_plain_write(conn, length);
+}
+
+// Keep the record scratch off the ordinary response path. Coalescing makes
+// admission depend on the filtered bytes even for many short fields.
+noinline fn write_closing_tls(
+    conn: *TcpConnection,
+    parts: *response_fields.ResponseParts,
+    length: usize,
+) !void {
+    var record: [tcp.tls_plaintext_record_capacity]u8 = undefined;
+    try conn.preflight_tls_write(length, @divCeil(length, record.len));
+    var remaining = length;
+    while (remaining != 0) {
+        const chunk = record[0..@min(record.len, remaining)];
+        parts.fill(chunk);
+        try conn.write_preflighted_tls_parts(&.{chunk}, .standard);
+        remaining -= chunk.len;
+    }
 }
 
 /// Renders a prevalidated async response directly into an empty plaintext ring.
@@ -212,15 +245,11 @@ pub fn write_http1_rendered(
     // against the first body byte so the rendered body never moves.
     var framing_buffer: [128]u8 = undefined;
     const largest_head = try http_status.format_http1_framing(&framing_buffer, status, std.math.maxInt(usize));
-    var head = response_fields.ClosingHead{};
-    const fields = if (conn.draining)
-        try head.collect("", "", headers, "")
-    else
-        &[_][]const u8{ headers, "\r\n" };
-    var fields_len: usize = 0;
-    for (fields) |part| fields_len += part.len;
-    if (fields_len > conn.write_queue.len or largest_head.len > conn.write_queue.len - fields_len) return error.WouldBlock;
+    if (largest_head.len > conn.write_queue.len) return error.WouldBlock;
+    var fields = response_fields.ResponseParts{ .headers = headers, .draining = conn.draining };
+    const fields_len = try fields.measure(conn.write_queue.len - largest_head.len);
     const body_start = largest_head.len + fields_len;
+    fields.fill(conn.write_queue[largest_head.len..body_start]);
     const body_length = length: {
         if (conn.suppress_response_body) {
             var discard_buffer: [64]u8 = undefined;
@@ -237,11 +266,6 @@ pub fn write_http1_rendered(
     const header_start = body_start - (framing.len + fields_len);
     const head_length = body_start - header_start;
     @memcpy(conn.write_queue[header_start..][0..framing.len], framing);
-    var offset = header_start + framing.len;
-    for (fields) |part| {
-        @memcpy(conn.write_queue[offset..][0..part.len], part);
-        offset += part.len;
-    }
     conn.write_head = header_start;
     const sent_length = if (conn.suppress_response_body) 0 else body_length;
     conn.set_write_len(head_length + sent_length);

@@ -65,7 +65,7 @@ pub const accept_retry_max_ms: u64 = 1000;
 pub const accept_failure_grace: u8 = 1;
 
 const tls_bio_capacity = 32 * 1024;
-const tls_plaintext_record_capacity = 16 * 1024;
+pub const tls_plaintext_record_capacity = 16 * 1024;
 const tls_record_overhead = 64;
 /// HTTP/2 session type sized for one TCP connection's stream capacity.
 pub const Http2Session = http2_server.server_session(max_http2_streams);
@@ -2554,10 +2554,27 @@ pub const TcpConnection = struct {
         }
     }
 
-    pub fn write_tls_parts(self: *TcpConnection, parts: []const []const u8, mode: tcp_file.WriteMode) !void {
-        const ssl = self.ssl orelse return error.TlsUnavailable;
+    /// Reserve the whole response before emitting the first TLS record, even
+    /// when the fields need several passes through bounded scratch.
+    pub fn preflight_tls_write(self: *TcpConnection, plain_len: usize, record_count: usize) !void {
         const network_bio = self.network_bio orelse return error.TlsUnavailable;
+        if (plain_len > self.write_queue.len) return error.WouldBlock;
+        const pending: usize = @intCast(c.BIO_ctrl_pending(network_bio));
+        if (record_count > self.write_queue.len / tls_record_overhead) return error.WouldBlock;
+        const overhead = tls_record_overhead * record_count;
+        if (overhead > self.write_queue.len - plain_len) return error.WouldBlock;
+        const required = plain_len + overhead;
+        if (pending > self.write_queue.len - required) return error.WouldBlock;
+        if (self.write_batch_depth != 0 and
+            required + pending > self.write_queue.len - self.write_len)
+        {
+            tcp_file.flush_batched(self);
+            if (self.closing) return error.ConnectionClosed;
+        }
+        if (required + pending > self.write_queue.len - self.write_len) return error.WouldBlock;
+    }
 
+    pub fn write_tls_parts(self: *TcpConnection, parts: []const []const u8, mode: tcp_file.WriteMode) !void {
         var plain_len: usize = 0;
         var record_count: usize = 0;
         for (parts) |part| {
@@ -2589,20 +2606,14 @@ pub const TcpConnection = struct {
             record_count = 1;
         }
 
-        const pending: usize = @intCast(c.BIO_ctrl_pending(network_bio));
-        if (record_count > self.write_queue.len / tls_record_overhead) return error.WouldBlock;
-        const overhead = tls_record_overhead * record_count;
-        if (overhead > self.write_queue.len - plain_len) return error.WouldBlock;
-        const required = plain_len + overhead;
-        if (pending > self.write_queue.len - required) return error.WouldBlock;
-        if (self.write_batch_depth != 0 and
-            required + pending > self.write_queue.len - self.write_len)
-        {
-            tcp_file.flush_batched(self);
-            if (self.closing) return error.ConnectionClosed;
-        }
-        if (required + pending > self.write_queue.len - self.write_len) return error.WouldBlock;
+        try self.preflight_tls_write(plain_len, record_count);
+        try self.write_preflighted_tls_parts(record_parts, mode);
+    }
 
+    /// Emit records from one reservation. Only call after preflighting the
+    /// aggregate length and record count, before returning to the event loop.
+    pub fn write_preflighted_tls_parts(self: *TcpConnection, record_parts: []const []const u8, mode: tcp_file.WriteMode) !void {
+        const ssl = self.ssl orelse return error.TlsUnavailable;
         for (record_parts) |part| {
             var offset: usize = 0;
             while (offset < part.len) {

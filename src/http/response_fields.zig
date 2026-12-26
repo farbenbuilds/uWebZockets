@@ -1,47 +1,68 @@
 const std = @import("std");
 
-/// Borrow runs of validated fields between conflicting persistence directives.
-/// Only a shutdown response needs this scatter list. The limit applies to
-/// alternating runs, independent of the byte length or ordinary field count.
-pub const ClosingHead = struct {
-    parts: [32][]const u8 = undefined,
-    count: usize = 0,
+/// Borrow validated HTTP/1 fields through admission and copying. During drain,
+/// replace persistence directives with one close option (RFC 9112 section 9.6).
+pub const ResponseParts = struct {
+    /// Framing initially, then the remainder of a part split across windows.
+    current: []const u8 = "",
+    pending: []const u8 = "",
+    headers: []const u8,
+    body: []const u8 = "",
+    draining: bool,
+    fields_ended: bool = false,
 
-    pub fn collect(
-        self: *ClosingHead,
-        framing: []const u8,
-        pending: []const u8,
-        headers: []const u8,
-        body: []const u8,
-    ) ![]const []const u8 {
-        self.count = 0;
-        try self.append(framing);
-        try self.keep_fields(pending);
-        try self.keep_fields(headers);
-        try self.append("Connection: close\r\n\r\n");
-        try self.append(body);
-        return self.parts[0..self.count];
-    }
-
-    fn keep_fields(self: *ClosingHead, block: []const u8) !void {
-        var start: usize = 0;
-        var lines = std.mem.splitSequence(u8, block, "\r\n");
-        while (lines.next()) |line| {
-            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-            const name = line[0..colon];
-            if (!std.ascii.eqlIgnoreCase(name, "Connection") and !std.ascii.eqlIgnoreCase(name, "Keep-Alive")) continue;
-            const offset = @intFromPtr(line.ptr) - @intFromPtr(block.ptr);
-            try self.append(block[start..offset]);
-            start = offset + line.len + 2;
+    pub fn measure(parts: ResponseParts, capacity: usize) error{WouldBlock}!usize {
+        var cursor = parts;
+        var length: usize = 0;
+        while (cursor.next()) |part| {
+            if (part.len > capacity - length) return error.WouldBlock;
+            length += part.len;
         }
-        try self.append(block[start..]);
+        return length;
     }
 
-    fn append(self: *ClosingHead, part: []const u8) !void {
-        if (part.len == 0) return;
-        if (self.count == self.parts.len) return error.BufferOverflow;
-        self.parts[self.count] = part;
-        self.count += 1;
+    /// Copy one already measured window, retaining a split field or body suffix.
+    pub fn fill(parts: *ResponseParts, window: []u8) void {
+        var offset: usize = 0;
+        while (offset < window.len) {
+            const part = parts.next().?;
+            const count = @min(part.len, window.len - offset);
+            @memcpy(window[offset..][0..count], part[0..count]);
+            parts.current = part[count..];
+            offset += count;
+        }
+    }
+
+    fn next(parts: *ResponseParts) ?[]const u8 {
+        if (parts.current.len != 0) return take(&parts.current);
+        if (next_field(&parts.pending, parts.draining)) |field| return field;
+        if (next_field(&parts.headers, parts.draining)) |field| return field;
+        if (!parts.fields_ended) {
+            parts.fields_ended = true;
+            return if (parts.draining) "Connection: close\r\n\r\n" else "\r\n";
+        }
+        if (parts.body.len != 0) return take(&parts.body);
+        return null;
+    }
+
+    fn next_field(block: *[]const u8, draining: bool) ?[]const u8 {
+        if (block.len == 0) return null;
+        if (!draining) return take(block);
+        while (block.len != 0) {
+            const end = std.mem.indexOf(u8, block.*, "\r\n").? + 2;
+            const field = block.*[0..end];
+            block.* = block.*[end..];
+            const name = std.mem.sliceTo(field, ':');
+            if (std.ascii.eqlIgnoreCase(name, "Connection")) continue;
+            if (std.ascii.eqlIgnoreCase(name, "Keep-Alive")) continue;
+            return field;
+        }
+        return null;
+    }
+
+    fn take(part: *[]const u8) []const u8 {
+        defer part.* = "";
+        return part.*;
     }
 };
 

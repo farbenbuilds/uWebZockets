@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const c = @import("c");
 const xev = @import("xev");
 const tcp = @import("tcp.zig");
 const TcpConnection = tcp.TcpConnection;
@@ -12,6 +13,24 @@ const direct_iovec_capacity = 8;
 /// SSE can flush a ready TLS record immediately when the socket queue is empty.
 pub const WriteMode = enum { standard, sse };
 
+/// Reserve a complete plaintext write before any part reaches the ring.
+pub fn preflight_plain_write(conn: *TcpConnection, total_len: usize) !void {
+    if (total_len > conn.write_queue.len) return error.WouldBlock;
+    // A pipelined batch can exceed the ring even when each response fits.
+    if (conn.write_batch_depth != 0 and total_len > conn.write_queue.len - conn.write_len) {
+        flush_batched(conn);
+        if (conn.closing) return error.ConnectionClosed;
+    }
+    if (total_len > conn.write_queue.len - conn.write_len) return error.WouldBlock;
+}
+
+/// Publish a fully populated reservation to the socket writer.
+pub fn commit_plain_write(conn: *TcpConnection, total_len: usize) void {
+    conn.set_write_len(conn.write_len + total_len);
+    if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
+    if (conn.write_batch_depth == 0) conn.start_write();
+}
+
 pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8, mode: WriteMode) !void {
     if (conn.closing) return error.ConnectionClosed;
 
@@ -22,15 +41,7 @@ pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8, mode
     }
     if (total_len == 0) return;
 
-    // A pipelined batch can exceed the ring even when every individual
-    // response fits. Drain the accumulated batch with one direct write before
-    // rejecting the next response, so response amplification cannot turn a
-    // valid pipeline into a mid-stream disconnect.
-    if (conn.write_batch_depth != 0 and total_len > conn.write_queue.len - conn.write_len) {
-        flush_batched(conn);
-        if (conn.closing) return error.ConnectionClosed;
-    }
-    if (total_len > conn.write_queue.len - conn.write_len) return error.WouldBlock;
+    try preflight_plain_write(conn, total_len);
 
     if (comptime builtin.os.tag == .linux) {
         if ((conn.ssl == null or mode == .sse) and conn.write_batch_depth == 0 and
@@ -47,9 +58,7 @@ pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8, mode
     const tail = (conn.write_head + conn.write_len) % conn.write_queue.len;
     _ = tcp.copy_parts_to_ring(conn.write_queue, tail, parts);
 
-    conn.set_write_len(conn.write_len + total_len);
-    if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
-    if (conn.write_batch_depth == 0) conn.start_write();
+    commit_plain_write(conn, total_len);
 }
 
 /// Sends the parts with one nonblocking `sendmsg` while the ring is empty.
@@ -121,6 +130,13 @@ fn try_direct_flush(conn: *TcpConnection) bool {
     // A producer expects the write completion to pull its next chunk.
     if (conn.stream_producer != null) return false;
     if (conn.closing or conn.is_writing or conn.write_len == 0) return false;
+    // A full ring can leave TLS records in the BIO. Only a write completion
+    // refills the ring before close_when_drained retires the connection.
+    if (conn.write_len == conn.write_queue.len) {
+        if (conn.network_bio) |bio| {
+            if (c.BIO_ctrl_pending(bio) != 0) return false;
+        }
+    }
 
     const head = conn.write_head;
     const first_len = @min(conn.write_len, conn.write_queue.len - head);

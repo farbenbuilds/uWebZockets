@@ -417,6 +417,77 @@ fn drive_handshake_pair(pair: MemoryPair) !HandshakePairOutcome {
     return outcome;
 }
 
+test "tls: draining reserves every record before writing alternating HTTP1 fields" {
+    const io = std.testing.io;
+    var server = try tls.TlsContext.init_ephemeral(.{});
+    defer server.deinit();
+    const client = try create_socket_client_context();
+    defer c.SSL_CTX_free(client);
+    const headers = support.repeat_fixture("X: y\r\nKeep-Alive: timeout=1\r\n", 64);
+    const body = support.repeat_fixture("0123456789abcdef", 1024);
+    const expected = "HTTP/1.1 200 OK\r\nContent-Length: 16384\r\n" ++
+        support.repeat_fixture("X: y\r\n", 64) ++ "Connection: close\r\n\r\n" ++ body;
+    var queue: [expected.len + 256]u8 = undefined;
+    var loop = try support.loop.init();
+    defer support.loop.deinit(&loop);
+    const sockets = try loopback.pair();
+    defer loopback.close(sockets.client);
+    var conn = tcp.TcpConnection{
+        .socket = @import("xev").TCP.initFd(sockets.peer),
+        .io = io,
+        .loop = loop.get_xev_loop(),
+        .write_queue = queue[0..expected.len],
+        .write_batch_depth = 1,
+        .draining = true,
+    };
+    defer {
+        tcp.close_connection(&conn);
+        loop.xev_loop.run(.until_done) catch @panic("TLS fixture failed to drain");
+    }
+    try set_cluster_client_timeout(sockets.client);
+    try conn.init_tls(server.ctx);
+    const endpoint = c.SSL_new(client) orelse return error.SslCreationFailed;
+    defer c.SSL_free(endpoint);
+    c.SSL_set_connect_state(endpoint);
+    const bio = try attach_client_bio(endpoint);
+    defer _ = c.BIO_free(bio);
+    const network = conn.network_bio.?;
+    const outcome = try drive_handshake_pair(.{
+        .server = .{ .ssl = conn.ssl.?, .incoming = network, .outgoing = network },
+        .client = .{ .ssl = endpoint, .incoming = bio, .outgoing = bio },
+    });
+    try std.testing.expectEqual(HandshakeOutcome.complete, outcome.server);
+    try std.testing.expectEqual(HandshakeOutcome.complete, outcome.client);
+    conn.is_tls_handshake_done = true;
+    var output = support.Response{ .target = .{ .tcp = &conn } };
+    // Only the first encrypted record would fit. A retry must start at byte zero.
+    try std.testing.expectError(error.WouldBlock, output.end_with_headers("200 OK", headers, body));
+    try std.testing.expectEqual(0, conn.write_len);
+    try std.testing.expectEqual(0, c.BIO_ctrl_pending(network));
+    try std.testing.expect(!output.is_started());
+
+    conn.write_queue = &queue;
+    try output.end_with_headers("200 OK", headers, body);
+    try std.testing.expect(conn.close_when_drained);
+    // BoringSSL defers session tickets to the first TCP write. The final
+    // ciphertext stays in the paired BIO until a write completion frees space.
+    try std.testing.expect(c.BIO_ctrl_pending(network) != 0);
+    conn.end_write_batch();
+    try loop.xev_loop.run(.until_done);
+    try std.testing.expect(conn.close_complete);
+    var plaintext: [16 * 1024]u8 = undefined;
+    var offset: usize = 0;
+    while (offset < expected.len) {
+        const count = try read_socket_application(io, sockets.client, endpoint, bio, &plaintext);
+        try std.testing.expect(count != 0);
+        try std.testing.expect(count <= expected.len - offset);
+        try std.testing.expectEqualStrings(expected[offset..][0..count], plaintext[0..count]);
+        offset += count;
+    }
+    const eof = try read_socket_application(io, sockets.client, endpoint, bio, &plaintext);
+    try std.testing.expectEqual(0, eof);
+}
+
 test "tls: HTTP1 streaming pattern matrix encrypts bounded chunks through memory BIOs" {
     var server_context = try tls.TlsContext.init_ephemeral(.{});
     defer server_context.deinit();
