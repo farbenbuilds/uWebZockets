@@ -22,6 +22,7 @@ pub const Claims = claims.Claims;
 pub const Audience = claims.Audience;
 pub const Policy = claims.Policy;
 pub const RequiredClaims = claims.RequiredClaims;
+pub const max_audiences = claims.max_audiences;
 
 /// Maximum decoded protected-header length.
 pub const max_header_bytes = 512;

@@ -270,6 +270,53 @@ test "JWT enforces issuer, audience, subject, clock skew and required claims" {
     try testing.expectEqualStrings("b", (try jwt.verify(jwt.Claims, without_jti, options)).aud.?.single);
 }
 
+test "JWT keeps registered claims and audience entries after decode storage is released" {
+    const secret: [32]u8 = @splat(0x42);
+    var keys = [_]jwt.Key{.{ .material = try jwt.hs256_key(&secret) }};
+    defer keys[0].material.clear();
+    var storage: jwt.Storage = undefined;
+    var buffer: [512]u8 = undefined;
+    const payload =
+        \\{"iss":"a\u0062","aud":["one","tw\u006f","one"],"sub":"x","jti":"y","iat":1,"nbf":2,"exp":3}
+    ;
+    const token = sign_hs256(&buffer, &secret, "{\"alg\":\"HS256\"}", payload);
+    const claims = try jwt.verify(jwt.Claims, token, .{
+        .algorithms = &.{.hs256},
+        .keys = &keys,
+        .storage = &storage,
+        .policy = .{ .now = 2, .audience = "two" },
+    });
+    var audiences: [3][]const u8 = @splat("untouched");
+    var bytes: [13]u8 = @splat(0xa5);
+    try testing.expectError(error.CapacityExceeded, claims.keep(audiences[0..2], &bytes));
+    try testing.expectError(error.CapacityExceeded, claims.keep(&audiences, bytes[0..12]));
+    try testing.expect(std.mem.allEqual(u8, &bytes, 0xa5));
+    for (audiences) |entry| try testing.expectEqualStrings("untouched", entry);
+    const kept = try claims.keep(&audiences, &bytes);
+    storage.clear();
+    @memset(&buffer, 0);
+    try testing.expectEqualDeep(jwt.Claims{
+        .iss = "ab",
+        .aud = .{ .multiple = &.{ "one", "two", "one" } },
+        .sub = "x",
+        .jti = "y",
+        .iat = 1,
+        .nbf = 2,
+        .exp = 3,
+    }, kept);
+}
+
+test "JWT keep preserves single audiences, empty strings and absent claims without extra storage" {
+    var input = "abc".*;
+    const claims: jwt.Claims = .{ .aud = .{ .single = &input }, .sub = "", .exp = 12 };
+    var bytes: [3]u8 = undefined;
+    const kept = try claims.keep(&.{}, &bytes);
+    @memset(&input, 0);
+    try testing.expectEqualDeep(jwt.Claims{ .aud = .{ .single = "abc" }, .sub = "", .exp = 12 }, kept);
+    const only_exp: jwt.Claims = .{ .exp = 100 };
+    try testing.expectEqualDeep(only_exp, try only_exp.keep(&.{}, &.{}));
+}
+
 test "JWT rejects unsupported or misconfigured algorithms and ambiguous keys" {
     var secret: [64]u8 = undefined;
     try base64.Decoder.decode(&secret, vector_secret);

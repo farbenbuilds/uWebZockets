@@ -1,6 +1,9 @@
 //! Registered JWT claim extraction and policy evaluation.
 const std = @import("std");
 
+/// Maximum number of entries in a registered audience array.
+pub const max_audiences = 16;
+
 /// RFC 7519 permits either one audience string or an array of strings.
 pub const Audience = union(enum) {
     single: []const u8,
@@ -16,6 +19,46 @@ pub const Claims = struct {
     exp: ?i64 = null,
     nbf: ?i64 = null,
     iat: ?i64 = null,
+
+    /// Copies registered claims for deferred use. Supply distinct storage for
+    /// audience array entries and all string bytes. Neither buffer may overlap
+    /// the input. Insufficient space leaves both buffers untouched.
+    pub fn keep(self: Claims, audiences: [][]const u8, bytes: []u8) error{CapacityExceeded}!Claims {
+        var needed: usize = 0;
+        for ([_]?[]const u8{ self.iss, self.sub, self.jti }) |field| {
+            if (field) |value| needed +|= value.len;
+        }
+        if (self.aud) |aud| switch (aud) {
+            .single => |value| needed +|= value.len,
+            .multiple => |values| {
+                if (values.len > max_audiences or values.len > audiences.len) return error.CapacityExceeded;
+                for (values) |value| needed +|= value.len;
+            },
+        };
+        if (needed > bytes.len) return error.CapacityExceeded;
+
+        var result = self;
+        var free = bytes;
+        if (self.iss) |value| result.iss = copy_string(&free, value);
+        if (self.sub) |value| result.sub = copy_string(&free, value);
+        if (self.jti) |value| result.jti = copy_string(&free, value);
+        if (self.aud) |aud| switch (aud) {
+            .single => |value| result.aud = .{ .single = copy_string(&free, value) },
+            .multiple => |values| {
+                const entries = audiences[0..values.len];
+                for (values, entries) |value, *entry| entry.* = copy_string(&free, value);
+                result.aud = .{ .multiple = entries };
+            },
+        };
+        return result;
+    }
+
+    fn copy_string(free: *[]u8, value: []const u8) []const u8 {
+        const written = free.*[0..value.len];
+        @memcpy(written, value);
+        free.* = free.*[value.len..];
+        return written;
+    }
 };
 
 /// Selects required claim presence independently from comparison rules.
@@ -86,8 +129,7 @@ fn string_claim(object: std.json.ObjectMap, name: []const u8) ClaimError!?[]cons
 fn audience_claim(value: std.json.Value, allocator: std.mem.Allocator) ClaimError!Audience {
     if (value == .string) return .{ .single = value.string };
     if (value != .array or value.array.items.len == 0) return error.MalformedClaims;
-    const limit = 16;
-    if (value.array.items.len > limit) return error.CapacityExceeded;
+    if (value.array.items.len > max_audiences) return error.CapacityExceeded;
     const audiences = allocator.alloc([]const u8, value.array.items.len) catch return error.CapacityExceeded;
     for (value.array.items, audiences) |item, *dest| {
         if (item != .string) return error.MalformedClaims;

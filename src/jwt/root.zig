@@ -18,6 +18,7 @@ pub const rs512_key = core.rs512_key;
 pub const es256_key = core.es256_key;
 pub const es384_key = core.es384_key;
 pub const ed25519_key = core.ed25519_key;
+pub const max_audiences = core.max_audiences;
 pub const max_header_bytes = core.max_header_bytes;
 pub const max_key_id_bytes = core.max_key_id_bytes;
 pub const max_keys = core.max_keys;
