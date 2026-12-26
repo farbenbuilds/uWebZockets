@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
     const sessions_enabled = b.option(bool, "sessions", "Compile the optional sealed-session consumer") orelse false;
     const jwt_enabled = b.option(bool, "jwt", "Compile the optional JWT consumer") orelse false;
     const exercise_sql = b.option(bool, "exercise-sql", "Reference SQL from the consumer") orelse true;
+    const exercise_auth = b.option(bool, "exercise-auth", "Reference sessions and JWT from the consumer") orelse true;
     const proto_only = b.option(bool, "proto", "Compile a standalone Protobuf consumer") orelse false;
     const uwebzockets = b.dependency("uwebzockets", .{
         .target = target,
@@ -33,6 +34,7 @@ pub fn build(b: *std.Build) void {
         executable.root_module.addImport("uWebZockets", uwebzockets.module("uWebZockets"));
         const options = b.addOptions();
         options.addOption(bool, "exercise_sql", exercise_sql);
+        options.addOption(bool, "exercise_auth", exercise_auth);
         options.addOption(bool, "sessions", sessions_enabled);
         options.addOption(bool, "jwt", jwt_enabled);
         options.addOption(bool, "sql", sql_enabled);

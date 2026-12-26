@@ -10,7 +10,11 @@ const consumer = @import("consumer_options");
 
 comptime {
     if (@hasDecl(uz.sessions, "Worker") != consumer.sessions) @compileError("session feature mismatch");
+    if (@hasDecl(uz.sessions, "json") != consumer.sessions) @compileError("session codec feature mismatch");
     if (@hasDecl(uz.jwt, "verify") != consumer.jwt) @compileError("JWT feature mismatch");
+    for (.{ "rs384_key", "rs512_key", "es384_key" }) |constructor| {
+        if (@hasDecl(uz.jwt, constructor) != consumer.jwt) @compileError("JWT key feature mismatch");
+    }
     if (consumer.sessions and @hasDecl(uz.sessions.postgres, "Store") != consumer.sql) {
         @compileError("session PostgreSQL adapter feature mismatch");
     }
@@ -400,6 +404,7 @@ pub fn main(init: std.process.Init) !void {
     try uz.template.render(&template_writer, "<p>{{ greeting }}</p>", .{ .greeting = "hello" });
 
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_AUTH") != null) {
+        if (!consumer.exercise_auth) return;
         if (consumer.sessions) try session_surface(init);
         if (consumer.jwt) try jwt_surface();
         if (consumer.sessions and consumer.sql) try session_postgres_surface(init.gpa);
@@ -475,6 +480,15 @@ fn session_surface(init: std.process.Init) !void {
     defer storage.clear();
     const opened = try handle.open(&storage);
     if (!std.mem.eql(u8, opened.payload, payload)) return error.IncorrectSessionPayload;
+
+    const Profile = struct { name: []const u8 };
+    var encoded: uz.sessions.json.Buffer = undefined;
+    defer std.crypto.secureZero(u8, &encoded);
+    const data = try uz.sessions.json.encode(Profile, .{ .name = opened.payload }, &encoded);
+    var scratch: uz.sessions.json.Storage = undefined;
+    defer scratch.clear();
+    const profile = try uz.sessions.json.decode(Profile, data, &scratch);
+    if (!std.mem.eql(u8, profile.name, payload)) return error.IncorrectSessionProfile;
 }
 
 fn jwt_surface() !void {
@@ -488,14 +502,19 @@ fn jwt_surface() !void {
     var key: uz.jwt.Key = .{ .material = try uz.jwt.hs256_key(&secret) };
     defer key.material.clear();
     var storage: uz.jwt.Storage = undefined;
-    defer storage.clear();
     const claims = try uz.jwt.verify(uz.jwt.Claims, token, .{
         .algorithms = &.{.hs256},
         .keys = (&key)[0..1],
         .storage = &storage,
         .policy = .{ .now = 1_300_819_379 },
     });
-    if (!std.mem.eql(u8, claims.iss orelse "", "joe")) return error.IncorrectJwtIssuer;
+    var audiences: [uz.jwt.max_audiences][]const u8 = undefined;
+    var bytes: [uz.jwt.max_payload_bytes]u8 = undefined;
+    defer std.crypto.secureZero(u8, &bytes);
+    const copy = claims.keep(&audiences, &bytes);
+    storage.clear();
+    const kept = try copy;
+    if (!std.mem.eql(u8, kept.iss orelse "", "joe")) return error.IncorrectJwtIssuer;
 
     try uz.jwt.jwks.validate_config(.{
         .peer = "127.0.0.1",
