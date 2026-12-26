@@ -10,6 +10,8 @@ comptime {
     _ = @import("sql-test/sql_service_failure_tests.zig");
     _ = @import("sql-test/sql_wire_tests.zig");
     if (module_options.sql) {
+        if (module_options.trace) _ = @import("sql-test/sql_trace_tests.zig");
+        if (module_options.trace) _ = @import("observability-test/chain_tests.zig");
         if (module_options.sessions) _ = @import("sql-test/session_postgres_tests.zig");
         _ = @import("sql-test/sql_runtime_tests.zig");
         if (@import("builtin").os.tag == .windows) _ = @import("sql-test/sql_iocp_tests.zig");

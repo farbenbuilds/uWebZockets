@@ -4,6 +4,10 @@ const types = @import("types.zig");
 const row = @import("rows.zig");
 const pool = @import("pool.zig");
 const timer_wheel = @import("../core/timer_wheel.zig");
+const trace_enabled = @import("module_options").trace;
+
+/// Disabled tracing contributes no per-query storage.
+const TraceHandle = if (trace_enabled) ?@import("../observability/trace.zig").Handle else void;
 
 /// Runtime errors include lease integrity failures and bounded wire failures.
 pub const RuntimeError = types.SqlError || pool.PoolError || error{ InvalidSavepoint, QueryAlreadyActive, BatchLimit };
@@ -57,6 +61,10 @@ pub const Query = struct {
     deadline_ms: u64 = 0,
     context: *anyopaque,
     callback: QueryCallback,
+    /// Optional parent on this same worker, read at submission.
+    trace_parent: TraceHandle = if (trace_enabled) null else {},
+    /// Owned by Db from admission through completion, including pool wait.
+    trace_child: TraceHandle = if (trace_enabled) null else {},
     timer: timer_wheel.TimerNode = .{},
     owner_context: ?*anyopaque = null,
     lease: ?pool.Lease = null,
