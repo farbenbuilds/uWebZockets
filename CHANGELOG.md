@@ -3,6 +3,36 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.8.0] - Unreleased
+
+### Added
+
+- Per-worker gauges, fixed latency buckets, status classes, module counters,
+  queue occupancy and slab warnings extend `uz.metrics`. Opting into the
+  scrape route exposes aggregate Prometheus or OpenMetrics text.
+- `uz.logging` provides bounded JSON and human-readable access logs with a
+  background sink. HTTP/1.1, HTTP/2 and HTTP/3 share request completion data.
+- `-Dtrace=true` enables W3C propagation, sampled spans, child spans for
+  PostgreSQL, SQLite and the HTTP client, and an optional OTLP/HTTP exporter
+  with verified TLS, retry limits and a shutdown deadline.
+  `uz.diagnostics` covers application-owned S3,
+  cache and job operations.
+- [Observability example](examples/observability.zig),
+  [metrics contract](docs/metrics.md) and [tracing contract](docs/tracing.md).
+
+### Changed
+
+- `-Dmetrics=false` removes the collector. The default keeps the existing
+  counter API and leaves the scrape route disabled until configured.
+- Request observations, route templates and peer addresses increase the
+  fixed connection slab. Tracing and SSE each use additional bounded storage.
+
+### Security
+
+- Access logs omit query strings and redact sensitive fields. Built-in spans
+  use route templates, statement names and bounded metadata. Sensitive
+  attribute keys are rejected on collection and filtered on OTLP encoding.
+
 ## [2.7.0] - Unreleased
 
 ### Added
