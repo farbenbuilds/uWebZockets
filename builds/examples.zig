@@ -7,6 +7,7 @@ const Example = struct {
     name: []const u8,
     source: []const u8,
     description: []const u8,
+    passthru_args: bool = false,
 };
 
 const examples = [_]Example{
@@ -43,11 +44,14 @@ pub fn inject(
         _ = add_example(b, target, optimize, module, sanitizer, example);
     }
     if (auth_enabled) {
-        _ = add_example(b, target, optimize, module, sanitizer, .{
+        const auth = add_example(b, target, optimize, module, sanitizer, .{
             .name = "auth_routes",
             .source = "examples/auth_routes.zig",
             .description = "Run the HTTPS session, bearer-token and JWKS routes",
+            .passthru_args = true,
         });
+        const compile = b.step("auth-example", "Install the HTTPS authentication example without starting it");
+        compile.dependOn(&b.addInstallArtifact(auth, .{}).step);
     }
     if (target.result.os.tag == .linux) {
         const benchmark = add_example(b, target, optimize, module, sanitizer, .{
@@ -94,6 +98,7 @@ fn add_example(
     b.installArtifact(executable);
 
     const run = sanitizers.add_run_artifact(b, executable, sanitizer.run);
+    if (example.passthru_args) run.addPassthruArgs();
     const step = b.step(example.name, example.description);
     step.dependOn(&run.step);
     return executable;
