@@ -279,6 +279,7 @@ pub fn quic_transport(comptime Engine: type) type {
         ) xev.CallbackAction {
             const self = user_data.?;
             self.read_active = false;
+            if (xev.cancel_owns_registration(self.read_cancel_active)) return .rearm;
             _ = result catch |err| {
                 if (self.shutting_down or err == error.Canceled) return .disarm;
                 log.warn("udp readiness failed: {}", .{err});

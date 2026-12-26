@@ -643,6 +643,7 @@ pub const ClientConnection = struct {
         const self = user_data.?;
         self.connect_active = false;
         if (self.phase == .teardown) {
+            if (xev.cancel_owns_registration(self.connect_cancel_active)) return .rearm;
             self.maybe_release();
             return .disarm;
         }
@@ -672,6 +673,7 @@ pub const ClientConnection = struct {
         const self = user_data.?;
         self.read_active = false;
         if (self.phase == .teardown) {
+            if (xev.cancel_owns_registration(self.read_cancel_active)) return .rearm;
             self.maybe_release();
             return .disarm;
         }
@@ -708,6 +710,7 @@ pub const ClientConnection = struct {
         const self = user_data.?;
         self.write_active = false;
         if (self.phase == .teardown) {
+            if (xev.cancel_owns_registration(self.write_cancel_active)) return .rearm;
             self.maybe_release();
             return .disarm;
         }

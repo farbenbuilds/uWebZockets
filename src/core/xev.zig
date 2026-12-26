@@ -82,6 +82,12 @@ pub inline fn cancel_abandons_target() bool {
     return std.mem.eql(u8, @tagName(api.backend), "epoll");
 }
 
+/// A cancel queued in the current epoll batch unregisters the fd next tick.
+/// A ready callback in this batch must leave its registration intact.
+pub inline fn cancel_owns_registration(pending: bool) bool {
+    return pending and cancel_abandons_target();
+}
+
 /// Reports whether a close path must flush queued completions before canceling.
 ///
 /// kqueue drops the callback of a completion canceled while it is still in the

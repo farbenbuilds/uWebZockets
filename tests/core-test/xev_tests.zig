@@ -156,7 +156,7 @@ test "xev: every loop in one process uses the same backend" {
     try std.testing.expect(cycle.woke);
 }
 
-const EpollCase = enum { accept, ready_accept, read, ready_read, ready_write };
+const EpollCase = enum { accept, ready_accept, read, ready_read, ready_write, watch, client_connect, client_io };
 
 fn check_epoll_cancel(scenario: EpollCase) !void {
     if (comptime !xev.dynamic or !@hasField(xev.Backend, "epoll")) return error.SkipZigTest;
@@ -187,6 +187,8 @@ fn run_epoll_case(scenario: EpollCase) !void {
         switch (scenario) {
             .accept, .ready_accept => port = try close_listener(&loop, port, arm, scenario == .ready_accept),
             .read, .ready_read, .ready_write => try close_io(&loop, arm, scenario),
+            .watch => try close_watch(&loop.xev_loop),
+            .client_connect, .client_io => try close_client(&loop.xev_loop, scenario == .client_io),
         }
     }
     try std.testing.expectEqual(before, try count_fds());
@@ -335,4 +337,118 @@ test "xev: epoll cancel retires a ready write in the closing tick" {
 
 test "xev: epoll cancel delivers an accept that won the closing tick" {
     try check_epoll_cancel(.ready_accept);
+}
+
+const Watcher = support.file_watch.Watcher;
+
+fn stop_watch(
+    watcher: ?*Watcher,
+    loop: *xev.Loop,
+    _: *xev.Completion,
+    result: xev.Timer.RunError!void,
+) xev.CallbackAction {
+    result catch @panic("watch cancellation timer failed");
+    watcher.?.stop(loop);
+    return .disarm;
+}
+
+fn close_watch(loop: *xev.Loop) !void {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var storage: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&storage, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var watch = Watcher{};
+    try watch.start(std.testing.io, loop, &.{path});
+    defer watch.deinit();
+    try loop.run(.no_wait);
+    const file = try tmp.dir.createFile(std.testing.io, "ready.zig", .{});
+    file.close(std.testing.io);
+    var timer = try xev.Timer.init();
+    defer timer.deinit();
+    var tick: xev.Completion = .{};
+    timer.run(loop, &tick, 0, Watcher, &watch, stop_watch);
+    try loop.run(.until_done);
+    try std.testing.expect(watch.is_drained());
+}
+
+test "xev: epoll cancel retires a ready file watch in the closing tick" {
+    try check_epoll_cancel(.watch);
+}
+
+const ClientConnection = support.client.ClientConnection;
+const ClientProbe = struct {
+    canceled: usize = 0,
+    released: usize = 0,
+
+    fn stop(
+        connection: ?*ClientConnection,
+        _: *xev.Loop,
+        _: *xev.Completion,
+        result: xev.Timer.RunError!void,
+    ) xev.CallbackAction {
+        result catch @panic("client cancellation timer failed");
+        connection.?.cancel();
+        return .disarm;
+    }
+
+    fn complete(context: *anyopaque, outcome: support.client.FetchOutcome) void {
+        const self: *ClientProbe = @ptrCast(@alignCast(context));
+        if (outcome == .failure and outcome.failure.kind == .closed) self.canceled += 1;
+    }
+
+    fn release(context: *anyopaque, _: *ClientConnection) void {
+        const self: *ClientProbe = @ptrCast(@alignCast(context));
+        self.released += 1;
+    }
+};
+
+fn close_client(loop: *xev.Loop, connected: bool) !void {
+    const io = std.testing.io;
+    const address = std.Io.net.IpAddress{ .ip4 = .loopback(0) };
+    var listener = try address.listen(io, .{});
+    defer listener.deinit(io);
+    var conn = ClientConnection{ .timer = try xev.Timer.init() };
+    defer conn.timer.deinit();
+    var probe = ClientProbe{};
+    try conn.start(.{
+        .loop = loop,
+        .io = io,
+        .request = .{ .host = "127.0.0.1" },
+        .options = .{ .port = listener.socket.address.getPort() },
+        .ssl_ctx = null,
+        .context = &probe,
+        .callback = ClientProbe.complete,
+        .release_callback = ClientProbe.release,
+        .release_context = &probe,
+        .slot_index = 0,
+    });
+    var peer: ?std.Io.net.Stream = null;
+    defer if (peer) |stream| stream.close(io);
+    if (connected) {
+        // Let connect finish, then make the client read and write ready in
+        // the same batch as the cancellation timer.
+        while (conn.connect_active) try loop.run(.no_wait);
+        peer = try listener.accept(io);
+        var bytes: [1]u8 = undefined;
+        var writer = peer.?.writer(io, &bytes);
+        try writer.interface.writeAll("x");
+        try writer.interface.flush();
+        try std.testing.expect(conn.read_active and conn.write_active);
+    }
+    var timer = try xev.Timer.init();
+    defer timer.deinit();
+    var tick: xev.Completion = .{};
+    timer.run(loop, &tick, 0, ClientConnection, &conn, ClientProbe.stop);
+    try loop.run(.until_done);
+    try std.testing.expectEqual(1, probe.canceled);
+    try std.testing.expectEqual(1, probe.released);
+    try std.testing.expect(!conn.is_active());
+}
+
+test "xev: epoll cancel retires a ready connect in the closing tick" {
+    try check_epoll_cancel(.client_connect);
+}
+
+test "xev: epoll cancel retires ready client reads and writes in the closing tick" {
+    try check_epoll_cancel(.client_io);
 }

@@ -2948,9 +2948,7 @@ fn on_read_complete(
         }
     }
     if (conn.closing) {
-        // An epoll cancel submitted in this batch owns deregistration. Let it
-        // retire the watcher once, even if the descriptor was also ready.
-        if (conn.read_cancel_active and xev.cancel_abandons_target()) return .rearm;
+        if (xev.cancel_owns_registration(conn.read_cancel_active)) return .rearm;
         release_closed_connection(conn);
         return .disarm;
     }
@@ -3012,7 +3010,7 @@ fn on_write_complete(
     }
     if (conn.closing) {
         conn.write_in_flight_len = 0;
-        if (conn.write_cancel_active and xev.cancel_abandons_target()) return .rearm;
+        if (xev.cancel_owns_registration(conn.write_cancel_active)) return .rearm;
         release_closed_connection(conn);
         return .disarm;
     }
@@ -3780,7 +3778,7 @@ fn on_accept_cancel_complete(
 
 fn retire_accept(server: *TcpServer) xev.CallbackAction {
     if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
-    if (xev.cancel_abandons_target() and server.accept_cancel_completion.state() == .active) return .rearm;
+    if (xev.cancel_owns_registration(server.accept_cancel_completion.state() == .active)) return .rearm;
     return .disarm;
 }
 
