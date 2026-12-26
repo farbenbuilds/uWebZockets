@@ -125,6 +125,26 @@ test "http2 observation aborts before dispatch, during queued HEADERS and on tra
     try expect_counts(&events, 3, 0);
 }
 
+test "http2 graceful drain records only the admitted request after its body finishes" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    var events: Observations = .{};
+    const callbacks = try initialize(&session, &events, flow.callbacks(), "");
+    try receive(&session, callbacks, .headers, 4, 1, post_c);
+    try session.begin_drain(callbacks);
+    try receive(&session, callbacks, .headers, 5, 3, get_a);
+    try expect_counts(&events, 1, 1);
+    try expect_empty(&events);
+    try receive(&session, callbacks, .data, 1, 1, "request");
+    try testing.expectEqual(1, flow.dispatch_count);
+    try session.send_response(1, "200 OK", "", "ok", callbacks);
+    try expect_line(&events, "/c", 200, 2);
+    try expect_counts(&events, 1, 0);
+    try expect_empty(&events);
+    try testing.expect(session.drain_complete());
+}
+
 test "http2 observation drains active streams on fatal GOAWAY and session reuse" {
     var bundle: fixture.TestBundle = .{};
     var session = try Session.init(bundle.storage());

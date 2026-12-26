@@ -59,8 +59,8 @@ pub const BodyChunkResult = struct { consumed: usize, paused: bool, closed: bool
 /// session can retry the frame. Stream DATA retries through the pending
 /// response state. RST_STREAM intents use a FIFO bounded by `max_streams`;
 /// exhaustion returns `PendingResetCapacityReached` before closing a new stream.
-/// Other control frames (SETTINGS/PING acknowledgements, GOAWAY) are unbuffered:
-/// a `WouldBlock` while sending one still closes the connection.
+/// Graceful GOAWAY retries through `begin_drain` or `flush_pending`.
+/// SETTINGS/PING acknowledgements and fatal GOAWAY remain unbuffered.
 /// `request_fn` receives a session-owned request that stays valid until the
 /// corresponding stream slot is released.
 pub const Callbacks = struct {
@@ -110,7 +110,6 @@ pub fn server_session(comptime max_streams: usize) type {
             registration: ?*const profile.Profile = null,
             callbacks: ?Callbacks = null,
             transport_failed: bool = false,
-            connection_credit: u32 = 0,
             /// Preserved across accepts on the same pooled connection.
             generation: u64 = 0,
         };
@@ -197,6 +196,9 @@ pub fn server_session(comptime max_streams: usize) type {
         pending_resets: [max_streams]PendingReset = undefined,
         pending_reset_head: usize = 0,
         pending_reset_count: usize = 0,
+        // Discarded DATA and profile DATA share the connection window. Its
+        // unreturned credit bounds this sum until WINDOW_UPDATE is accepted.
+        pending_connection_credit: u32 = 0,
 
         header_block_length: usize = 0,
         header_stream_index: ?u16 = null,
@@ -325,7 +327,6 @@ pub fn server_session(comptime max_streams: usize) type {
                 runtime.callbacks = null;
                 runtime.generation +%= 1;
                 runtime.transport_failed = false;
-                runtime.connection_credit = 0;
             }
             // A standalone session can be recycled without a transport close.
             if (self.dynamic_table != null) self.abort_observations("");
@@ -348,6 +349,7 @@ pub fn server_session(comptime max_streams: usize) type {
             self.closed = false;
             self.pending_reset_head = 0;
             self.pending_reset_count = 0;
+            self.pending_connection_credit = 0;
             @memset(&self.request_storage_lengths, 0);
             @memset(&self.body_lengths, 0);
             self.request_body_limit = self.body_stride;
@@ -489,10 +491,16 @@ pub fn server_session(comptime max_streams: usize) type {
             try self.flush_pending_stream(index, callbacks);
         }
 
-        /// Retries every buffered response after transport capacity becomes available.
+        /// Retries pending control frames and responses after transport capacity returns.
         pub fn flush_pending(self: *Self, callbacks: Callbacks) !void {
+            if (self.connection.drain_state == .pending) {
+                self.begin_drain(callbacks) catch |err| {
+                    if (err == error.WouldBlock) return;
+                    return err;
+                };
+            }
             if (!try self.flush_pending_resets(callbacks)) return;
-            if (!try self.flush_profile_credit(callbacks)) return;
+            if (!try self.flush_receive_credit(callbacks)) return;
             for (0..max_streams) |index| {
                 if (!self.pending_response_active[index] and
                     !self.pending_stream_end[index]) continue;
@@ -642,6 +650,27 @@ pub fn server_session(comptime max_streams: usize) type {
             return self.closed;
         }
 
+        /// Stops admission immediately and queues one graceful GOAWAY (RFC 9113
+        /// section 6.8). On WouldBlock the same boundary survives the retry.
+        pub fn begin_drain(self: *Self, callbacks: Callbacks) !void {
+            if (self.closed or self.connection.drain_state == .sent) return;
+            if (self.dynamic_table == null) return error.SessionNotInitialized;
+            self.connection.drain_state = .pending;
+            // A drain can race the client preface. SETTINGS must still be our
+            // first frame (RFC 9113 section 3.4).
+            try self.send_settings(callbacks);
+            try self.write_goaway(.no_error, callbacks);
+            self.connection.drain_state = .sent;
+        }
+
+        /// The transport may close once it flushes all bytes already accepted.
+        pub fn drain_complete(self: *const Self) bool {
+            if (self.closed) return true;
+            return self.connection.drain_state == .sent and
+                self.connection.streams.active_count == 0 and
+                self.pending_reset_count == 0 and self.pending_connection_credit == 0;
+        }
+
         /// Terminates one active stream and invalidates its retained callback state.
         pub fn reset_stream(
             self: *Self,
@@ -728,12 +757,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 .data => |data| {
                     try self.receive_data(header.payload_length, data, callbacks);
                 },
-                .discarded_data => |data| {
-                    const increment = try self.connection.restore_connection_receive_credit(
-                        data.flow_length,
-                    );
-                    if (increment != 0) try self.send_window_update(0, increment, callbacks);
-                },
+                .discarded_data => |data| try self.acknowledge_rejected_data(data.flow_length, callbacks),
             }
         }
 
@@ -1110,7 +1134,16 @@ pub fn server_session(comptime max_streams: usize) type {
             self.finish_header_block();
             switch (action) {
                 .ignore => {},
-                .refuse => try self.send_reset(stream_id, .refused_stream, callbacks),
+                .refuse => {
+                    // GOAWAY already excludes these IDs (RFC 9113 section 6.8).
+                    // Reserve reset slots for admitted streams under pressure.
+                    if (self.connection.drain_state != .idle and
+                        self.pending_reset_count + self.connection.streams.active_count >= max_streams)
+                    {
+                        return;
+                    }
+                    try self.send_reset(stream_id, .refused_stream, callbacks);
+                },
                 .stream_closed => try self.send_reset(stream_id, .stream_closed, callbacks),
             }
         }
@@ -1702,8 +1735,17 @@ pub fn server_session(comptime max_streams: usize) type {
             if (self.closed) return;
             self.closed = true;
             self.abort_observations(callbacks.peer_ip);
+            try self.write_goaway(code, callbacks);
+        }
+
+        fn write_goaway(self: *Self, code: ErrorCode, callbacks: Callbacks) !void {
+            // A later fatal GOAWAY must never increase the boundary (RFC 9113 section 6.8).
+            const last_id = if (self.connection.drain_state == .idle)
+                self.connection.highest_peer_stream_id
+            else
+                self.connection.last_admitted_stream_id;
             var payload: [8]u8 = undefined;
-            std.mem.writeInt(u32, payload[0..4], self.connection.highest_peer_stream_id, .big);
+            std.mem.writeInt(u32, payload[0..4], last_id, .big);
             std.mem.writeInt(u32, payload[4..8], @backingInt(code), .big);
             try self.send_frame(.goaway, 0, 0, &payload, callbacks);
         }
@@ -1905,7 +1947,7 @@ pub fn server_session(comptime max_streams: usize) type {
             callbacks: Callbacks,
         ) !void {
             const runtime = self.profile_runtime.?;
-            runtime.connection_credit += flow_length;
+            self.pending_connection_credit += flow_length;
             const id = runtime.slots[index].id;
             // A connection may progress while one consumer withholds its own
             // window. Restore the stream window only for accepted bytes.
@@ -1930,7 +1972,7 @@ pub fn server_session(comptime max_streams: usize) type {
                         // Before ACK, RFC 9113 section 6.9.3 permits resetting
                         // a stream whose old window exceeds the new bound.
                         try self.send_reset(id, .flow_control_error, callbacks);
-                        _ = try self.flush_profile_credit(callbacks);
+                        _ = try self.flush_receive_credit(callbacks);
                         return;
                     }
                     @memcpy(self.body_bytes(index)[pending..][0..suffix.len], suffix);
@@ -1938,7 +1980,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 }
             }
             if (event.end_stream) try self.end_profile_input(index, callbacks);
-            _ = try self.flush_profile_credit(callbacks);
+            _ = try self.flush_receive_credit(callbacks);
         }
 
         fn consume_profile_bytes(
@@ -1990,18 +2032,18 @@ pub fn server_session(comptime max_streams: usize) type {
             return binding.data(self.profile_call(index), bytes, end_stream);
         }
 
-        fn flush_profile_credit(self: *Self, callbacks: Callbacks) !bool {
-            const runtime = self.profile_runtime orelse return true;
-            if (runtime.callbacks == null) return true;
-            const connection_credit = runtime.connection_credit;
+        fn flush_receive_credit(self: *Self, callbacks: Callbacks) !bool {
+            const connection_credit = self.pending_connection_credit;
             if (connection_credit != 0) {
                 self.send_window_update(0, connection_credit, callbacks) catch |err| {
                     if (err == error.WouldBlock) return false;
                     return err;
                 };
                 _ = try self.connection.restore_connection_receive_credit(connection_credit);
-                runtime.connection_credit = 0;
+                self.pending_connection_credit = 0;
             }
+            const runtime = self.profile_runtime orelse return true;
+            if (runtime.callbacks == null) return true;
             for (runtime.slots, 0..) |slot, index| {
                 if (slot.id == 0 or !self.connection.streams.active[index]) continue;
                 const credit = self.streaming_pending_credits[index];
@@ -2025,7 +2067,7 @@ pub fn server_session(comptime max_streams: usize) type {
             const runtime = self.profile_runtime orelse return;
             const binding = (runtime.callbacks orelse return).profile.?;
             if (runtime.transport_failed) return error.ProfileTransportFailed;
-            if (!try self.flush_profile_credit(callbacks)) return;
+            if (!try self.flush_receive_credit(callbacks)) return;
             for (0..max_streams) |index| {
                 const slot = &runtime.slots[index];
                 if (!slot.waiting) continue;
@@ -2038,7 +2080,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 if (self.streaming_paused[index]) try self.resume_profile_input(@intCast(index), callbacks);
                 if (runtime.transport_failed) return error.ProfileTransportFailed;
             }
-            _ = try self.flush_profile_credit(callbacks);
+            _ = try self.flush_receive_credit(callbacks);
         }
 
         fn resume_profile_input(self: *Self, index: u16, callbacks: Callbacks) !void {
@@ -2083,15 +2125,8 @@ pub fn server_session(comptime max_streams: usize) type {
         }
 
         fn acknowledge_rejected_data(self: *Self, amount: u32, callbacks: Callbacks) !void {
-            if (self.profile_runtime) |runtime| {
-                if (runtime.callbacks != null) {
-                    runtime.connection_credit += amount;
-                    _ = try self.flush_profile_credit(callbacks);
-                    return;
-                }
-            }
-            const increment = try self.connection.restore_connection_receive_credit(amount);
-            if (increment != 0) try self.send_window_update(0, increment, callbacks);
+            self.pending_connection_credit += amount;
+            _ = try self.flush_receive_credit(callbacks);
         }
 
         /// Invalidates every admitted profile before its connection is released.

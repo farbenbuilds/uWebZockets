@@ -1,0 +1,247 @@
+//! RFC 9113 section 6.8 graceful shutdown over a bounded transport.
+const std = @import("std");
+const testing = std.testing;
+const support = @import("test_support");
+const fixture = @import("http2_server_tests.zig");
+const Session = fixture.TestSession;
+const receive = fixture.profile_receive_frame;
+
+fn expect_goaway(output: []const u8, last_id: u32, code: support.http2_server.ErrorCode) !void {
+    try testing.expect(output.len >= 17);
+    const header = try support.http2.FrameHeader.parse(output[0..9]);
+    try testing.expectEqual(@backingInt(support.http2.FrameType.goaway), header.frame_type);
+    try testing.expectEqual(0, header.flags);
+    try testing.expectEqual(0, header.stream_id);
+    try testing.expectEqual(8, header.payload_length);
+    try testing.expectEqual(last_id, std.mem.readInt(u32, output[9..13], .big));
+    try testing.expectEqual(@backingInt(code), std.mem.readInt(u32, output[13..17], .big));
+}
+
+test "http2 graceful drain freezes admission before GOAWAY can be written" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{1});
+    const callbacks = flow.callbacks();
+    flow.write_capacity = 0;
+    try testing.expectError(error.WouldBlock, session.begin_drain(callbacks));
+    try testing.expect(!session.drain_complete());
+
+    try receive(&session, callbacks, .headers, 0, 3, "\x82\x86\x84\x40\x01x");
+    try testing.expectEqual(0, session.dynamic_table.?.count());
+    try receive(&session, callbacks, .continuation, 4, 3, "\x01y");
+    try testing.expectEqual(1, session.dynamic_table.?.count());
+    try testing.expectEqual(1, flow.dispatch_count);
+    try testing.expectEqual(1, session.connection.streams.active_count);
+    try testing.expectEqual(0, flow.output_length);
+
+    flow.write_capacity = 4096;
+    try session.flush_pending(callbacks);
+    try session.begin_drain(callbacks);
+    const output = flow.output[0..flow.output_length];
+    try expect_goaway(output, 1, .no_error);
+    try testing.expectEqual(1, try fixture.frame_count(output, .goaway, 0));
+    try testing.expectEqual(1, try fixture.reset_count(output, 3, .refused_stream));
+    try testing.expect(!session.is_closed());
+    try testing.expect(!session.drain_complete());
+
+    const credit = session.connection.connection_receive_window;
+    try receive(&session, callbacks, .data, 9, 3, "\x01abc\x00");
+    try testing.expectEqual(credit, session.connection.connection_receive_window);
+    const updates = flow.output[output.len..flow.output_length];
+    try testing.expectEqual(1, try fixture.frame_count(updates, .window_update, 0));
+    try testing.expectEqual(5, std.mem.readInt(u32, updates[9..13], .big));
+
+    flow.behavior = .block_data;
+    try session.send_response(1, "200 OK", "", "done", callbacks);
+    try testing.expect(!session.drain_complete());
+    flow.behavior = .accept;
+    try session.flush_pending(callbacks);
+    try testing.expect(session.drain_complete());
+    try testing.expectEqual(1, flow.closed_stream_count);
+    try testing.expectEqual(1, try fixture.frame_count(flow.output[0..flow.output_length], .data, 1));
+}
+
+test "http2 graceful drain excludes refused IDs even on a later fatal GOAWAY" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{ 1, 3, 5, 7, 9 });
+    const callbacks = flow.callbacks();
+    try session.begin_drain(callbacks);
+    try expect_goaway(flow.output[0..flow.output_length], 7, .no_error);
+
+    try receive(&session, callbacks, .headers, 5, 11, "\x80");
+    try testing.expect(session.is_closed());
+    try testing.expect(session.drain_complete());
+    try session.begin_drain(callbacks);
+    try expect_goaway(flow.output[17..flow.output_length], 7, .compression_error);
+    try testing.expectEqual(34, flow.output_length);
+}
+
+test "http2 graceful drain returns discarded DATA credit only after the update is accepted" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{1});
+    const callbacks = flow.callbacks();
+    try session.begin_drain(callbacks);
+    try receive(&session, callbacks, .headers, 4, 3, "\x82\x86\x84");
+
+    const offset = flow.output_length;
+    const credit = session.connection.connection_receive_window;
+    flow.write_capacity = 0;
+    try receive(&session, callbacks, .data, 8, 3, "\x01abc\x00");
+    try receive(&session, callbacks, .data, 1, 3, "de");
+    try testing.expectEqual(credit - 7, session.connection.connection_receive_window);
+    try testing.expectEqual(offset, flow.output_length);
+    flow.write_capacity = 4096;
+    try session.flush_pending(callbacks);
+    try session.flush_pending(callbacks);
+    try testing.expectEqual(credit, session.connection.connection_receive_window);
+    const output = flow.output[offset..flow.output_length];
+    try testing.expectEqual(1, try fixture.frame_count(output, .window_update, 0));
+    try testing.expectEqual(7, std.mem.readInt(u32, output[9..13], .big));
+}
+
+test "http2 graceful drain preserves credit when late DATA outlives the reset ring" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{1});
+    const callbacks = flow.callbacks();
+    try session.begin_drain(callbacks);
+    for ([_]u32{ 3, 5, 7, 9, 11 }) |id| {
+        try receive(&session, callbacks, .headers, 4, id, "\x82\x86\x84");
+    }
+    const credit = session.connection.connection_receive_window;
+    try receive(&session, callbacks, .data, 1, 3, "late");
+    try testing.expectEqual(credit, session.connection.connection_receive_window);
+    try testing.expectEqual(1, try fixture.frame_count(flow.output[0..flow.output_length], .rst_stream, 3));
+    try testing.expectEqual(1, flow.dispatch_count);
+    try testing.expect(!session.is_closed());
+}
+
+test "http2 graceful drain protects admitted work from a burst of refused streams" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{ 1, 3 });
+    const callbacks = flow.callbacks();
+    try session.begin_drain(callbacks);
+    flow.write_capacity = 0;
+    for ([_]u32{ 5, 7, 9, 11, 13, 15 }) |id| {
+        try receive(&session, callbacks, .headers, 4, id, "\x82\x86\x84\x40\x01x\x01y");
+    }
+    try testing.expectEqual(6, session.dynamic_table.?.count());
+    try testing.expectEqual(2, flow.dispatch_count);
+    try session.reset_stream(3, .cancel, callbacks);
+    try session.send_response(1, "200 OK", "", "finished", callbacks);
+    try testing.expect(!session.drain_complete());
+    flow.write_capacity = 4096;
+    try session.flush_pending(callbacks);
+    try testing.expect(session.drain_complete());
+    try testing.expectEqual(1, try fixture.frame_count(flow.output[0..flow.output_length], .data, 1));
+    try testing.expectEqual(1, try fixture.reset_count(flow.output[0..flow.output_length], 3, .cancel));
+}
+
+test "http2 graceful drain decodes late trailers beyond both stream history bounds" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{1});
+    const callbacks = flow.callbacks();
+    try session.begin_drain(callbacks);
+    for (0..33) |offset| {
+        const id: u32 = @intCast(3 + 2 * offset);
+        try receive(&session, callbacks, .headers, 4, id, "\x82\x86\x84");
+    }
+    try receive(&session, callbacks, .headers, 5, 3, "\x40\x01x\x01y");
+    try testing.expect(!session.is_closed());
+    try testing.expectEqual(1, session.dynamic_table.?.count());
+    try testing.expectEqual(1, flow.dispatch_count);
+}
+
+test "http2 graceful drain retains both sides of an existing CONNECT tunnel" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{});
+    var callbacks = flow.callbacks();
+    callbacks.ws_data_fn = accept_tunnel_end;
+    var scratch: [128]u8 = undefined;
+    const block = try fixture.connect_ws_header_block(&scratch, &.{"13"}, &.{});
+    try receive(&session, callbacks, .headers, 4, 1, block);
+    try session.begin_response(1, "200 OK", "", callbacks);
+    try session.begin_drain(callbacks);
+    try session.write_response_data(1, "\x88\x02\x03\xe9", callbacks);
+    try session.finish_response(1, callbacks);
+    try testing.expect(!session.drain_complete());
+    try receive(&session, callbacks, .data, 1, 1, "");
+    try testing.expect(session.drain_complete());
+    try testing.expectEqual(1, flow.closed_stream_count);
+    try testing.expectEqual(0, try fixture.frame_count(flow.output[0..flow.output_length], .rst_stream, 1));
+}
+
+fn accept_tunnel_end(_: *anyopaque, id: u32, bytes: []u8, end: bool) bool {
+    return id == 1 and bytes.len == 0 and end;
+}
+
+test "http2 graceful drain sends the server preface once and resets cleanly on reuse" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{ .write_capacity = 45 };
+    const callbacks = flow.callbacks();
+    try testing.expect(!session.drain_complete());
+    try testing.expectError(error.WouldBlock, session.begin_drain(callbacks));
+    try testing.expectEqual(1, try fixture.frame_count(flow.output[0..flow.output_length], .settings, 0));
+    try testing.expect(!session.drain_complete());
+    const offset = flow.output_length;
+    flow.write_capacity = 4096;
+    try session.begin_drain(callbacks);
+    try session.begin_drain(callbacks);
+    try expect_goaway(flow.output[offset..flow.output_length], 0, .no_error);
+    try testing.expectEqual(offset + 17, flow.output_length);
+    try testing.expect(session.drain_complete());
+
+    try session.reset();
+    try testing.expect(!session.drain_complete());
+    try fixture.prime_flow_streams(&session, &flow, &.{1});
+    try testing.expectEqual(1, flow.dispatch_count);
+    try session.begin_drain(callbacks);
+    try expect_goaway(flow.output[0..flow.output_length], 1, .no_error);
+    flow.write_capacity = 0;
+    try session.reset_stream(1, .cancel, callbacks);
+    try testing.expect(!session.drain_complete());
+    flow.write_capacity = 4096;
+    try session.flush_pending(callbacks);
+    try testing.expect(session.drain_complete());
+}
+
+test "http2 graceful drain keeps a fragmented profile request and blocked trailers alive" {
+    var bundle: fixture.ProfileBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var probe: fixture.ProfileProbe = .{};
+    const callbacks = probe.callbacks();
+    try session.receive(support.http2.client_preface, callbacks);
+    try receive(&session, callbacks, .settings, 0, 0, "");
+    var scratch: [128]u8 = undefined;
+    const block = try fixture.profile_request_block(&scratch);
+    try receive(&session, callbacks, .headers, 0, 1, block[0..3]);
+    try session.begin_drain(callbacks);
+    try testing.expect(!session.drain_complete());
+    try receive(&session, callbacks, .continuation, 4, 1, block[3..]);
+    try receive(&session, callbacks, .data, 1, 1, "payload");
+    try testing.expectEqualStrings("payload", probe.observed[0..probe.observed_len]);
+    const stream = probe.token orelse return error.ProfileNotOpened;
+    try testing.expectEqual(2, try stream.write("ok"));
+    probe.flow.write_capacity = 0;
+    try testing.expectError(error.WouldBlock, stream.finish(&.{}));
+    try testing.expect(!session.drain_complete());
+    probe.flow.write_capacity = 4096;
+    probe.terminal_on_writable = true;
+    try session.pump_profiles(callbacks);
+    try testing.expect(session.drain_complete());
+    try testing.expectEqual(1, probe.closes);
+    try testing.expectEqual(.completed, probe.reason.?);
+}

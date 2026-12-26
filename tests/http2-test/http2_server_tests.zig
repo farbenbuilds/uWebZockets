@@ -10,6 +10,10 @@ const Response = support.http_response.Response;
 const radix = support.radix;
 const stream_pattern = @import("../support/stream_pattern.zig");
 
+comptime {
+    _ = @import("drain_tests.zig");
+}
+
 pub const TestSession = http2_server.server_session(4);
 const SingleStreamSession = http2_server.server_session(1);
 const test_capacities = TestSession.Capacities{
@@ -333,7 +337,7 @@ pub const FlowState = struct {
 };
 
 /// Opens streams and discards handshake output before queue-pressure assertions.
-fn prime_flow_streams(session: *TestSession, state: *FlowState, stream_ids: []const u32) !void {
+pub fn prime_flow_streams(session: *TestSession, state: *FlowState, stream_ids: []const u32) !void {
     const headers = [_]u8{ 0x82, 0x86, 0x84 };
     var input: [256]u8 = undefined;
     @memcpy(input[0..http2.client_preface.len], http2.client_preface);
@@ -367,7 +371,7 @@ fn append_frame(
     offset.* += payload.len;
 }
 
-fn reset_count(
+pub fn reset_count(
     output: []const u8,
     stream_id: u32,
     code: http2_server.ErrorCode,
@@ -391,7 +395,7 @@ fn reset_count(
     return count;
 }
 
-fn frame_count(
+pub fn frame_count(
     output: []const u8,
     frame_type: http2.FrameType,
     stream_id: u32,
@@ -1772,6 +1776,29 @@ test "http2 server: deferred response token retains one stream only" {
         error.AsyncResponseAlreadyCompleted,
         token.complete("200 OK", "again"),
     );
+}
+
+test "http2 graceful drain preserves the original async response token" {
+    var fixture: SessionFixture = .{};
+    try fixture.init();
+    const session = &fixture.session;
+    var state = TestState{ .session = session };
+    state.init_router();
+    try state.router.route_async_context(.get, "/async", &state, async_route_handler);
+    const callbacks = state.callbacks();
+    const headers = "\x82\x86\x04\x06/async";
+    try session.receive(http2.client_preface, callbacks);
+    try profile_receive_frame(session, callbacks, .settings, 0, 0, "");
+    try profile_receive_frame(session, callbacks, .headers, 5, 1, headers);
+    const token = state.pending_response orelse return error.MissingAsyncToken;
+    try session.begin_drain(callbacks);
+    try profile_receive_frame(session, callbacks, .headers, 5, 3, headers);
+    try std.testing.expectEqual(1, state.dispatch_count);
+    try std.testing.expect(token.is_pending());
+    try std.testing.expect(!session.drain_complete());
+    try token.complete("200 OK", "later");
+    try std.testing.expectEqual(1, state.wake_count);
+    try std.testing.expect(session.drain_complete());
 }
 
 test "http2 server: peer reset expires a retained async response" {

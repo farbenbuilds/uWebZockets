@@ -351,6 +351,7 @@ pub fn connection(comptime max_streams: usize) type {
             closed,
             locally_reset,
         };
+        const DrainState = enum { idle, pending, sent };
 
         /// Fixed-capacity active-stream storage.
         streams: Slab = Slab.init(),
@@ -368,6 +369,10 @@ pub fn connection(comptime max_streams: usize) type {
         connection_send_window: i64 = default_window_size,
         /// Greatest client-initiated stream ID observed.
         highest_peer_stream_id: u32 = 0,
+        /// Refused streams advance the peer's sequence without advancing GOAWAY.
+        last_admitted_stream_id: u32 = 0,
+        /// Local admission stops before the transport accepts GOAWAY.
+        drain_state: DrainState = .idle,
         /// Bitmap of recently opened peer stream IDs relative to
         /// `highest_peer_stream_id`, where bit 0 is the highest ID. Client
         /// IDs are odd, so 32 bits retain the last 32 opens (a 64-ID span).
@@ -583,17 +588,13 @@ pub fn connection(comptime max_streams: usize) type {
 
             var index = self.streams.find(header.stream_id);
             if (index == null) {
-                // A HEADERS frame for a lower ID that was never opened is an
-                // unexpected stream identifier; only previously opened IDs
-                // (or locally reset tombstones) may fall through to the
-                // stream-level closed handling.
-                if (header.stream_id <= self.highest_peer_stream_id and
-                    !self.was_opened(header.stream_id) and
-                    !self.was_locally_reset(header.stream_id))
-                {
+                const missing = self.classify_missing_stream(header.stream_id);
+                // A skipped lower ID cannot be opened by a late HEADERS.
+                // Reset streams and IDs excluded by GOAWAY still need HPACK.
+                if (missing == .closed and !self.was_opened(header.stream_id)) {
                     return error.UnexpectedStreamId;
                 }
-                switch (self.classify_missing_stream(header.stream_id)) {
+                switch (missing) {
                     .closed => {
                         if (header.flags & 0x4 == 0) {
                             self.continuation_stream_id = header.stream_id;
@@ -618,8 +619,11 @@ pub fn connection(comptime max_streams: usize) type {
                     },
                     .idle => {},
                 }
-                if (self.shutting_down) return error.StreamClosed;
-                if (self.streams.active_count >= max_streams) {
+                // RFC 9113 section 6.8 requires HPACK processing even above
+                // the advertised last stream ID, including CONTINUATION.
+                const draining = self.drain_state != .idle;
+                if (self.shutting_down and !draining) return error.StreamClosed;
+                if (draining or self.streams.active_count >= max_streams) {
                     self.record_opened_stream(header.stream_id);
                     if (header.flags & 0x4 == 0) {
                         self.continuation_stream_id = header.stream_id;
@@ -636,6 +640,7 @@ pub fn connection(comptime max_streams: usize) type {
                     self.local_settings.initial_window_size,
                     self.peer_settings.initial_window_size,
                 );
+                self.last_admitted_stream_id = header.stream_id;
                 self.record_opened_stream(header.stream_id);
             } else switch (self.streams.states[index.?]) {
                 .open, .half_closed_local => {},
@@ -936,6 +941,11 @@ pub fn connection(comptime max_streams: usize) type {
             std.debug.assert(stream_id != 0);
             std.debug.assert(stream_id & 1 != 0);
             if (stream_id > self.highest_peer_stream_id) return .idle;
+            // The frozen boundary outlives reset tombstones. Racing DATA
+            // above it still consumes connection credit (RFC 9113 section 6.8).
+            if (self.drain_state != .idle and stream_id > self.last_admitted_stream_id) {
+                return .locally_reset;
+            }
             if (self.was_locally_reset(stream_id)) return .locally_reset;
             return .closed;
         }
