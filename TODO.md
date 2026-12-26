@@ -2,7 +2,7 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Section 15 tracks the 2.9.0 implementation. See Section 19 for the
+> Section 17.5 tracks the 2.10.0 implementation. See Section 19 for the
 > release checklist and Section 16 for the next reliability program.
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
@@ -235,7 +235,7 @@ timeline
         v2.7.0 : uz.sessions, uz.jwt, Cookies, Rate Limiting and Auth
         v2.8.0 : uz.metrics, uz.trace, Diagnostics and OTLP
         v2.9.0 : Zero-Downtime Hot Reload, Graceful Drain and Multi-OS CI
-        v2.10.0 : uz.s3 Object Storage (provisional slot)
+        v2.10.0 : uz.s3 Object Storage
         v2.11.0 : uz.jobs Durable Queue and Scheduler (provisional slot)
         v2.12.0 : uz.memory_cache In-Process Cache (provisional slot)
         v2.13.0 : Module Integration, Recipes and Docs
@@ -268,7 +268,7 @@ timeline
 | **v2.7.0** | **Sessions, JWT, and Security** | `uz.sessions` sealed-cookie sessions, `uz.jwt` HS/RS/ES/EdDSA and JWKS, cookies, rate limiter, CORS | Session tamper/replay and JWT algorithm-confusion suites pass; HttpArena `production-stack` auth ready |
 | **v2.8.0** | **Metrics and Tracing** | Expanded `uz.metrics`, lock-free counters/histograms, `/metrics`, `uz.trace`, W3C context, OTLP/HTTP export | Zero overhead on request hot paths; OTLP golden tests pass |
 | **v2.9.0** | **Reliability & Multi-OS** | Graceful drain, socket takeover, multi-OS CI | Clean multi-OS test matrix, zero-downtime reload |
-| **v2.10.0** | **Object Storage** (provisional) | `uz.s3`: SigV4, presigned URLs, streaming GET/PUT, multipart, bounded retries | Mock S3 vector suite and optional MinIO gate pass |
+| **v2.10.0** | **Object Storage** | `uz.s3` with SigV4, presigned URLs, streaming GET/PUT, multipart and bounded retries | Mock S3, optional MinIO and the TLS allocation decision |
 | **v2.11.0** | **Durable Jobs** (provisional) | `uz.jobs`: SQL-backed queue, enqueue-in-transaction, leases, retries, schedules | At-least-once claim, retry, and shutdown tests pass |
 | **v2.12.0** | **In-Process Cache** (provisional) | `uz.memory_cache`: fixed-capacity typed keyspace, TTL, eviction, stats | No allocation after init; hit/miss/eviction tests pass |
 | **v2.13.0** | **Module Integration** | Service lifecycle, feature flags, recipes, docs, C ABI boundary statement | Every module has a runnable example and a gate |
@@ -3864,7 +3864,7 @@ that does not use them.
 
 **Relationship to the v2.x sections:** sections 9, 11, 13, and 14 already carry
 the detailed SQL, proto/gRPC, sessions/JWT, and metrics/tracing tasks. This
-section is the integration contract, the missing S3/jobs/cache work, and the
+section is the integration contract, the S3/jobs/cache work, and the
 release mapping. When the two disagree, the more specific task in sections 9,
 11, 13, or 14 wins for its module; this section wins for lifecycle, naming,
 feature gates, and release sequencing.
@@ -3899,7 +3899,7 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This inventory reflects the 2.9.0 implementation. Extend the existing module where
+This inventory reflects the 2.10.0 implementation. Extend the existing module where
 it already owns the behavior.
 
 | Capability | Current state | Public name today | New module or change |
@@ -3911,10 +3911,10 @@ it already owns the behavior.
 | Metrics | Worker counters, gauges and bounded histograms | `uz.metrics` (default on) | Bind future modules through `uz.diagnostics` |
 | JSON-RPC | `src/rpc/json_rpc.zig` | `uz.json_rpc` | Keep |
 | OpenAPI | `src/http/openapi.zig` | `uz.openapi` | Keep |
-| HTTP client | Bounded HTTP/1.1 in `src/client/` | `uz.client` | Reuse for S3, JWKS, and the OTLP exporter |
+| HTTP client | HTTP/1.1 with bounded producers, sinks and deadlines | `uz.client` | Shared by S3, JWKS and the OTLP exporter |
 | Web Crypto subset | AES-GCM/HMAC/SHA in `src/crypto/subtle.zig` | `uz.crypto_subtle` | Sessions/JWT use it |
 | SQL | Worker-local PostgreSQL and SQLite in `src/sql/` | `uz.sql` (`-Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
-| S3 | Not present | none | `uz.s3` |
+| S3 | [Worker-local HTTPS storage](docs/s3.md) | `uz.s3` (`-Ds3=true`) | One connection per attempt until client pooling |
 | Jobs | Not present | none | `uz.jobs` |
 | In-process cache | Not present | none | `uz.memory_cache` |
 | Sessions | Sealed cookies and CSRF | `uz.sessions` (`-Dsessions=true`) | See section 13 |
@@ -4009,42 +4009,43 @@ integration contract only.
 
 ### 17.5 FS-2: S3 (`uz.s3`)
 
-**Release:** provisional v2.10.0, or after the client pooling boundary
-(v3.7) if the maintainer requires pooled connections for production S3.
+The 2.10.0 candidate implements [`uz.s3`](docs/s3.md). The
+[S3 gates](CI_CD_PIPELINE.md#s3-gates) cover the verified TLS peer,
+SigV4, XML, retries, consumer symbols and disposable MinIO. Both examples
+ran against MinIO over HTTPS. Each attempt opens a new TLS connection.
 
-**Problem:** object storage is the most common external service after SQL.
-Nilo ships `nilo_s3`; Dusty recommends an external client. µWebZockets has the
-HTTP client, BoringSSL, and bounded buffers, but no SigV4, multipart, or
-presigned URL surface.
+The codec object has no allocator references. BoringSSL can still allocate
+per connection. Release acceptance of this exception remains open in
+[ADR 0020](docs/adr/0020-s3-worker-storage.md).
 
 **Tasks:**
 
-- [ ] Define `src/s3/` with `S3` service config, per-worker client, operation
+- [x] Define `src/s3/` with `S3` service config, per-worker client, operation
       errors, and bounded request/response buffers.
-- [ ] SigV4:
+- [x] SigV4:
       - Canonical request, canonical headers, signed headers, payload hash.
       - HMAC-SHA256 signing key derivation with the existing crypto module.
       - Constant-time comparison for any MAC verification.
       - Clock skew handling and `RequestTimeTooSkewed` mapping.
       - `UNSIGNED-PAYLOAD` policy only over verified TLS, documented.
-- [ ] Operations:
+- [x] Operations:
       - `headObject`, `getObject`, `putObject`, `deleteObject`, `copyObject`.
       - `listObjectsV2` with bounded keys, continuation token, and page size.
       - Multipart create/upload part/complete/abort with bounded part counts
         and part size.
       - Presigned GET/PUT URL generation as a pure function with an expiry.
-- [ ] Streaming:
+- [x] Streaming:
       - GET streams into a caller-owned buffer or sink; never buffers the
         whole object.
       - PUT accepts a bounded body or a producer callback; no unbounded
         retry of a non-rewindable body.
       - Multipart part bodies are bounded and can be retried individually.
-- [ ] Retries:
+- [x] Retries:
       - Idempotent operations only; bounded attempts, exponential backoff with
         jitter, and a deadline.
       - Honor `Retry-After` and `SlowDown` within the bound.
       - Do not retry a partially consumed stream unless it is rewindable.
-- [ ] Security:
+- [x] Security:
       - TLS verification is required; no `verify = false` shortcut.
       - Endpoint validation and an optional allowlist; handle region redirects
         only to the configured endpoint/region.
@@ -4052,25 +4053,25 @@ presigned URL surface.
         except the intended presigned URL.
       - SSRF controls for a caller-supplied endpoint; do not fetch arbitrary
         redirects.
-- [ ] Errors: map HTTP status and S3 error codes to a stable error set;
+- [x] Errors: map HTTP status and S3 error codes to a stable error set;
       include the request id for support without leaking credentials.
-- [ ] Add a bounded XML reader for the S3 error and ListObjectsV2 shapes. Do
+- [x] Add a bounded XML reader for the S3 error and ListObjectsV2 shapes. Do
       not add a general XML dependency; parse only the documented elements and
       reject unexpected nesting or oversized text.
-- [ ] Metrics/tracing: operation, status, bytes, retries, and latency; span
+- [x] Metrics/tracing: operation, status, bytes, retries, and latency; span
       attributes exclude bucket secrets and object bodies.
-- [ ] Tests:
+- [x] Tests:
       - SigV4 golden vectors and presigned URL vectors.
       - Mock S3 loopback server for success, 403, 404, 409, 429, 500, slow
         body, truncated body, and redirect.
       - Multipart complete/abort and part retry.
       - Optional MinIO integration gate with a documented skip reason.
       - Fuzz the canonicalization and XML error parser.
-- [ ] Docs: `docs/s3.md`, a local MinIO example, a presigned-upload example,
+- [x] Docs: `docs/s3.md`, a local MinIO example, a presigned-upload example,
       and an explicit "not an AWS SDK" boundary.
 
-**Depends on:** FS-0, `uz.client`, BoringSSL, `uz.proto` (optional for XML?
-No, S3 uses XML; proto not required), metrics/trace optional.
+Depends on FS-0, `uz.client` and BoringSSL. Metrics and tracing are
+optional. The XML codec has no Protobuf dependency.
 
 ### 17.6 FS-3: Jobs (`uz.jobs`)
 
@@ -4310,16 +4311,15 @@ modules are green.
 | v2.5.0 | `uz.proto`, gRPC | FS-0, HTTP/2 | Proto vectors + gRPC interop |
 | v2.7.0 | `uz.sessions`, `uz.jwt` | FS-0, cookie, crypto, client (JWKS) | Tamper/replay + alg confusion |
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
-| v2.10.0 (prov.) | `uz.s3` | FS-0, client, BoringSSL | SigV4 vectors + mock S3 |
+| v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
 | v2.11.0 (prov.) | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
 | v2.14.0 (prov.) | MCP server tools-only | JSON-RPC, OpenAPI, SSE, auth/sessions, trace | MCP conformance + security |
 
 Provisional means the maintainer may move the release slot after the
-dependency and security evidence is known. Do not start S3 before the client
-TLS verification boundary is understood; S3 may use the current one-request
-client, but production guidance must state the pooling limitation.
+dependency and security evidence is known. [S3 production limits](docs/s3.md#configuration-and-trust)
+cover verification, peer pinning and the lack of client pooling.
 
 ### 17.15 Module test matrix and gates
 
@@ -4375,7 +4375,7 @@ change that lands the module.
 
 - [ ] FS-0 lifecycle and feature gates are green.
 - [ ] `uz.sql` supports PostgreSQL and SQLite with typed rows and migrations.
-- [ ] `uz.s3` supports SigV4, get/put/head/delete/list, multipart, and
+- [x] `uz.s3` supports SigV4, get/put/head/delete/list, multipart, and
       presigned URLs with mock/live gates.
 - [ ] `uz.jobs` supports enqueue-in-transaction, leases, retries, and
       schedules with at-least-once documentation.
@@ -6494,7 +6494,7 @@ Design summary:
 | v2.5.0 | `uz.proto`, gRPC | FS-0, HTTP/2 | Proto vectors + gRPC interop |
 | v2.7.0 | `uz.sessions`, `uz.jwt` | FS-0, cookie, crypto, client (JWKS) | Tamper/replay + alg confusion |
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
-| v2.10.0 (prov.) | `uz.s3` | FS-0, client, BoringSSL | SigV4 vectors + mock S3 |
+| v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
 | v2.11.0 (prov.) | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
@@ -7014,7 +7014,7 @@ Create these as decisions land. Keep them short and link the evidence.
 | 0017 | Windows support claim and release evidence | WS-6 |
 | 0018 | Optional module lifecycle, feature gates, and C ABI boundary | WS-11 / FS-0 |
 | 0019 | SQL module: PostgreSQL wire, SQLite, pools, migrations, typed rows | FS-1 |
-| 0020 | S3 module: SigV4, streaming, multipart, presigned URLs, SSRF policy | FS-2 |
+| [0020](docs/adr/0020-s3-worker-storage.md) | S3 ownership, SigV4, streaming, multipart, presigned URLs and endpoint policy | FS-2 |
 | 0021 | Jobs module: SQL queue, leases, retries, schedules, at-least-once | FS-3 |
 | 0022 | In-process cache: fixed capacity, eviction, TTL, per-worker isolation | FS-4 |
 | [0023](docs/adr/0023-sealed-sessions.md) | Sealed cookies, key rotation, fixation and revocation | FS-5 |
@@ -7484,16 +7484,18 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [x] Socket handoff (A-4) completes the [rolling test](scripts/check_rolling_restart.py)
       without dropped connections using `SO_REUSEPORT` and `systemd` activation.
 
-### v2.10.0 provisional checklist (`uz.s3`)
+### v2.10.0 checklist (`uz.s3`)
 
-- [ ] SigV4 canonicalization and presigned URLs pass golden vectors.
-- [ ] get/put/head/delete/list are bounded and tested against a mock S3.
-- [ ] A bounded XML error/ListObjectsV2 reader rejects unexpected shapes.
-- [ ] Multipart upload completes and aborts correctly.
-- [ ] TLS verification, endpoint allowlist, and credential redaction pass.
-- [ ] Retries are idempotent-only and bounded.
-- [ ] Optional MinIO gate passes or skips with a written reason.
-- [ ] `docs/s3.md` and examples compile.
+- [x] SigV4 canonicalization and presigned URLs pass golden vectors.
+- [x] get/put/head/delete/list are bounded and tested against a mock S3.
+- [x] A bounded XML error/ListObjectsV2 reader rejects unexpected shapes.
+- [x] Multipart upload completes and aborts correctly.
+- [x] TLS verification, endpoint allowlist, and credential redaction pass.
+- [x] Retries are idempotent-only and bounded.
+- [x] Optional MinIO gate passes or skips with a written reason.
+- [x] [S3 documentation](docs/s3.md) links resolve and both examples compile.
+- [ ] Maintainer decision on the BoringSSL allocation exception in
+      [ADR 0020](docs/adr/0020-s3-worker-storage.md).
 
 ### v2.11.0 provisional checklist (`uz.jobs`)
 
