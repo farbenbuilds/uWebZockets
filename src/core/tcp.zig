@@ -203,6 +203,7 @@ pub const TcpConnection = struct {
     network_bio: ?*c.BIO = null,
     protocol_state: ProtocolState = .detect,
     is_tls_handshake_done: bool = false,
+    awaiting_tls_request: bool = false,
     tls_shutdown_started: bool = false,
     read_active: bool = false,
     is_writing: bool = false,
@@ -416,6 +417,7 @@ pub const TcpConnection = struct {
         if (self.network_bio) |bio| _ = c.BIO_free(bio);
         self.network_bio = null;
         self.is_tls_handshake_done = false;
+        self.awaiting_tls_request = false;
         self.tls_shutdown_started = false;
     }
 
@@ -464,7 +466,12 @@ pub const TcpConnection = struct {
                             try self.h2.reset();
                             self.protocol_state = .http2;
                         },
-                        .http1, .none => self.protocol_state = .http,
+                        .http1, .none => {
+                            self.protocol_state = .http;
+                            // ALPN selects HTTP/1 before the client has had an
+                            // opportunity to send its first request.
+                            self.awaiting_tls_request = true;
+                        },
                     }
                     return;
                 },
@@ -491,6 +498,7 @@ pub const TcpConnection = struct {
             if (capacity == 0) break;
             const read_bytes = c.SSL_read(ssl, &plain_buffer, @min(plain_buffer.len, capacity));
             if (read_bytes > 0) {
+                self.awaiting_tls_request = false;
                 self.route_decrypted_data(plain_buffer[0..@intCast(read_bytes)]);
                 continue;
             }
@@ -3100,6 +3108,7 @@ pub fn drain_connection(conn: *TcpConnection) void {
         // request, including protocol detection and the TLS handshake.
         .detect => return,
         .http => {
+            if (conn.awaiting_tls_request) return;
             if (conn.request_len != 0 or conn.dispatch_suspended or conn.streaming_active) return;
             if (conn.stream_producer != null or conn.file_body != null) return;
             close_after_flush(conn);

@@ -64,6 +64,13 @@ pub fn inject(
         compile.dependOn(&b.addInstallArtifact(auth, .{}).step);
     }
     if (target.result.os.tag == .linux) {
+        const rolling = add_example(b, target, optimize, module, sanitizer, .{
+            .name = "rolling_server",
+            .source = "examples/rolling_server.zig",
+            .description = "Run the Linux rolling restart example",
+        });
+        const install = b.step("rolling-example", "Install the Linux rolling restart example");
+        install.dependOn(&b.addInstallArtifact(rolling, .{}).step);
         const benchmark = add_example(b, target, optimize, module, sanitizer, .{
             .name = "sse_benchmark",
             .source = "examples/sse_benchmark.zig",
