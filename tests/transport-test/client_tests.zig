@@ -1535,6 +1535,7 @@ test "JWKS loopback verifies authority, replaces keys, and expires after a faile
     const expires_at = cache.expires_at;
     while (scheduler.current_time_ms() < expires_at) try loop.xev_loop.run(.once);
     try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, next_token, options));
+    try std.testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&storage), 0));
 }
 
 const JwksRouteClock = struct {

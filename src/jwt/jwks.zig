@@ -83,9 +83,13 @@ pub const Cache = struct {
 
     /// Consults only a fresh snapshot. A miss records demand for the timer.
     /// Returned claims borrow only the caller's decode storage.
-    pub fn verify(self: *Cache, comptime T: type, token: []const u8, options: VerifyOptions) !T {
-        const scheduler = self.scheduler orelse return error.KeyNotFound;
-        if (self.stopping or scheduler.current_time_ms() >= self.expires_at) {
+    pub fn verify(self: *Cache, comptime T: type, token: []const u8, options: VerifyOptions) jwt.VerifyError!T {
+        const fresh = if (self.scheduler) |scheduler|
+            !self.stopping and scheduler.current_time_ms() < self.expires_at
+        else
+            false;
+        if (!fresh) {
+            options.storage.clear();
             self.refresh_requested = true;
             return error.KeyNotFound;
         }

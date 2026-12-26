@@ -39,7 +39,8 @@ const max_claim_tokens = 192;
 const max_claim_value_bytes = 1024;
 
 /// Caller-owned decode and JSON storage. Returned views remain live until
-/// this storage is used again. The token buffer may be released on return.
+/// this storage is used again. Verification wipes it on any error. After
+/// success, call clear when done with the views. The token can be released.
 pub const Storage = struct {
     payload: [max_payload_bytes]u8,
     json: [32 * 1024]u8 align(16),
@@ -94,6 +95,7 @@ const JsonError = error{ CapacityExceeded, DuplicateField, MalformedJson };
 /// for the registered fields, or a type supported by std.json for application
 /// claims. All returned slices borrow storage, including escaped strings.
 pub fn verify(comptime T: type, token: []const u8, options: VerifyOptions) VerifyError!T {
+    errdefer options.storage.clear();
     if (options.algorithms.len == 0 or options.algorithms.len > std.enums.values(Algorithm).len or
         options.keys.len > max_keys) return error.InvalidConfiguration;
     const compact = try split_token(token);

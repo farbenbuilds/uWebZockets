@@ -46,6 +46,56 @@ test "JWT verifies the RFC 7515 HS256 vector and returns borrowed typed claims" 
     try testing.expect(claims.@"http://example.com/is_root");
 }
 
+test "JWT clears all verification scratch on early and late failures" {
+    var secret: [64]u8 = undefined;
+    try base64.Decoder.decode(&secret, vector_secret);
+    defer std.crypto.secureZero(u8, &secret);
+    var keys = [_]jwt.Key{.{ .material = try jwt.hs256_key(&secret) }};
+    defer keys[0].material.clear();
+    var storage: jwt.Storage = undefined;
+    const scratch = std.mem.asBytes(&storage);
+    @memset(scratch, 0x5a);
+    var options: jwt.VerifyOptions = .{
+        .algorithms = &.{.hs256},
+        .keys = &keys,
+        .storage = &storage,
+        .policy = .{ .now = 1 },
+    };
+    const claims = try jwt.verify(jwt.Claims, hs256_vector, options);
+    try testing.expectEqualStrings("joe", claims.iss.?);
+    options.algorithms = &.{};
+    try testing.expectError(error.InvalidConfiguration, jwt.verify(jwt.Claims, hs256_vector, options));
+    try testing.expect(std.mem.allEqual(u8, scratch, 0));
+
+    options.algorithms = &.{.hs256};
+    var invalid = hs256_vector[0..hs256_vector.len].*;
+    invalid[invalid.len - 2] = 'A';
+    @memset(scratch, 0x5a);
+    try testing.expectError(error.InvalidSignature, jwt.verify(jwt.Claims, &invalid, options));
+    try testing.expect(std.mem.allEqual(u8, scratch, 0));
+
+    options.policy.now = 1_300_819_380;
+    try testing.expectError(error.Expired, jwt.verify(jwt.Claims, hs256_vector, options));
+    try testing.expect(std.mem.allEqual(u8, scratch, 0));
+}
+
+test "JWT clears verification scratch when the JWKS service is unavailable" {
+    var cache: jwt.jwks.Cache = .{ .config = .{
+        .peer = "127.0.0.1",
+        .authority = "localhost",
+        .path = "/jwks",
+        .ca_path = "ca.pem",
+    } };
+    var storage: jwt.Storage = undefined;
+    @memset(std.mem.asBytes(&storage), 0x5a);
+    try testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, rs256_vector, .{
+        .algorithms = &.{.rs256},
+        .storage = &storage,
+        .policy = .{ .now = 1 },
+    }));
+    try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&storage), 0));
+}
+
 test "JWT verifies the RFC 7515 RS256 and ES256 vectors" {
     const modulus_text = "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddx" ++
         "HmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMs" ++
