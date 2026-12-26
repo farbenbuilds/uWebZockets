@@ -102,6 +102,8 @@ pub fn inject(
         .{ .name = "grpc_frame", .source = "fuzz/grpc_frame.zig", .smoke = "fuzz/smoke_grpc.zig" },
         .{ .name = "jwt_compact", .source = "fuzz/jwt_compact.zig", .smoke = "fuzz/smoke_jwt.zig" },
         .{ .name = "session_envelope", .source = "fuzz/session_envelope.zig", .smoke = "fuzz/smoke_sessions.zig" },
+        .{ .name = "trace_context", .source = "fuzz/trace_context.zig", .smoke = "fuzz/smoke_trace.zig" },
+        .{ .name = "otlp_trace", .source = "fuzz/otlp_trace.zig", .smoke = "fuzz/smoke_otlp.zig" },
     };
 
     const object_step = b.step("oss-fuzz-objects", "Build libFuzzer ABI objects with sanitizer coverage");

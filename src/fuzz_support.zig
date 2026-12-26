@@ -12,4 +12,6 @@ pub const proto = @import("uz.proto");
 pub const grpc_frame = @import("grpc_frame");
 pub const fuzz_jwt = @import("fuzz/jwt_compact.zig");
 pub const fuzz_session_envelope = @import("fuzz/session_envelope.zig");
+pub const trace = @import("observability/trace.zig");
+pub const otlp = @import("trace/codec.zig");
 pub const repeat_fixture = @import("fuzz/repeat_fixture.zig").repeat_fixture;
