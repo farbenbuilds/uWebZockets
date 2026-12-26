@@ -50,7 +50,10 @@ pub const Routes = struct {
         const handle = request.session() orelse return unavailable(response);
         var cookie: uz.sessions.CookieBuffer = undefined;
         defer std.crypto.secureZero(u8, &cookie);
-        const issued = handle.login(claims.sub.?, &cookie) catch return unavailable(response);
+        const issued = handle.login(claims.sub.?, &cookie) catch |err| switch (err) {
+            error.PayloadTooLarge => return unauthorized(response),
+            else => return unavailable(response),
+        };
         respond_cookie(response, issued.set_cookie);
     }
 

@@ -2,6 +2,7 @@
 const std = @import("std");
 const support = @import("test_support");
 const auth_routes = @import("auth_routes");
+const vectors = @import("../support/jwt_vectors.zig");
 const uz = support.public_api;
 
 const Secrets = struct {
@@ -19,15 +20,12 @@ const Secrets = struct {
     }
 };
 
-fn make_bearer(out: []u8) []const u8 {
-    const signed = "eyJhbGciOiJIUzI1NiJ9." ++
-        "eyJpc3MiOiJmaXh0dXJlIiwiYXVkIjoicHJvZHVjdGlvbi1zdGFjayIsInN1YiI6InRlc3QtdXNlciIsImV4cCI6MjAwfQ";
-    var mac: [32]u8 = undefined;
-    std.crypto.auth.hmac.sha2.HmacSha256.create(&mac, signed, &Secrets.signing_key);
-    const prefix = "Bearer " ++ signed ++ ".";
+fn make_bearer(out: []u8, comptime subject: []const u8) []const u8 {
+    const payload = "{\"iss\":\"fixture\",\"aud\":\"production-stack\",\"sub\":\"" ++ subject ++ "\",\"exp\":200}";
+    const prefix = "Bearer ";
     @memcpy(out[0..prefix.len], prefix);
-    const suffix = std.base64.url_safe_no_pad.Encoder.encode(out[prefix.len..], &mac);
-    return out[0 .. prefix.len + suffix.len];
+    const token = vectors.sign_hs256(out[prefix.len..], &Secrets.signing_key, "{\"alg\":\"HS256\"}", payload);
+    return out[0 .. prefix.len + token.len];
 }
 
 const Run = struct {
@@ -67,8 +65,13 @@ test "auth routes handle bearer login, session CSRF and logout over loopback" {
     const clock: uz.sessions.Clock = .{ .context = &next_epoch, .now = Secrets.now };
     var keys = [_]uz.jwt.Key{.{ .material = try uz.jwt.hs256_key(&Secrets.signing_key) }};
     defer keys[0].material.clear();
-    var app = try auth_routes.App.init_https_ephemeral(std.testing.io);
+    var allocations = std.testing.FailingAllocator.init(std.testing.allocator, .{
+        .fail_index = 1,
+        .resize_fail_index = 0,
+    });
+    var app = try auth_routes.App.init_configured(std.testing.io, allocations.allocator(), .{ .max_connections = 16 });
     defer app.deinit();
+    app.tls_ctx = try support.tls.TlsContext.init_ephemeral(.{});
     var routes: auth_routes.Routes = .{ .keys = &keys, .issuer = "fixture", .audience = "production-stack", .clock = clock };
     try routes.configure(&app, .{
         .active_key = &Secrets.session_key,
@@ -80,17 +83,26 @@ test "auth routes handle bearer login, session CSRF and logout over loopback" {
     app.cluster_wakeup = try support.xev.Async.init();
     const port = try support.tcp.listener_port(&app.listeners[0]);
     var run: Run = .{ .app = &app };
-    const thread = try std.Thread.spawn(.{}, Run.run, .{&run});
-    defer {
-        app.request_shutdown();
-        thread.join();
-        if (run.failure) |err| std.debug.panic("auth fixture failed: {s}", .{@errorName(err)});
+    {
+        const thread = try std.Thread.spawn(.{}, Run.run, .{&run});
+        defer {
+            app.request_shutdown();
+            thread.join();
+        }
+        try check_auth_requests(port);
     }
+    if (run.failure) |err| return err;
+    // The server's Zig allocator supplies only the startup slab.
+    try std.testing.expectEqual(1, allocations.allocations);
+    try std.testing.expectEqual(0, allocations.resize_index);
+    try std.testing.expect(!allocations.has_induced_failure);
+}
 
+fn check_auth_requests(port: u16) !void {
     var storage: uz.client.FetchStorage = .{};
     try std.testing.expectEqual(@as(u16, 401), (try fetch(&storage, port, .get, "/session", &.{})).status);
     var bearer_storage: [256]u8 = undefined;
-    const bearer = [_]uz.client.Header{.{ .name = "Authorization", .value = make_bearer(&bearer_storage) }};
+    const bearer = [_]uz.client.Header{.{ .name = "Authorization", .value = make_bearer(&bearer_storage, "test-user") }};
     const bearer_result = try fetch(&storage, port, .get, "/bearer", &bearer);
     try std.testing.expectEqual(@as(u16, 200), bearer_result.status);
     try std.testing.expectEqualStrings("text/plain; charset=utf-8", try field(bearer_result, "content-type"));
@@ -116,4 +128,44 @@ test "auth routes handle bearer login, session CSRF and logout over loopback" {
     try std.testing.expectEqual(@as(u16, 204), logout.status);
     try std.testing.expect(std.mem.indexOf(u8, try field(logout, "set-cookie"), "Max-Age=0") != null);
     try std.testing.expectEqual(@as(u16, 200), (try fetch(&storage, port, .get, "/session", &.{session_header})).status);
+    try check_login_limit(port, &storage, session_header, &csrf);
+}
+
+fn check_login_limit(port: u16, storage: *uz.client.FetchStorage, original: uz.client.Header, csrf: []const u8) !void {
+    const subject: [uz.sessions.max_payload_bytes + 1]u8 = @splat('s');
+    var buffer: [1024]u8 = undefined;
+    const at_limit = make_bearer(&buffer, subject[0..uz.sessions.max_payload_bytes]);
+    const accepted = try fetch(storage, port, .post, "/login", &.{.{ .name = "Authorization", .value = at_limit }});
+    try std.testing.expectEqual(204, accepted.status);
+    const set_cookie = try field(accepted, "set-cookie");
+    const pair = set_cookie[0..std.mem.indexOfScalar(u8, set_cookie, ';').?];
+    try check_parallel_sessions(port, original, .{ .name = "Cookie", .value = pair }, csrf);
+
+    const over = make_bearer(&buffer, &subject);
+    const headers = [_]uz.client.Header{.{ .name = "Authorization", .value = over }};
+    const bearer = try fetch(storage, port, .get, "/bearer", &headers);
+    try std.testing.expectEqual(200, bearer.status);
+    try std.testing.expectEqualStrings(&subject, bearer.body);
+    const rejected = try fetch(storage, port, .post, "/login", &headers);
+    try std.testing.expectEqual(401, rejected.status);
+    try std.testing.expectError(error.MissingHeader, field(rejected, "set-cookie"));
+}
+
+fn check_parallel_sessions(port: u16, first: uz.client.Header, second: uz.client.Header, csrf: []const u8) !void {
+    var left: uz.client.FetchStorage = .{};
+    var right: uz.client.FetchStorage = .{};
+    const io = std.testing.io;
+    const headers = [_]uz.client.Header{first};
+    var pending = try io.concurrent(fetch, .{ &left, port, .get, "/session", &headers });
+    const second_result = fetch(&right, port, .get, "/session", &.{second});
+    const original = try pending.await(io);
+    const other = try second_result;
+    try std.testing.expectEqual(200, original.status);
+    try std.testing.expectEqual(200, other.status);
+    try std.testing.expectEqualStrings(csrf, original.body);
+    try std.testing.expectEqual(csrf.len, other.body.len);
+    try std.testing.expect(!std.mem.eql(u8, csrf, other.body));
+    const mismatch = try fetch(&left, port, .post, "/logout", &.{ first, .{ .name = "X-CSRF-Token", .value = other.body } });
+    try std.testing.expectEqual(401, mismatch.status);
+    try std.testing.expectError(error.MissingHeader, field(mismatch, "set-cookie"));
 }
