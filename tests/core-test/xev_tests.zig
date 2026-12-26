@@ -5,6 +5,7 @@ const support = @import("test_support");
 const status = support.status;
 const core_loop = support.loop;
 const xev = @import("xev");
+const tcp = support.tcp;
 
 test "xev: detect selects an available backend" {
     const previous = xev.backend();
@@ -153,4 +154,179 @@ test "xev: every loop in one process uses the same backend" {
     try core_loop.run(&loops[0]);
     try std.testing.expectEqual(@as(usize, 1), cycle.ticks);
     try std.testing.expect(cycle.woke);
+}
+
+const EpollCase = enum { accept, ready_accept, read, ready_read, ready_write };
+
+fn check_epoll_cancel(scenario: EpollCase) !void {
+    if (comptime !xev.dynamic or !@hasField(xev.Backend, "epoll")) return error.SkipZigTest;
+
+    // Only raw loops can exercise a different backend. Retire every watcher
+    // before restoring the process-wide selection, including on failure.
+    const previous = xev.backend();
+    try std.testing.expect(xev.prefer(.epoll));
+    const result = run_epoll_case(scenario);
+    if (previous != .epoll) try std.testing.expect(xev.prefer(previous));
+    try result;
+}
+
+fn run_epoll_case(scenario: EpollCase) !void {
+    var pool = xev.ThreadPool.init(.{ .max_threads = 1 });
+    defer {
+        pool.shutdown();
+        pool.deinit();
+    }
+    var loop = core_loop.Loop{
+        .xev_loop = try xev.Loop.init(.{ .entries = 256, .thread_pool = &pool }),
+    };
+    defer loop.xev_loop.deinit();
+    const before = try count_fds();
+    var port: u16 = 0;
+    for (0..8) |generation| {
+        const arm = generation % 2 == 0;
+        switch (scenario) {
+            .accept, .ready_accept => port = try close_listener(&loop, port, arm, scenario == .ready_accept),
+            .read, .ready_read, .ready_write => try close_io(&loop, arm, scenario),
+        }
+    }
+    try std.testing.expectEqual(before, try count_fds());
+}
+
+fn count_fds() !usize {
+    const io = std.testing.io;
+    var dir = try std.Io.Dir.openDirAbsolute(io, "/proc/self/fd", .{ .iterate = true });
+    defer dir.close(io);
+    var iterator = dir.iterate();
+    var count: usize = 0;
+    while (try iterator.next(io)) |_| count += 1;
+    return count;
+}
+
+const AcceptProbe = struct {
+    loop: *core_loop.Loop,
+    count: usize = 0,
+
+    fn accepted(socket: xev.TCP, userdata: ?*anyopaque) void {
+        const self: *AcceptProbe = @ptrCast(@alignCast(userdata.?));
+        self.count += 1;
+        tcp.close_socket(xev.tcp_fd(socket));
+    }
+
+    fn stop(
+        server: ?*tcp.TcpServer,
+        _: *xev.Loop,
+        _: *xev.Completion,
+        result: xev.Timer.RunError!void,
+    ) xev.CallbackAction {
+        result catch @panic("accept cancellation timer failed");
+        const self: *AcceptProbe = @ptrCast(@alignCast(server.?.user_data.?));
+        tcp.close_server(server.?, self.loop);
+        return .disarm;
+    }
+};
+
+fn close_listener(loop: *core_loop.Loop, port: u16, arm: bool, ready: bool) !u16 {
+    var probe = AcceptProbe{ .loop = loop };
+    var server = try tcp.init_server("127.0.0.1", port, AcceptProbe.accepted, &probe);
+    defer tcp.deinit_server(&server);
+    const bound = try tcp.listener_port(&server);
+    tcp.accept_start(&server, loop);
+    if (arm or ready) try loop.xev_loop.run(.no_wait);
+    if (ready) {
+        server.finish_accepted = true;
+        const address = try std.Io.net.IpAddress.parse("127.0.0.1", bound);
+        const client = try address.connect(std.testing.io, .{ .mode = .stream });
+        defer client.close(std.testing.io);
+        var bytes: [1]u8 = undefined;
+        var writer = client.writer(std.testing.io, &bytes);
+        try writer.interface.writeAll("x");
+        try writer.interface.flush();
+        var timer = try xev.Timer.init();
+        defer timer.deinit();
+        var tick: xev.Completion = .{};
+        timer.run(&loop.xev_loop, &tick, 0, tcp.TcpServer, &server, AcceptProbe.stop);
+        try loop.xev_loop.run(.no_wait);
+        try std.testing.expect(server.closing);
+    } else {
+        tcp.close_server(&server, loop);
+    }
+    try core_loop.run(loop);
+    try std.testing.expectEqual(@as(usize, @intFromBool(ready)), probe.count);
+    try std.testing.expect(server.close_complete);
+    try std.testing.expectEqual(.dead, server.accept_completion.state());
+    try std.testing.expectEqual(.dead, server.accept_cancel_completion.state());
+    return bound;
+}
+
+fn cancel_ready_io(
+    conn: ?*tcp.TcpConnection,
+    _: *xev.Loop,
+    _: *xev.Completion,
+    result: xev.Timer.RunError!void,
+) xev.CallbackAction {
+    result catch @panic("I/O cancellation timer failed");
+    tcp.close_connection(conn.?);
+    return .disarm;
+}
+
+fn close_io(loop: *core_loop.Loop, arm: bool, scenario: EpollCase) !void {
+    var pair: [2]std.posix.fd_t = undefined;
+    if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0)
+        return error.SocketPairFailed;
+    defer tcp.close_socket(pair[1]);
+    var conn = tcp.TcpConnection{ .socket = xev.TCP.initFd(pair[0]) };
+    tcp.read_start(&conn, loop);
+    if (arm or scenario != .read) try loop.xev_loop.run(.no_wait);
+    var data = [_]u8{'x'};
+    var timer = try xev.Timer.init();
+    defer timer.deinit();
+    var tick: xev.Completion = .{};
+    if (scenario != .read) {
+        // epoll fires timers before dispatching ready descriptors. Close queues
+        // a cancel for the next tick while the ready operation can still run.
+        if (scenario == .ready_write) {
+            conn.write_queue = &data;
+            conn.set_write_len(data.len);
+            conn.arm_write();
+        } else {
+            try std.testing.expectEqual(1, std.c.write(pair[1], "x", 1));
+        }
+        timer.run(&loop.xev_loop, &tick, 0, tcp.TcpConnection, &conn, cancel_ready_io);
+        try loop.xev_loop.run(.no_wait);
+        try std.testing.expect(conn.closing);
+    } else {
+        tcp.close_connection(&conn);
+    }
+    try core_loop.run(loop);
+    try std.testing.expect(conn.close_complete);
+    try std.testing.expect(!conn.read_active);
+    try std.testing.expect(!conn.read_cancel_active);
+    try std.testing.expect(!conn.is_writing);
+    try std.testing.expect(!conn.write_cancel_active);
+    var response: [1]u8 = undefined;
+    if (scenario == .ready_write) {
+        try std.testing.expectEqual(1, std.c.recv(pair[1], &response, 1, std.posix.MSG.DONTWAIT));
+        try std.testing.expectEqualSlices(u8, &data, &response);
+    }
+    try std.testing.expectEqual(0, std.c.recv(pair[1], &response, 1, std.posix.MSG.DONTWAIT));
+}
+
+test "xev: epoll cancel releases the listener for immediate rebind" {
+    try check_epoll_cancel(.accept);
+}
+
+test "xev: epoll cancel closes queued and active reads" {
+    try check_epoll_cancel(.read);
+}
+
+test "xev: epoll cancel tolerates a ready read in the closing tick" {
+    try check_epoll_cancel(.ready_read);
+}
+
+test "xev: epoll cancel retires a ready write in the closing tick" {
+    try check_epoll_cancel(.ready_write);
+}
+
+test "xev: epoll cancel delivers an accept that won the closing tick" {
+    try check_epoll_cancel(.ready_accept);
 }

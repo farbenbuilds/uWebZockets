@@ -234,6 +234,15 @@ fn cancel_dynamic(
                         raw_completion: *BackendApi.Completion,
                         result: BackendApi.Result,
                     ) BackendApi.CallbackAction {
+                        if (comptime std.mem.eql(u8, @tagName(tag), "epoll")) {
+                            // The pinned backend closes its duplicate on normal
+                            // disarm, but cancellation only unregisters it.
+                            const target = raw_completion.op.cancel.c;
+                            const canceled = if (result.cancel) |_| true else |_| false;
+                            if (canceled and target.flags.dup) {
+                                _ = std.os.linux.close(target.flags.dup_fd);
+                            }
+                        }
                         const typed_loop: *Loop = @fieldParentPtr(
                             "backend",
                             @as(*Loop.Union, @fieldParentPtr(@tagName(tag), raw_loop)),

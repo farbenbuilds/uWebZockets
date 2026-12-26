@@ -2929,6 +2929,9 @@ fn on_read_complete(
         }
     }
     if (conn.closing) {
+        // An epoll cancel submitted in this batch owns deregistration. Let it
+        // retire the watcher once, even if the descriptor was also ready.
+        if (conn.read_cancel_active and xev.cancel_abandons_target()) return .rearm;
         release_closed_connection(conn);
         return .disarm;
     }
@@ -2989,6 +2992,7 @@ fn on_write_complete(
     }
     if (conn.closing) {
         conn.write_in_flight_len = 0;
+        if (conn.write_cancel_active and xev.cancel_abandons_target()) return .rearm;
         release_closed_connection(conn);
         return .disarm;
     }
@@ -3746,6 +3750,12 @@ fn on_accept_cancel_complete(
     return .disarm;
 }
 
+fn retire_accept(server: *TcpServer) xev.CallbackAction {
+    if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
+    if (xev.cancel_abandons_target() and server.accept_cancel_completion.state() == .active) return .rearm;
+    return .disarm;
+}
+
 fn on_accept_complete(
     user_data: ?*TcpServer,
     loop: *xev.Loop,
@@ -3757,8 +3767,7 @@ fn on_accept_complete(
     const server = user_data.?;
     const accepted_socket = result catch |err| {
         if (!server.closing) return accept_failed(server, loop, err);
-        if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
-        return .disarm;
+        return retire_accept(server);
     };
 
     server.accept_fail_streak = 0;
@@ -3766,17 +3775,13 @@ fn on_accept_complete(
     if (server.closing and !server.finish_accepted) {
         // AcceptEx can win cancellation and transfer a live socket.
         close_unregistered_socket(accepted_socket);
-        if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
-        return .disarm;
+        return retire_accept(server);
     }
 
     request_quickack(xev.tcp_fd(accepted_socket));
     set_nodelay(xev.tcp_fd(accepted_socket));
     server.on_connection(accepted_socket, server.user_data);
-    if (server.closing) {
-        if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
-        return .disarm;
-    }
+    if (server.closing) return retire_accept(server);
     return .rearm;
 }
 
