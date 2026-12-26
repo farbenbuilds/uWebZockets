@@ -451,6 +451,14 @@ test "ws: publish visits only the live subscribers of one topic" {
     try std.testing.expectEqual(@as(usize, 3), engine.publish_visits);
     try std.testing.expectEqual(@as(usize, 0), cold_conn.write_len);
 
+    // A failed send must advance even at the head or the captured tail.
+    hot_conns[0].write_len = hot_writes[0].len;
+    hot_conns[2].write_len = hot_writes[2].len;
+    engine.publish_visits = 0;
+    try std.testing.expectEqual(1, engine.publish("hot", "next", true));
+    try std.testing.expectEqual(3, engine.publish_visits);
+    try std.testing.expectEqual(0, engine.publish_depth);
+
     // Emptying the topic frees its id; reuse must not deliver to any old row.
     for (&hot_sockets) |*socket| {
         try std.testing.expect(engine.unsubscribe(socket, "hot"));
