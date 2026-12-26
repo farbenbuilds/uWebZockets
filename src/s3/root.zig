@@ -2,12 +2,8 @@
 
 pub const Credentials = @import("credentials.zig").Credentials;
 
-/// Numeric TCP destination paired with the DNS name used for TLS and signing.
-pub const Endpoint = struct {
-    peer: []const u8,
-    authority: []const u8,
-    port: u16 = 443,
-};
+pub const Endpoint = @import("endpoint.zig").Endpoint;
+pub const validate_endpoint = @import("endpoint.zig").validate_endpoint;
 
 /// All slices must remain immutable through worker shutdown.
 pub const Config = struct {
