@@ -506,7 +506,13 @@ pub const TcpConnection = struct {
             const ssl_error = c.SSL_get_error(ssl, read_bytes);
             switch (ssl_error) {
                 c.SSL_ERROR_WANT_READ, c.SSL_ERROR_WANT_WRITE => break,
-                c.SSL_ERROR_ZERO_RETURN => close_after_flush(self),
+                c.SSL_ERROR_ZERO_RETURN => {
+                    // A TLS 1.3 close_notify ends only the peer's writes. Let
+                    // pending HTTP/2 output finish before sending our alert.
+                    if (!self.draining or self.protocol_state != .http2 or self.h2.drain_complete()) {
+                        close_after_flush(self);
+                    }
+                },
                 // A server never observes EARLY_DATA_REJECTED: BoringSSL drops
                 // unaccepted 0-RTT bytes and completes the handshake in place.
                 else => close_connection(self),
@@ -2954,20 +2960,25 @@ fn on_read_complete(
     }
     // A pending read (including EOF) must not cancel the final queued bytes.
     if (conn.close_when_drained) return .disarm;
-    // An END_STREAM can finish the last response between worker drain polls.
-    if (conn.draining and conn.protocol_state == .http2 and conn.h2.drain_complete()) {
-        close_after_flush(conn);
-        return .disarm;
-    }
 
-    const bytes_read = result catch |err| {
-        if (should_warn_read_error(err)) {
-            log.warn("read error: {}", .{err});
-        }
-        close_connection(conn);
-        return .disarm;
+    const bytes_read = result catch |err| switch (err) {
+        error.EOF => 0,
+        else => {
+            if (should_warn_read_error(err)) log.warn("read error: {}", .{err});
+            close_connection(conn);
+            return .disarm;
+        },
     };
 
+    if (conn.draining and conn.protocol_state == .http2) {
+        // A peer FIN only ends input. A queued response or control frame can
+        // still finish on a write completion before the worker deadline.
+        if (conn.h2.drain_complete()) {
+            close_after_flush(conn);
+            return .disarm;
+        }
+        if (bytes_read == 0) return .disarm;
+    }
     if (bytes_read == 0) {
         close_connection(conn);
         return .disarm;
@@ -2988,6 +2999,8 @@ fn on_read_complete(
     }
 
     if (conn.closing or conn.close_when_drained) return .disarm;
+    if (conn.draining and conn.ssl != null and
+        c.SSL_get_shutdown(conn.ssl) & c.SSL_RECEIVED_SHUTDOWN != 0) return .disarm;
     if (conn.read_paused() or conn.streaming_read_capacity() == 0) return .disarm;
     conn.read_active = true;
     return .rearm;

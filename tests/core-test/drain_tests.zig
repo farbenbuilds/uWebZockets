@@ -39,6 +39,57 @@ fn check_last_http2_write(polled: bool) !void {
     try testing.expect(preserved);
 }
 
+test "drain: HTTP/2 peer half-close lets a parked PING ACK follow queued output" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const Session = support.tcp.Http2Session;
+    var storage = Session.Bundle(Session.default_capacities){};
+    var loop = try support.loop.init();
+    defer support.loop.deinit(&loop);
+    var pair: [2]std.posix.fd_t = undefined;
+    if (std.c.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &pair) != 0) return error.SocketPairFailed;
+    defer support.tcp.close_socket(pair[1]);
+
+    var queue: [128]u8 = undefined;
+    var conn = TcpConnection{
+        .socket = @import("xev").TCP.initFd(pair[0]),
+        .loop = loop.get_xev_loop(),
+        .protocol_state = .http2,
+        .h2 = try Session.init(storage.storage()),
+        .write_queue = &queue,
+        .write_batch_depth = 1,
+        .draining = true,
+        .io = testing.io,
+    };
+    const callbacks = conn.http2_callbacks();
+    try conn.h2.receive(support.http2.client_preface ++ "\x00\x00\x00\x04\x00\x00\x00\x00\x00", callbacks);
+    try conn.h2.begin_drain(callbacks);
+    // Fill the visible ring with the already committed SETTINGS and GOAWAY.
+    const committed = conn.write_len;
+    const first = queue;
+    conn.write_queue = queue[0..committed];
+    conn.write_batch_depth = 0;
+    try conn.h2.receive("\x00\x00\x08\x06\x00\x00\x00\x00\x00lastping", callbacks);
+    try testing.expectEqual(1, conn.h2.pending_ack_count);
+    support.tcp.read_start(&conn, &loop);
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.shutdown(pair[1], linux.SHUT.WR)));
+    try support.loop.run(&loop);
+    try testing.expect(!conn.closing and !conn.close_when_drained and !conn.read_active);
+
+    conn.start_write();
+    try support.loop.run(&loop);
+    try testing.expect(conn.h2.drain_complete());
+    support.tcp.drain_connection(&conn);
+    try support.loop.run(&loop);
+    try testing.expect(conn.close_complete);
+    var wire: [160]u8 = undefined;
+    const n = std.c.recv(pair[1], &wire, wire.len, std.posix.MSG.DONTWAIT);
+    const ack = "\x00\x00\x08\x06\x01\x00\x00\x00\x00lastping";
+    try testing.expectEqual(@as(isize, @intCast(committed + ack.len)), n);
+    try testing.expectEqualSlices(u8, first[0..committed], wire[0..committed]);
+    try testing.expectEqualSlices(u8, ack, wire[committed..][0..ack.len]);
+}
+
 const ShutdownProbe = struct {
     app: *TestApp,
     calls: u32 = 0,
