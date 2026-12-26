@@ -728,6 +728,25 @@ test "rate limit: a full table evicts the oldest bucket and stays bounded" {
     try std.testing.expectEqual(middleware.fnv1a_64("tenant-d"), free_buckets[1].key);
 }
 
+test "rate limit: a probe wrapping past the last slot evicts the lowest tied index" {
+    var buckets: [2]middleware.RateLimitBucket = @splat(.{});
+    var limiter = middleware.rate_limit(std.testing.io, .{
+        .rate_per_second = 1,
+        .key_constant = 1,
+    }, &buckets);
+    // Key 1 starts at slot 1. Both slots are equally old.
+    buckets[0] = .{ .key = 0, .last_refill_ns = 100 };
+    buckets[1] = .{ .key = 2, .last_refill_ns = 100 };
+    var request = Request{};
+    var capture = ResponseCapture{};
+    try std.testing.expectEqual(
+        support.radix.MiddlewareResult.stop,
+        try run_rate_limit(&limiter, &request, &capture),
+    );
+    try std.testing.expectEqual(1, buckets[0].key);
+    try std.testing.expectEqual(2, buckets[1].key);
+}
+
 test "rate limit: an empty bucket table fails closed" {
     var limiter = middleware.rate_limit(std.testing.io, .{ .rate_per_second = 2 }, &.{});
     var request = Request{};

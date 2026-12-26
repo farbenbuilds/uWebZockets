@@ -546,7 +546,9 @@ fn locate_bucket(buckets: []const RateLimitBucket, key: u64, probe_ready: bool) 
         if (bucket.key == key) {
             return .{ .index = index, .matched = true, .evicted = false };
         }
-        if (bucket.last_refill_ns < oldest_ns) {
+        if (bucket.last_refill_ns < oldest_ns or
+            (bucket.last_refill_ns == oldest_ns and index < oldest_index))
+        {
             oldest_ns = bucket.last_refill_ns;
             oldest_index = index;
         }
