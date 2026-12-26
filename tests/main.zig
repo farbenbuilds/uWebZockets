@@ -49,6 +49,7 @@ comptime {
         _ = @import("observability-test/trace_tests.zig");
         _ = @import("observability-test/otlp_tests.zig");
     }
+    _ = @import("core-test/activation_tests.zig");
     _ = @import("core-test/core_tests.zig");
     _ = @import("core-test/drain_tests.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("core-test/iocp_tests.zig");

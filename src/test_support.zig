@@ -26,6 +26,7 @@ pub const sql_fuzz = @import("fuzz/sql_parse.zig");
 pub const sql = if (@import("module_options").sql) @import("sql/root.zig") else struct {};
 pub const sql_sqlite = if (@import("module_options").sqlite) @import("sql/sqlite.zig") else struct {};
 pub const sql_migrate_sqlite = if (@import("module_options").sqlite) @import("sql/migrate_sqlite.zig") else struct {};
+pub const activation = @import("core/activation.zig");
 pub const context = @import("core/context.zig");
 pub const drain = @import("core/drain.zig");
 pub const xev = @import("xev");

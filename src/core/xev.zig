@@ -69,6 +69,11 @@ pub inline fn is_kqueue() bool {
     return std.mem.eql(u8, @tagName(api.backend), "kqueue");
 }
 
+/// Linux epoll accepts on the event-loop thread. io_uring submits the accept.
+pub inline fn linux_listener_needs_nonblocking() bool {
+    return api.backend == .epoll;
+}
+
 /// Reports whether canceling an armed fd completion abandons that completion's
 /// callback. epoll removes the registration without invoking it; the close
 /// callback must clear the flags such a completion would otherwise clear.
