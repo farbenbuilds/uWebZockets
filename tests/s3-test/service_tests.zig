@@ -417,3 +417,52 @@ test "s3: worker reuses exhausted caller storage and clears signatures before ch
     try testing.expect(!s3.cancel(chain.service));
     try testing.expectEqual(slab.len, fixed.end_index);
 }
+
+fn fill_entropy(_: ?*anyopaque, output: []u8) error{EntropyFailed}!void {
+    @memset(output, 0x42);
+}
+
+test "s3: worker counts one logical operation and excludes object data from diagnostics" {
+    const options = @import("module_options");
+    if (!options.metrics or !options.trace) return;
+    const trace = uz.trace;
+    var metrics: uz.metrics.Registry = .{};
+    var slots: [1]trace.Slot = @splat(.{});
+    var spans: [2]trace.Span = undefined;
+    var tracer: trace.Worker = .{ .slots = &slots, .queue = .{ .storage = &spans }, .entropy = .{ .fill = fill_entropy } };
+    var harness: Harness = .{};
+    try start(&harness, &.{ unavailable, response("200 OK", "private-body") }, .{});
+    defer stop(&harness);
+    const worker = &harness.worker;
+    var bytes: [32]u8 = undefined;
+    var output: runner.Capture = .{};
+    const get: s3.Get = .{ .object = object, .destination = .{ .buffer = &bytes } };
+    try s3.submit(&worker.service, .{ .get_object = get }, .{
+        .context = &output,
+        .callback = runner.capture,
+        .diagnostics = .{ .metrics = &metrics, .tracer = &tracer },
+    });
+    try testing.expectEqual(1, uz.metrics.diagnostics(&metrics, .s3).active);
+    try runner.drive(worker, &output);
+    try testing.expectEqual(0, uz.metrics.diagnostics(&metrics, .s3).active);
+    try testing.expectEqual(1, uz.metrics.get(&metrics, .s3_calls));
+    try testing.expectEqual(0, uz.metrics.get(&metrics, .s3_errors));
+    try testing.expectEqual(2, uz.metrics.get(&metrics, .client_calls));
+    var scrape: [uz.metrics.render_capacity]u8 = undefined;
+    const text = try uz.metrics.render(&metrics, .prometheus, null, &scrape);
+    try testing.expect(std.mem.find(u8, text, "uwz_s3_retries_total 1\n") != null);
+    try testing.expect(std.mem.find(u8, text, "uwz_s3_bytes_received_total 12\n") != null);
+    for ([_][]const u8{ "synthetic-", "private-body", object.bucket, object.key, "authorization" }) |sensitive| {
+        try testing.expect(std.mem.find(u8, text, sensitive) == null);
+    }
+    var span: trace.Span = undefined;
+    try testing.expect(trace.pop(&tracer.queue, &span));
+    try testing.expectEqualStrings("s3.GetObject", span.name[0..span.name_len]);
+    try testing.expectEqual(.ok, span.status);
+    try testing.expectEqual(5, span.attribute_count);
+    for (span.attributes[0..span.attribute_count]) |attribute| {
+        try testing.expect(attribute.integer != null);
+        try testing.expectEqual(0, attribute.value_len);
+    }
+    try testing.expectEqual(0, trace.pending(&tracer.queue));
+}
