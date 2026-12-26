@@ -2,6 +2,7 @@
 
 pub const Credentials = @import("credentials.zig").Credentials;
 pub const signing = @import("signing.zig");
+pub const xml = @import("xml.zig");
 
 pub const Endpoint = @import("endpoint.zig").Endpoint;
 pub const validate_endpoint = @import("endpoint.zig").validate_endpoint;
