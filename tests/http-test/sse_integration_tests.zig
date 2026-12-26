@@ -3,6 +3,7 @@ const c = @import("c");
 const support = @import("test_support");
 const uz = support.public_api;
 const tls_helpers = @import("../transport-test/tls_tests.zig");
+const loopback = @import("../support/loopback.zig");
 
 const App = uz.App(2);
 const sse_record = "event: token\nid: 1\ndata: hello\n\n";
@@ -248,34 +249,33 @@ fn configure(app: *App, worker: *Worker) !u16 {
     return support.tcp.listener_port(&app.listeners[0]);
 }
 
-fn connect(port: u16) !std.Io.net.Stream {
-    const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
-    const client = try address.connect(std.testing.io, .{ .mode = .stream });
-    errdefer client.close(std.testing.io);
-    try support.tcp.set_receive_timeout(client.socket.handle, 5000);
+fn connect(port: u16) !loopback.Handle {
+    const client = try loopback.connect(port);
+    errdefer loopback.close(client);
+    try support.tcp.set_receive_timeout(client, 5000);
     return client;
 }
 
-fn write_plain(client: std.Io.net.Stream, bytes: []const u8) !void {
-    return tls_helpers.write_socket_request(std.testing.io, client.socket.handle, bytes);
+fn write_plain(client: loopback.Handle, bytes: []const u8) !void {
+    return tls_helpers.write_socket_request(std.testing.io, client, bytes);
 }
 
-fn read_plain_exact(client: std.Io.net.Stream, output: []u8) !void {
+fn read_plain_exact(client: loopback.Handle, output: []u8) !void {
     var offset: usize = 0;
     while (offset < output.len) {
-        const count = try tls_helpers.read_pattern_socket(client.socket.handle, output[offset..]);
+        const count = try tls_helpers.read_pattern_socket(client, output[offset..]);
         if (count == 0) return error.TruncatedSseResponse;
         offset += count;
     }
 }
 
-fn expect_plain(client: std.Io.net.Stream, expected: []const u8) !void {
+fn expect_plain(client: loopback.Handle, expected: []const u8) !void {
     var output: [512]u8 = undefined;
     try read_plain_exact(client, output[0..expected.len]);
     try std.testing.expectEqualStrings(expected, output[0..expected.len]);
 }
 
-fn read_plain_head(client: std.Io.net.Stream, output: []u8) ![]const u8 {
+fn read_plain_head(client: loopback.Handle, output: []u8) ![]const u8 {
     for (1..output.len + 1) |end| {
         try read_plain_exact(client, output[end - 1 .. end]);
         if (std.mem.endsWith(u8, output[0..end], "\r\n\r\n")) return output[0..end];
@@ -307,7 +307,7 @@ test "SSE loopback HTTP/1.1 flushes an event before close and then serves the pi
     };
 
     const subscriber = try connect(port);
-    defer subscriber.close(std.testing.io);
+    defer loopback.close(subscriber);
     try write_plain(subscriber, subscribe);
     var storage: [512]u8 = undefined;
     const head = try read_plain_head(subscriber, &storage);
@@ -317,7 +317,7 @@ test "SSE loopback HTTP/1.1 flushes an event before close and then serves the pi
     try std.testing.expect(support.http_response.headers_have_token(head, "Transfer-Encoding", "chunked"));
 
     const control = try connect(port);
-    defer control.close(std.testing.io);
+    defer loopback.close(control);
     try write_plain(subscriber, pipelined);
     // Both requests fit individually. The control route synchronizes with
     // buffering of the second request while the SSE response is still open.
@@ -368,14 +368,14 @@ test "SSE loopback HTTP/1.1 retains a request arriving while the first pipelined
     };
 
     const subscriber = try connect(port);
-    defer subscriber.close(std.testing.io);
+    defer loopback.close(subscriber);
     try write_plain(subscriber, subscribe_request ++ deferred);
     var output: [512]u8 = undefined;
     const head = try read_plain_head(subscriber, &output);
     try std.testing.expect(support.http_response.headers_have_token(head, "Content-Type", "text/event-stream"));
 
     const control = try connect(port);
-    defer control.close(std.testing.io);
+    defer loopback.close(control);
     try write_plain(control, "GET /finish HTTP/1.1\r\nHost: localhost\r\n\r\n");
     try expect_plain(control, health_response);
     try expect_plain(subscriber, "0\r\n\r\n");
@@ -409,7 +409,7 @@ test "SSE loopback idle HTTP/1.1 disconnects recycle the only slot and invalidat
     };
 
     const control = try connect(port);
-    defer control.close(std.testing.io);
+    defer loopback.close(control);
     for (0..8) |_| {
         try disconnect_idle_subscriber(port);
         try wait_control_state(control, "/stale");
@@ -424,14 +424,14 @@ test "SSE loopback idle HTTP/1.1 disconnects recycle the only slot and invalidat
 
 fn disconnect_idle_subscriber(port: u16) !void {
     const subscriber = try connect(port);
-    defer subscriber.close(std.testing.io);
+    defer loopback.close(subscriber);
     try write_plain(subscriber, subscribe_request);
     var storage: [512]u8 = undefined;
     const head = try read_plain_head(subscriber, &storage);
     try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
 }
 
-fn wait_control_state(control: std.Io.net.Stream, path: []const u8) !void {
+fn wait_control_state(control: loopback.Handle, path: []const u8) !void {
     var request: [96]u8 = undefined;
     const bytes = try std.fmt.bufPrint(&request, "GET {s} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{path});
     for (0..32) |_| {
@@ -468,7 +468,7 @@ test "SSE loopback resynchronizes evicted HTTP cursors before headers and replay
     };
 
     const client = try connect(port);
-    defer client.close(std.testing.io);
+    defer loopback.close(client);
     try write_plain(client, "GET /feed HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: evicted\r\n\r\n");
     try expect_plain(client, "HTTP/1.1 409 Conflict\r\nContent-Length: 8\r\n\r\nsnapshot");
     try write_plain(client, "GET /feed HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: opaque\r\n\r\n");
@@ -488,12 +488,12 @@ test "SSE loopback resynchronizes evicted HTTP cursors before headers and replay
 
 /// One loopback H2 connection, with optional TLS memory BIO ownership.
 const H2Client = struct {
-    stream: std.Io.net.Stream,
+    stream: loopback.Handle,
     tls: ?ClientTls = null,
 
     fn init(port: u16, encrypted: bool) !H2Client {
         const stream = try connect(port);
-        errdefer stream.close(std.testing.io);
+        errdefer loopback.close(stream);
         return .{ .stream = stream, .tls = if (encrypted) try ClientTls.init(stream) else null };
     }
 
@@ -503,17 +503,17 @@ const H2Client = struct {
             _ = c.BIO_free(tls.bio);
             c.SSL_CTX_free(tls.context);
         }
-        client.stream.close(std.testing.io);
+        loopback.close(client.stream);
     }
 
     fn write(client: H2Client, bytes: []const u8) !void {
         const tls = client.tls orelse return write_plain(client.stream, bytes);
-        return tls_helpers.ssl_write_all(std.testing.io, client.stream.socket.handle, tls.ssl, tls.bio, bytes);
+        return tls_helpers.ssl_write_all(std.testing.io, client.stream, tls.ssl, tls.bio, bytes);
     }
 
     fn read_exact(client: H2Client, output: []u8) !void {
         const tls = client.tls orelse return read_plain_exact(client.stream, output);
-        const handle = client.stream.socket.handle;
+        const handle = client.stream;
         var offset: usize = 0;
         for (0..128) |_| {
             if (offset == output.len) return;
@@ -569,7 +569,7 @@ const ClientTls = struct {
     ssl: *c.SSL,
     bio: *c.BIO,
 
-    fn init(stream: std.Io.net.Stream) !ClientTls {
+    fn init(stream: loopback.Handle) !ClientTls {
         const context = try tls_helpers.create_socket_client_context();
         errdefer c.SSL_CTX_free(context);
         const ssl = c.SSL_new(context) orelse return error.SseClientSslFailed;
@@ -578,7 +578,7 @@ const ClientTls = struct {
         errdefer _ = c.BIO_free(bio);
         c.SSL_set_connect_state(ssl);
         if (c.SSL_set_alpn_protos(ssl, "\x02h2", 3) != 0) return error.SseClientAlpnFailed;
-        try tls_helpers.drive_client_handshake(std.testing.io, stream.socket.handle, ssl, bio);
+        try tls_helpers.drive_client_handshake(std.testing.io, stream, ssl, bio);
         try std.testing.expectEqual(support.tls.ApplicationProtocol.http2, support.tls.negotiated_protocol(ssl));
         return .{ .context = context, .ssl = ssl, .bio = bio };
     }
