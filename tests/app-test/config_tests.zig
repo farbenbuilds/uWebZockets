@@ -253,7 +253,8 @@ test "config: default slab carries the router region at the end" {
     const request_bytes = session_binding + observation_bytes;
     // Each streaming body also keeps its own generation-checked handle.
     // The HTTP/2 GOAWAY boundary, phase and pending receive credit add 16 bytes.
-    const transport_bytes = 72 + 16 + 9 * span_bytes;
+    // Replacing three unused zslay slots with the pending Pong saves 40 bytes.
+    const transport_bytes = 72 + 16 - 40 + 9 * span_bytes;
     const expected_total = baseline_total + config.max_connections * (transport_bytes + 9 * request_bytes);
     if (comptime support.tcp.max_http2_streams == 8) {
         comptime std.debug.assert(total == expected_total);

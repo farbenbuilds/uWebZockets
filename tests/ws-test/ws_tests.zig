@@ -12,6 +12,10 @@ const mask = support.ws_mask;
 const utf8 = support.ws_utf8;
 const tachyon = @import("tachyon");
 
+comptime {
+    _ = @import("drain_tests.zig");
+}
+
 test "ws: scalar and SIMD masking paths are equivalent" {
     const key: tachyon.MaskingKey = .{ 0x12, 0x34, 0x56, 0x78 };
     const input = "unaligned masking payload spanning several vectors";

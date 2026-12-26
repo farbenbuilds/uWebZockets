@@ -627,6 +627,8 @@ pub const TcpConnection = struct {
         if (!self.ws.initialized or self.ws.h2_stream_id != stream_id) return false;
         self.ws.on_data(data);
         if (end_stream and self.ws.initialized and self.ws.h2_stream_id == stream_id) {
+            // The close reply may still be waiting for stream credit.
+            if (self.ws.draining and self.ws.close_received) return true;
             self.ws.terminate();
         }
         return true;
