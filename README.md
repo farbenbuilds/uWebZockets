@@ -45,6 +45,15 @@ combines login, session-bound CSRF, logout, and bearer verification.
 [Build and provision the example](examples/readme_examples_test.md#https-authentication)
 [Sessions guide](https://github.com/farbenbuilds/uWebZockets/wiki/sessions) · [JWT and JWKS guide](https://github.com/farbenbuilds/uWebZockets/wiki/jwt)
 
+Run `zig build observability -Dtrace=true` and request `/items/greeting`,
+`/items/missing` and `/metrics` on `127.0.0.1:3000`. The
+[example](examples/observability.zig) emits JSON access logs on stdout and
+correlated spans on stderr. The scrape route is opt-in. Use
+`.with_observability(true)` on a protected listener to expose aggregated
+worker metrics. `-Dmetrics=false` removes the collector and still permits
+tracing. The optional HTTPS exporter uses the existing client.
+[Metrics and access logs](docs/metrics.md) · [Tracing and OTLP](docs/tracing.md)
+
 The optional SQLite backend additionally requires `-Dsqlite=true` and uses
 the documented SQL-ALLOC-001 exception for upstream C allocations. The SQL
 feature still has an open strict allocation gate for PostgreSQL TLS:
@@ -402,9 +411,10 @@ try server.run();
 Every record carries an explicit direction (`data_in` or `data_out`) and a
 named event payload. `ServerConfig.enable_dev_log` defaults on; the default
 stderr sink stays quiet when stderr is not a terminal, and `false` silences
-every development-log write. `App.log_metrics` adds a snapshot of the
-bounded Prometheus registry, and `App.set_dev_log_file` redirects output from
-stderr. Every example shows the log when run in a terminal.
+every development-log write. `App.log_metrics` adds the worker's original
+counter slots, and `App.set_dev_log_file` redirects output from stderr.
+For asynchronous access records, disable the terminal log and register
+`uz.logging.service_hooks` as in the [observability example](examples/observability.zig).
 
 ## TLS without certificate files
 

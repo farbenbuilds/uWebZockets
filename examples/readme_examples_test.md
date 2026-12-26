@@ -197,9 +197,28 @@ build-and-run step is:
 zig build rpc_server -Doptimize=safe
 ```
 
+## Metrics and distributed tracing
+
+```sh
+zig build observability -Dtrace=true
+```
+
+In a second terminal, create an item lookup with a known trace ID and
+inspect both scrape formats.
+
+```sh
+curl -i -H 'traceparent: 00-11111111111111111111111111111111-2222222222222222-01' http://127.0.0.1:3000/items/greeting
+curl -i http://127.0.0.1:3000/metrics
+curl -i -H 'Accept: application/openmetrics-text' http://127.0.0.1:3000/metrics
+```
+
+The JSON access line and the server and cache spans share the incoming
+trace ID. The OpenMetrics body ends in `# EOF`. See the [metrics contract](../docs/metrics.md)
+and [collector setup](../docs/tracing.md) for bounds and TLS configuration.
+
 ## Terminal development log
 
-Every example shows the development log by default when run in a terminal.
+Examples with the development log enabled show it by default in a terminal.
 Start the hello-world server:
 
 ```sh

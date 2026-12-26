@@ -143,8 +143,8 @@ the combined test binary.
 
 `zig build test-unit -Dsessions=true -Djwt=true` runs the authentication
 fixtures. The sanitizer job runs the full suite with both flags enabled.
-`scripts/test_sql.sh -Dsessions=true` covers PostgreSQL-backed logout,
-rotation, and idle refresh across workers.
+`scripts/test_sql.sh -Dsessions=true -Dtrace=true` covers PostgreSQL-backed
+logout, rotation, idle refresh and query tracing across workers.
 
 `sh scripts/check_auth_feature_gates.sh` checks disabled, unused, session-only,
 JWT-only, combined and PostgreSQL session consumers. It also provisions a
@@ -152,6 +152,29 @@ temporary nonce record, checks repeat provisioning and invalid arguments,
 then starts the installed example. A certificate-verified loopback request
 checks the bearer challenge and verifies that synthetic credentials stay
 out of the rejection and server logs.
+
+### Observability gates
+
+Both tracing builds run the centralized tests with metrics enabled and
+disabled. The sanitizer leg enables tracing, sessions and JWT. SQL CI runs
+the [seven-span trace](tests/observability-test/chain_tests.zig) with a
+TLS PostgreSQL service, a loopback PutObject fixture and a one-slot job queue.
+The exporter tests use a certificate-verified local OTLP receiver.
+
+`sh scripts/check_observability_feature_gates.sh` builds the exporter from
+the manifest-filtered source archive and inspects real consumer
+and server symbol tables, including disabled, unused and no-op builds.
+The [live validation](scripts/check_observability.py) starts the installed
+example, parses both scrape formats, checks every series for finite values
+and duplicate labels, and correlates access logs with exported spans.
+
+```sh
+nix develop "path:." -c zig build observability-example -Dtrace=true
+nix develop "path:.#observability" -c python3 -B scripts/check_observability.py zig-out/bin/observability
+```
+
+The extra development shell supplies the independent Python parser.
+The native build and consumer packages require only the Zig toolchain.
 
 ### Protobuf and gRPC gates
 
@@ -224,18 +247,21 @@ incremental frame inputs. The WebSocket receive target drives Tachyon's
 transitive `tachyon.zslay.Conn` parser through staged reads.
 `zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1` runs separate bounded
 Smith campaigns for JWT and session envelopes.
+`zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1`
+gives W3C context and span attribute encoding a separate iteration budget
+from OTLP response decoding.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
-It separately compiles the eleven sanitizer-coverage libFuzzer objects used by
+It separately compiles the thirteen sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
 parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, gRPC,
-JWT compact tokens, and session envelopes.
+JWT compact tokens, session envelopes, W3C trace context, and OTLP traces.
 
 ## OSS-Fuzz compatibility
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
 Docker build copies the exact revision under test, verifies the Zig 0.17.1
-archive checksum, builds all eleven `LLVMFuzzerTestOneInput` entrypoints, links
+archive checksum, builds all thirteen `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
@@ -451,7 +477,7 @@ Existing releases need no retagging. Downstream verification tags skip this job.
 - Run formatting, convention, and documentation link checks.
 - Run Debug tests and safe/fast build checks.
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
-- Run the ClusterFuzzLite bad-build check and bounded batch for all eleven
+- Run the ClusterFuzzLite bad-build check and bounded batch for all thirteen
   OSS-Fuzz targets.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the

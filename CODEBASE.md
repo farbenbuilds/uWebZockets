@@ -138,7 +138,8 @@ uWebZockets/
 │   ├── sql/                  # optional worker-local PostgreSQL/SQLite codecs, pool, and migrations
 │   ├── template/             # compile-time HTML validation and allocation-free escaping
 │   ├── ws/                   # streams, pure backpressure, framing, pub/sub
-│   ├── observability/        # Prometheus registry, terminal dev log, and eBPF reader
+│   ├── observability/        # metrics, access logs, request spans, W3C context, eBPF
+│   ├── trace/                # OTLP/HTTP codec and background export
 │   ├── xdp/                  # AF_XDP UMEM rings, TX path, and bypass policy
 │   ├── quic/                 # lsquic HTTP/3, WebTransport, and datagram ring
 │   └── tests/                # centralized ordinary Zig unit tests
@@ -152,7 +153,7 @@ uWebZockets/
 │   ├── ws-test/              # RFC 6455 framing and integration suites
 │   ├── quic-test/            # QUIC, UDP, HTTP/3, and WebTransport suites
 │   ├── sql-test/             # PostgreSQL, SQLite, wire codecs, migrations
-│   ├── observability-test/   # metrics, terminal dev log, watchers
+│   ├── observability-test/   # scrapes, access logs, trace chains, OTLP, dev log
 │   ├── app-test/             # framework, router, RPC, config, module services
 │   ├── transport-test/       # client, TLS, and TLS echo suites
 │   ├── ffi-test/             # C ABI and C consumer suites
@@ -444,6 +445,22 @@ fix are recorded in
 [ADR 0004](docs/adr/0004-windows-iocp-accept-and-queued-close.md); official
 support follows a green runtime job for the release commit.
 
+## Worker observability
+
+`src/observability/http.zig` owns one exchange per live HTTP request. HTTP/1
+dispatch, HTTP/2 streams and HTTP/3 streams supply the peer, matched template
+and body progress. Completion consumes the exchange once, including aborts.
+`App.metrics_snapshot` reads worker registries into independent storage.
+`src/observability/logging.zig` copies redacted lines into a bounded ring.
+`src/observability/trace.zig` owns active slots and a queue of completed spans.
+`src/trace/codec.zig` maps those records to `uz.proto`. The exporter in
+`src/trace/otlp.zig` drives its own client loop on a service-owned thread.
+
+The native build defaults to `-Dmetrics=true -Dtrace=false`. A registry is
+allocated only with `.observability = true`. Logging and tracing each require
+explicit worker bindings. See [metrics](docs/metrics.md),
+[tracing](docs/tracing.md) and [ADR 0026](docs/adr/0026-observability.md).
+
 ## Development log
 
 `src/observability/dev_log.zig` renders terminal diagnostics without
@@ -536,14 +553,15 @@ Unit tests live under `tests/`, grouped by subsystem in `*-test/` directories.
 `zig build test` runs the core suite from `main.zig` and the independent
 Protobuf and gRPC test roots. The core suite's
 `tests/fuzz-test/fuzz_main.zig` Smith corpus also serves as the root for
-extended `zig build fuzz` runs. Eleven
+extended `zig build fuzz` runs. Thirteen
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
 QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
 incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,
-gRPC framing, JWT compact tokens, and session envelopes. `oss-fuzz/build.sh` links them with the
+gRPC framing, JWT compact tokens, session envelopes, W3C trace context and
+OTLP span encoding and response decoding. `oss-fuzz/build.sh` links them with the
 Google-provided fuzzing engine, while `zig build oss-fuzz-smoke` exercises
 fixed local seeds. The reusable ClusterFuzzLite gate runs the OSS-Fuzz builder,
-bad-build validation, and bounded execution for all eleven targets without
+bad-build validation, and bounded execution for all thirteen targets without
 assuming hosted-service enrollment. It advertises address builds only: Zig
 objects carry sanitizer coverage and `safe` checks, while the separate
 library sanitizer matrix instruments the C/C++ graph with ASan/UBSan/MSan.

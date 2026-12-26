@@ -89,6 +89,14 @@ Clearing a session cookie leaves a separately issued bearer token valid
 under its own verification policy.
 [JWT verification and JWKS](https://github.com/farbenbuilds/uWebZockets/wiki/jwt)
 
+The [metrics endpoint](docs/metrics.md) exposes aggregate worker load and
+pool capacity. Keep it on a trusted network or protect it with middleware.
+The [tracing API](docs/tracing.md) treats incoming W3C context as untrusted
+correlation data. A sampled parent can increase recording volume. Use the
+bounded queues and monitor their loss counters. Keep credentials out of
+paths, names, events, vendor state and custom fields. Only deployment
+configuration may select the HTTPS collector, trust bundle and authority.
+
 Mutual TLS (`init_https_mtls`) verifies client chains against the caller's CA
 bundle and fails the handshake closed in `required` mode. Authentication and
 rate-limiting middleware compare credentials in constant time, fail closed on
