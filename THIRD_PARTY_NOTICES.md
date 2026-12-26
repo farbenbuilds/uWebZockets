@@ -1,30 +1,34 @@
 # Third-Party Notices
 
-µWebZockets includes or links the following third-party software:
+µWebZockets uses the following third-party software:
 
 | Component | Version or revision | License |
 | --- | --- | --- |
-| zslay | 0.2.1 | MIT |
-| libxev | b2b9304825fc8fe3c42a32d5308a554633bc8abf (farbenbuilds fork, base 9ce8e8e6ff89e583258a7f8e7adeeeaeae8611bf) | MIT |
+| Tachyon | 0.1.6 (87e80489c6bca92c3892c7d834b13c8b35db4c18) | MIT |
+| zslay (via Tachyon) | 0.6.1 | MIT |
+| libxev | a8090ddf385af40c05c1d24c202646eaeed23ec8 (farbenbuilds fork `uwz/zig-0.17`, base 451a2bc03644c2b70fb28a808313d12989bfa8e3) | MIT |
 | BoringSSL | 0.20261020.0 (d3bf4795ad5b79d646cddf2fec687da5b9b502db) | ISC-style and component licenses |
 | Fiat Crypto (via BoringSSL) | BoringSSL revision above | Apache-2.0 |
-| lsquic | e09014948172e96666c9f7a450bfcdfde834d7bb (farbenbuilds fork, base 4.10.2 a9616720af78b9aab895145c1792d5305c480ae8) | MIT and bundled component licenses |
-| ls-qpack | 2.7.0 | MIT |
+| lsquic | 8882961f65a9dfa06f187b54ad85a63ed57ae326 (farbenbuilds fork, base 4.13.0 76b653025b6789f51cea724cd373480ecb5cea94) | MIT and bundled component licenses |
+| ls-qpack | 2.7.0 (91567706c41c0d97ab8dc576873ecd472d7869fa) | MIT |
 | ls-hpack | fda48e02491d865cce00612be8cc10c2622b8e55 | MIT |
 | libdeflate | 1.26 | MIT |
 | zlib | 1.3.2 | zlib License |
 | Unicode SASLprep data (optional SQL authentication) | Unicode 3.2, RFC 3454/RFC 4013 tables | Unicode License V3 |
 | SQLite (optional) | 3.54.1 (amalgamation SHA3-256 92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30) | Public domain |
-| h1spec | 999ba9e8f318b1c0ebbff1278b98bc5833f1af18 (farbenbuilds fork, base f0a5650a20c575fbea0f7179a3a9cfa50f20ba6e) | Unverified; maintainer confirmation required |
+| h1spec | 5bb6be495c8e23e990fd9758add91762ce410a68 (farbenbuilds fork, base f0a5650a20c575fbea0f7179a3a9cfa50f20ba6e) | Unverified (test-only) |
 
 The pinned h1spec compliance source contains no license notice. Its previous
-MIT attribution is unverified. h1spec is a test-only submodule: it is not
-compiled into `libuWebZockets`, linked into a consumer artifact, or included in
-the package `.paths`. The maintainer must confirm attribution before
-redistributing the submodule itself; the release checklist in [TODO.md](TODO.md#82-re-declared-to-230) carries the
-open item.
+MIT attribution is unverified. The release owner approved the 2.5.5
+test-only exclusion. The `vendor/h1spec` gitlink remains for compliance
+tests. GitHub tag archives retain no files under that gitlink. Zig package
+`.paths` includes only SQLite under `vendor/`, and Nix filters the exact
+`vendor/h1spec` path from package and test derivation sources. The project
+server under `tests/h1spec` remains available to Nix checks. The library
+and consumer binaries do not link h1spec.
+This decision does not establish permission to redistribute h1spec.
 
-The zslay, libxev, and zlib license texts are in the licenses directory, and
+The Tachyon, zslay, libxev, and zlib license texts are in the licenses directory, and
 the C and C++ license texts are in `licenses/vendor`. Sources are selected by
 immutable Zig package hashes or pinned release tags; the repository retains
 the `vendor/h1spec` compliance submodule and optional SQLite amalgamation. Releases publish the tagged
@@ -40,23 +44,23 @@ and verified checksums. It is compiled with Zig's C toolchain only when both
 The maintained downstream forks are
 <https://github.com/farbenbuilds/libxev>,
 <https://github.com/farbenbuilds/lsquic>, and
-<https://github.com/farbenbuilds/h1spec>. `build.zig.zon` pins libxev at
-`b2b9304825fc8fe3c42a32d5308a554633bc8abf` on `uwz/zig-0.17` and lsquic at
-`e09014948172e96666c9f7a450bfcdfde834d7bb` on `uwz/main`; the h1spec
-submodule points at `999ba9e8f318b1c0ebbff1278b98bc5833f1af18` on `uwz/main`.
+<https://github.com/farbenbuilds/h1spec>.
+The table gives the full revisions. The Zig manifest pins libxev and
+lsquic. The h1spec gitlink and lsquic pin both use their respective
+`uwz/main` integration branches.
 
-- libxev carries XEV-001 through XEV-005 and XEV-009. The patches cover IOCP
-  accept-socket ownership, Winsock
-  error mapping, kqueue rearm/duplicate-queue repair, and kqueue dispatch/active
-  count hardening.
-- lsquic carries LSQ-001, which keeps positive header-callback results and
-  ambiguous content lengths stream-scoped, and LSQ-002, which commits the
-  generated version table so the build runs no Perl.
-- h1spec carries H1S-001, which closes and unreferences completed test
-  connections so the Deno runner exits cleanly.
+- libxev carries XEV-001 through XEV-018 for timer normalization, completion
+  ownership, cancellation, socket and process handling, compiler compatibility
+  and fork CI.
+- lsquic retains LSQ-001, LSQ-002 and LSQ-023 for stream-scoped header
+  errors, the generated version table and HPACK alignment. Upstream 4.13.0
+  supersedes LSQ-024 through LSQ-028. LSQ-029 through LSQ-033 cover QPACK
+  storage, unaligned input, empty FIN reads and HTTP/3 isolation tests.
+- h1spec carries H1S-001 and H1S-002 for connection cleanup including failed
+  writes, timer cleanup and plain PASS or FAIL output.
 
 No local `patches/` directory, `vendor/lsquic_overlay`, or CI `patch` step
-remains. `scripts/check_dependency_forks.sh` verifies every pin, the dependency
+remains. `scripts/check_dependency_forks.sh` verifies the three fork pins, the dependency
 views, remote reachability, and the fork mirrors. See
 [ADR 0005](docs/adr/0005-libxev-fork.md),
 [ADR 0006](docs/adr/0006-dependency-forks.md), and

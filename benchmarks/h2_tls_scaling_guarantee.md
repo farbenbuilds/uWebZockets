@@ -148,7 +148,7 @@ scripts/benchmark_h2_tls.sh tls_cluster ./zig-out/bin/tls_cluster \
     /tmp/h2-results https://127.0.0.1:8443/
 ```
 
-On macOS, use Zig 0.17.0, `h2load` from nghttp2 1.69.0 or newer, `curl`,
+On macOS, use Zig 0.17.1, `h2load` from nghttp2 1.69.0 or newer, `curl`,
 `lsof`, and a local CA-signed PEM certificate with `SSL_CERT_FILE` set to that
 CA. On Linux, provide `ss` (iproute2) or `lsof` so the runner can verify the
 listener owner. The runner records the native backend and available CPU
@@ -193,6 +193,37 @@ their full hashes in `UWZ_LIBXEV_REVISION` and `UWZ_LSQUIC_REVISION`.
 Each mode has its own transcript, raw measurements, and status. A failed
 mode makes the command exit nonzero after the other mode has run.
 
+## Paired matrix evidence
+
+After integrating the timer and libxev changes, manually dispatch the
+`H2 matrix` workflow on the integrated ref. Verify both jobs ran at the
+intended commit. Each job builds once and runs plaintext then TLS on the
+same runner with four unpinned workers and 2,048 client slots. Keep each
+host and backend separate. Hosted runs characterize the observed machine
+and workload only. A failed job's diagnostics cannot fill a table.
+
+To reproduce on a clean native Linux or macOS checkout, provide the listener
+tools above and at least 2,176 open files per process. Use a fresh absolute
+output path outside the checkout. The wrapper generates a temporary local CA
+and leaf for loopback and removes the private keys on exit.
+
+```sh
+nix develop "path:." -c nix shell --no-update-lock-file --inputs-from "path:." \
+  nixpkgs#nghttp2 nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
+  -c sh scripts/run_h2_matrix.sh /tmp/h2-pair
+```
+
+Download each successful artifact into a separate directory or use the
+local `/tmp/h2-pair/results`. Check `manifest.sha256` against `README.md`,
+then compare the SHA-256 of `raw.tar.gz` with the digest in that README.
+Extract the verified archive beside the README to inspect the recorded sample
+paths. With Python 3.11 or newer, run `python3 scripts/check_h2_matrix.py
+/path/to/raw` to validate both modes and regenerate the table. Add
+`--archive /path/to/raw.tar.gz` with an output directory to regenerate
+`README.md` and `manifest.sha256` from the retained archive without repackaging
+it. The deterministic regression command is
+`python3 tests/matrix_rejects_missing_cohort.py`.
+
 ## Committed artifact policy
 
 The runner writes one file per sample for local analysis. Do not commit those
@@ -206,10 +237,11 @@ manifest, and verifies the manifest.
 
 ## Current status
 
-The 2.5.5 Linux preview completed all 60 plaintext and TLS cluster samples on
-io_uring with zero request failures. The record includes throughput, p99
-spread, RSS, and shutdown status. The native macOS matrix awaits the published
-fork pins. [2.5.5 Linux measurements](results/h2_tls_scaling_v1/2026_12_03/README.md)
+The [validated Linux pair](results/h2_tls_scaling_v1/2026_12_13/README.md)
+completed all 60 samples. The [earlier Linux preview](results/h2_tls_scaling_v1/2026_12_03/README.md)
+used local fork revisions and a different load generator. Keep those results
+separate. The [macOS cohort](../TODO.md#1118-m5--full-h2tls-matrix-and-macos-harness)
+remains incomplete.
 
 ### Historical 1.9.0 measurements
 

@@ -62,7 +62,7 @@ record build nix develop --no-write-lock-file "${source_dir}" --command bash -c 
     set -euo pipefail
     cd -- "$1"
     zig version
-    test "$(zig version)" = 0.17.0
+    test "$(zig version)" = 0.17.1
     command -v zig
     printf "%s\n" "${UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER:-}" >"$2/server.loader"
     printf "%s\n" "${UWEBZOCKETS_RUNTIME_LIBRARY_PATH:-}" >"$2/server.library_path"

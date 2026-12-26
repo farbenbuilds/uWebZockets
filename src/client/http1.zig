@@ -285,8 +285,8 @@ pub const Parser = struct {
                 has_cl = true;
                 if (!is_decimal(value)) return self.fail(.malformed);
                 const length = std.fmt.parseInt(usize, value, 10) catch return self.fail(.malformed);
-                if (!body_forbidden and length > self.body_capacity) {
-                    return self.fail(.body_too_large);
+                if (!body_forbidden) {
+                    if (length > self.body_capacity) return self.fail(.body_too_large);
                 }
                 self.content_length = length;
             }

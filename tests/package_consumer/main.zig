@@ -7,6 +7,51 @@
 const std = @import("std");
 const uz = @import("uWebZockets");
 
+fn echo(ws: *uz.WebSocket, message: []const u8, opcode: uz.Opcode) void {
+    ws.send(message, opcode) catch ws.terminate();
+}
+
+/// Characterizes the public opcode contract from a downstream consumer.
+///
+/// Only `uWebZockets` names appear here, so the same checks describe the
+/// zslay-backed v2.5.0 declaration and the Tachyon-backed candidate alias.
+fn opcode_public_surface() void {
+    const wire_values = [_]struct { op: uz.Opcode, wire: u8 }{
+        .{ .op = .continuation, .wire = 0x0 },
+        .{ .op = .text, .wire = 0x1 },
+        .{ .op = .binary, .wire = 0x2 },
+        .{ .op = .close, .wire = 0x8 },
+        .{ .op = .ping, .wire = 0x9 },
+        .{ .op = .pong, .wire = 0xa },
+    };
+    inline for (wire_values) |entry| {
+        if (@as(u8, @backingInt(entry.op)) != entry.wire) {
+            @compileError("uz.Opcode wire value changed");
+        }
+    }
+    const text_from_wire: uz.Opcode = @fromBackingInt(0x1);
+    if (text_from_wire != .text) @compileError("uz.Opcode backing conversion changed");
+
+    const send_info = @typeInfo(@TypeOf(uz.WebSocket.send)).@"fn";
+    if (send_info.param_types.len != 3) @compileError("uz.WebSocket.send arity changed");
+    if (send_info.param_types[0].? != *uz.WebSocket) @compileError("uz.WebSocket.send receiver changed");
+    if (send_info.param_types[1].? != []const u8) @compileError("uz.WebSocket.send payload changed");
+    if (send_info.param_types[2].? != uz.Opcode) @compileError("uz.WebSocket.send opcode changed");
+    switch (@typeInfo(send_info.return_type.?)) {
+        .error_union => |err| {
+            if (err.payload != void) @compileError("uz.WebSocket.send must yield void");
+        },
+        else => @compileError("uz.WebSocket.send must return an error union"),
+    }
+
+    const callback_info = @typeInfo(@TypeOf(echo)).@"fn";
+    if (callback_info.param_types.len != 3) @compileError("message callback arity changed");
+    if (callback_info.param_types[0].? != *uz.WebSocket) @compileError("message callback receiver changed");
+    if (callback_info.param_types[1].? != []const u8) @compileError("message callback payload changed");
+    if (callback_info.param_types[2].? != uz.Opcode) @compileError("message callback opcode changed");
+    if (callback_info.return_type.? != void) @compileError("message callback return changed");
+}
+
 fn hello(_: *uz.Request, res: *uz.Response) void {
     res.end_with_headers_best_effort("200 OK", "Content-Type: text/plain; charset=utf-8\r\n", "hello from a dependency");
 }
@@ -339,6 +384,8 @@ fn streaming_route_surface(init: std.process.Init) !void {
 }
 
 pub fn main(init: std.process.Init) !void {
+    opcode_public_surface();
+
     var template_storage: [32]u8 = undefined;
     var template_writer = std.Io.Writer.fixed(&template_storage);
     try uz.template.render(&template_writer, "<p>{{ greeting }}</p>", .{ .greeting = "hello" });
@@ -361,6 +408,7 @@ pub fn main(init: std.process.Init) !void {
     _ = try app.get("/", hello);
     _ = try app.get("/events/legacy", legacy_events);
     _ = try app.get("/events", session_events);
+    _ = try app.ws("/echo", .{ .message = echo, .compression = .permessage_deflate });
     try app.listen("0.0.0.0", 3000);
     try app.run();
 }

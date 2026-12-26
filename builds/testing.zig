@@ -19,7 +19,7 @@ pub fn inject(
     archive_check: ?*std.Build.Step.Run,
     dependencies: vendor.Artifacts,
     sanitizer: sanitizers.Config,
-    zslay: *std.Build.Module,
+    tachyon: *std.Build.Module,
     xev: *std.Build.Module,
     sql_config: sql.Config,
     protocol_packages: protocol_modules.Modules,
@@ -62,13 +62,13 @@ pub fn inject(
     });
     test_support.addImport("c", dependencies.c_module);
     test_support.addImport("xev", xev);
-    test_support.addImport("zslay", zslay);
+    test_support.addImport("tachyon", tachyon);
     sql_config.attach(test_support);
     test_support.linkLibrary(library);
     dependencies.link(test_support);
 
     const test_module = b.createModule(.{
-        .root_source_file = b.path("src/tests/main.zig"),
+        .root_source_file = b.path("tests/main.zig"),
         .target = target,
         .optimize = optimize,
         .sanitize_c = if (sanitizer.sanitize) .full else null,
@@ -85,7 +85,7 @@ pub fn inject(
     sql_config.attach(test_module);
     test_module.addImport("c", dependencies.c_module);
     test_module.addImport("xev", xev);
-    test_module.addImport("zslay", zslay);
+    test_module.addImport("tachyon", tachyon);
     test_module.addImport("http2", http2_module);
     test_module.addImport("http2_hpack", http2_hpack_module);
     test_module.addImport("test_support", test_support);
@@ -130,6 +130,9 @@ pub fn inject(
     }
 
     const test_step = b.step("test", "Run tests");
+    const ws_graph = b.addSystemCommand(&.{"sh"});
+    ws_graph.addFileArg(b.path("tests/ws-test/no_direct_zslay_graph.sh"));
+    test_step.dependOn(&ws_graph.step);
     test_step.dependOn(&run_tests.step);
     if (archive_check) |check| test_step.dependOn(&check.step);
     const test_compile_step = b.step("test-compile", "Compile tests without running them");
@@ -144,6 +147,21 @@ pub fn inject(
     test_step.dependOn(template_checks);
     unit_test_step.dependOn(template_checks);
     test_compile_step.dependOn(template_checks);
+
+    const mixed = b.createModule(.{
+        .root_source_file = b.path("tests/c_api/mixed.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    mixed.addImport("tachyon", tachyon);
+    mixed.linkLibrary(library);
+    dependencies.link(mixed);
+    sanitizer.attach(mixed);
+    const consumer = b.addExecutable(.{ .name = "mixed_consumer", .root_module = mixed });
+    const run_mixed = sanitizers.add_run_artifact(b, consumer, sanitizer.run);
+    b.step("test-mixed", "Link Zig Tachyon with the C archive").dependOn(&run_mixed.step);
+    test_step.dependOn(&run_mixed.step);
+    test_compile_step.dependOn(&consumer.step);
 
     add_autobahn_verify(b, target, optimize, test_step, test_compile_step);
     add_c_api_smoke(
@@ -198,7 +216,7 @@ fn add_template_rejections(
         const options = b.addOptions();
         options.addOption([]const u8, "source", case.source);
         const fixture = b.createModule(.{
-            .root_source_file = b.path("tests/template_rejection.zig"),
+            .root_source_file = b.path("tests/http-test/template_rejection.zig"),
             .target = target,
             .optimize = optimize,
         });

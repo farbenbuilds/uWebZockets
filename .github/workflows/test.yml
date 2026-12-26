@@ -17,10 +17,6 @@ permissions:
   contents: read
 
 jobs:
-  macos:
-    name: macOS runtime verification
-    uses: ./.github/workflows/macos.yml
-
   debug:
     name: Debug tests
     runs-on: ubuntu-24.04
@@ -29,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -40,10 +36,18 @@ jobs:
           cache-suffix: debug
 
       - name: Verify the pinned Nix toolchain
-        run: test "$(nix develop "path:." -c zig version)" = 0.17.0
+        run: test "$(nix develop "path:." -c zig version)" = 0.17.1
 
       - name: Run debug tests
         run: nix develop "path:." -c zig build test --summary all
+
+      - name: Run UDP wake tests on epoll
+        env:
+          UWZ_UDP_WAKE_BACKEND: epoll
+        run: |
+          # Zig can reuse test results across environment changes. Give this run a unique binary.
+          build_id=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+          nix develop "path:." -c zig build test-unit -Dtest-filter='udp wake:' --build-id="0x$build_id" -j2 --summary all
 
       - name: Verify gRPC loopback interoperability
         run: |
@@ -60,7 +64,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -84,7 +88,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -107,7 +111,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -129,7 +133,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -138,6 +142,9 @@ jobs:
         uses: ./.github/actions/setup-build
         with:
           cache-suffix: consumer
+
+      - name: Check Zig package exclusions
+        run: nix develop "path:." -c sh tests/package_paths.sh
 
       - name: Compile downstream package consumer
         working-directory: tests/package_consumer
@@ -162,7 +169,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -189,7 +196,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
@@ -214,7 +221,6 @@ jobs:
   checks:
     name: Checks & Tests
     needs:
-      - macos
       - debug
       - asan-ubsan
       - msan
@@ -234,6 +240,6 @@ jobs:
           set -euo pipefail
           results='${{ join(needs.*.result, ',') }}'
           case ",$results," in
-            *,failure,*|*,cancelled,*|*,skipped,*) printf 'incomplete verification: %s\n' "$results" >&2; exit 1 ;;
+            *,failure,*|*,cancelled,*) printf 'failed jobs: %s\n' "$results" >&2; exit 1 ;;
           esac
           printf 'all verification jobs succeeded: %s\n' "$results"

@@ -167,6 +167,16 @@ pub const BodyState = struct {
     readiness: BodyReadiness = .ready,
     reserved: bool = false,
 
+    /// Clears per-request state without rewinding the generation counter.
+    ///
+    /// Adapters reuse one state slot for every request or stream. Resetting
+    /// the generation here would let a retained BodyControl from the previous
+    /// occupant match the next one.
+    pub fn reset_for_reuse(self: *BodyState) void {
+        const generation = self.generation;
+        self.* = .{ .generation = generation };
+    }
+
     /// Starts begin without accepting an application context yet.
     pub fn arm(self: *BodyState, target: BodyControlTarget, limits: BodyLimits, declared: ?u64) BodyStateError!BodyControl {
         if (self.phase != .inactive) return error.BodyStateBusy;

@@ -64,6 +64,7 @@ pub fn encode_varint(value: u64, output: []u8) VarintError!usize {
         2 => 0x40,
         4 => 0x80,
         8 => 0xc0,
+        // The branch above assigns `length` only 1, 2, 4, or 8.
         else => unreachable,
     };
     return length;

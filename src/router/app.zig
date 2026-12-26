@@ -8,7 +8,8 @@ const core_signal = @import("../core/signal.zig");
 const radix = @import("radix.zig");
 const xev = @import("xev");
 const PubSubEngine = @import("../ws/pubsub.zig").PubSubEngine;
-const DeflateContext = @import("../ws/deflate.zig").Context;
+const deflate = @import("../ws/deflate.zig");
+const DeflateContext = deflate.Context;
 const HttpCompressionPool = @import("../http/compression_pool.zig").Pool;
 const sse = @import("../http/sse.zig");
 const ClientAuthConfig = @import("../crypto/tls.zig").ClientAuthConfig;
@@ -70,6 +71,62 @@ pub const http3_available = quic.available;
 
 /// Startup policy for `App.cluster` worker groups.
 pub const ClusterOptions = cluster_module.ClusterOptions;
+
+/// Borrowed for the duration of application startup.
+pub const CertificatePaths = struct {
+    certificate: [:0]const u8,
+    private_key: [:0]const u8,
+};
+
+/// Build directly in the owner's storage. On failure the storage is uninitialized.
+pub fn init_in_place(comptime AppType: type, instance: *AppType, io: std.Io) !void {
+    try AppType.init_configured_into(instance, io, std.heap.page_allocator, AppType.default_config);
+}
+
+pub fn init_https_in_place(
+    comptime AppType: type,
+    instance: *AppType,
+    io: std.Io,
+    paths: CertificatePaths,
+) !void {
+    try init_in_place(AppType, instance, io);
+    errdefer instance.deinit();
+    instance.tls_ctx = try TlsContext.init(paths.certificate, paths.private_key);
+}
+
+pub fn init_http3_in_place(
+    comptime AppType: type,
+    instance: *AppType,
+    io: std.Io,
+    paths: CertificatePaths,
+) !void {
+    try init_in_place(AppType, instance, io);
+    errdefer instance.deinit();
+    try instance.enable_http3(paths.certificate, paths.private_key);
+}
+
+pub fn init_https_ephemeral_in_place(comptime AppType: type, instance: *AppType, io: std.Io) !void {
+    try init_in_place(AppType, instance, io);
+    errdefer instance.deinit();
+    instance.tls_ctx = try TlsContext.init_ephemeral(.{});
+}
+
+pub fn init_http3_ephemeral_in_place(comptime AppType: type, instance: *AppType, io: std.Io) !void {
+    try init_in_place(AppType, instance, io);
+    errdefer instance.deinit();
+    try instance.enable_http3_ephemeral();
+}
+
+/// Releases any configured App after its loop and all borrowers have drained.
+/// A prior scheduler failure affects shutdown health, not storage ownership.
+pub fn deinit_checked(comptime AppType: type, self: *AppType) !void {
+    if (self.deinitialized) return;
+    if (self.running) return error.ApplicationAlreadyRunning;
+    self.begin_shutdown();
+    try self.drive_shutdown();
+    try self.verify_drain();
+    self.release_resources();
+}
 
 /// Returns the default fixed-capacity application type.
 pub fn app(comptime max_connections: usize) type {
@@ -288,7 +345,9 @@ pub fn configured_app_with_route_params(
 
         /// Initializes a plaintext application and its single fixed-capacity slab.
         pub fn init(io: std.Io) !Self {
-            return init_configured(io, std.heap.page_allocator, default_config);
+            var instance: Self = undefined;
+            try init_in_place(Self, &instance, io);
+            return instance;
         }
 
         /// Allocates the whole startup slab once, then initializes from it.
@@ -301,13 +360,24 @@ pub fn configured_app_with_route_params(
             allocator: std.mem.Allocator,
             comptime config: config_module.ServerConfig,
         ) !Self {
+            var instance: Self = undefined;
+            try init_configured_into(&instance, io, allocator, config);
+            return instance;
+        }
+
+        fn init_configured_into(
+            instance: *Self,
+            io: std.Io,
+            allocator: std.mem.Allocator,
+            comptime config: config_module.ServerConfig,
+        ) !void {
             const total = try config_module.required_bytes(config);
             const alignment = comptime std.mem.Alignment.fromByteUnits(
                 config.required_alignment(),
             );
             const slab = try allocator.alignedAlloc(u8, alignment, total);
             errdefer allocator.free(slab);
-            return init_from_slab(io, allocator, slab, config);
+            try init_from_slab_into(instance, io, allocator, slab, config);
         }
 
         /// Initializes from caller-provided storage; ownership transfers on success.
@@ -322,6 +392,19 @@ pub fn configured_app_with_route_params(
             memory: anytype,
             comptime config: config_module.ServerConfig,
         ) !Self {
+            var instance: Self = undefined;
+            try init_from_slab_into(&instance, io, allocator, memory, config);
+            return instance;
+        }
+
+        /// Preserve the caller's byte slice or array pointer alignment for release.
+        fn init_from_slab_into(
+            instance: *Self,
+            io: std.Io,
+            allocator: std.mem.Allocator,
+            memory: anytype,
+            comptime config: config_module.ServerConfig,
+        ) !void {
             const slab: []u8 = memory;
             const pointer = @typeInfo(@TypeOf(memory)).pointer;
             // The connection setup path slices regions with type-level
@@ -382,7 +465,7 @@ pub fn configured_app_with_route_params(
 
             const pool = try Pool.from_slices(layout.pool_storage, layout.freelist);
 
-            var instance = Self{
+            instance.* = .{
                 .io = io,
                 .worker_config = config,
                 .loop = loop,
@@ -475,7 +558,6 @@ pub fn configured_app_with_route_params(
             if (config.observability and ebpf_module.available()) {
                 instance.ebpf_map_fd = ebpf_module.open_pinned(ebpf_map_path) catch -1;
             }
-            return instance;
         }
 
         /// Initializes an HTTPS application from NUL-terminated certificate paths.
@@ -483,9 +565,11 @@ pub fn configured_app_with_route_params(
         /// Use `init_https_ephemeral` for local development when no
         /// certificate files exist.
         pub fn init_https(io: std.Io, cert_path: [:0]const u8, key_path: [:0]const u8) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            instance.tls_ctx = try TlsContext.init(cert_path, key_path);
+            var instance: Self = undefined;
+            try init_https_in_place(Self, &instance, io, .{
+                .certificate = cert_path,
+                .private_key = key_path,
+            });
             return instance;
         }
 
@@ -515,9 +599,11 @@ pub fn configured_app_with_route_params(
         /// Use `init_http3_ephemeral` for local development when no
         /// certificate files exist.
         pub fn init_http3(io: std.Io, cert_path: [:0]const u8, key_path: [:0]const u8) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            try instance.enable_http3(cert_path, key_path);
+            var instance: Self = undefined;
+            try init_http3_in_place(Self, &instance, io, .{
+                .certificate = cert_path,
+                .private_key = key_path,
+            });
             return instance;
         }
 
@@ -538,18 +624,16 @@ pub fn configured_app_with_route_params(
         /// Use this for local development and tests when no certificate files
         /// exist; production deployments must pass real paths to `init_https`.
         pub fn init_https_ephemeral(io: std.Io) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            instance.tls_ctx = try TlsContext.init_ephemeral(.{});
+            var instance: Self = undefined;
+            try init_https_ephemeral_in_place(Self, &instance, io);
             return instance;
         }
 
         /// Initializes a dual HTTPS and HTTP/3 application with in-memory
         /// self-signed certificates for `localhost`, `127.0.0.1`, and `::1`.
         pub fn init_http3_ephemeral(io: std.Io) !Self {
-            var instance = try Self.init(io);
-            errdefer instance.deinit();
-            try instance.enable_http3_ephemeral();
+            var instance: Self = undefined;
+            try init_http3_ephemeral_in_place(Self, &instance, io);
             return instance;
         }
 
@@ -582,20 +666,17 @@ pub fn configured_app_with_route_params(
 
         /// Releases all application resources after shutdown has drained completions.
         pub fn deinit(self: *Self) void {
-            self.deinit_checked() catch |err| {
-                // Returning would leave kernel completions pointing at storage
-                // the caller is about to release.
-                std.debug.panic("application shutdown failed: {}", .{err});
+            deinit_checked(Self, self) catch |err| switch (err) {
+                error.ApplicationAlreadyRunning => std.debug.panic(
+                    "cannot deinitialize an application from its event loop",
+                    .{},
+                ),
+                // Returning earlier would leave kernel completions pointing at freed storage.
+                else => std.debug.panic("application shutdown failed: {}", .{err}),
             };
         }
 
-        /// Releases the drained application. On a drain error the caller retains ownership.
-        pub fn deinit_checked(self: *Self) !void {
-            if (self.deinitialized) return;
-            if (self.running) return error.ApplicationAlreadyRunning;
-            self.begin_shutdown();
-            try self.drive_shutdown();
-
+        fn release_resources(self: *Self) void {
             self.services.deinit();
             if (self.service_timer) |*timer| timer.deinit();
             self.service_timer = null;
@@ -658,11 +739,11 @@ pub fn configured_app_with_route_params(
         /// Stops recurring work and drains completions that borrow application
         /// slabs.
         ///
+        /// A failed scheduler keeps reporting ShutdownIncomplete even after drain.
         /// Loop-thread only: from a callback it begins shutdown and lets the
         /// active run drain; from outside a run it drives the loop itself.
         /// Cross-thread callers must use `request_shutdown`, which marshals the
         /// request onto the owning loop instead of touching its completions.
-        /// A failed scheduler reports `ShutdownIncomplete` after the drain.
         pub fn shutdown(self: *Self) !void {
             if (self.deinitialized) return error.ApplicationDeinitialized;
 
@@ -670,7 +751,7 @@ pub fn configured_app_with_route_params(
             if (self.running) return;
 
             try self.drive_shutdown();
-            try self.verify_scheduler_health();
+            try self.verify_shutdown();
         }
 
         /// Requests shutdown from any thread without touching loop state.
@@ -804,18 +885,18 @@ pub fn configured_app_with_route_params(
             self.running = true;
             defer self.running = false;
             try core_loop.run(&self.loop);
-            try self.verify_drained();
         }
 
-        fn verify_drained(self: *const Self) !void {
-            try self.verify_core_shutdown();
-            if (self.services.started != 0 or self.service_timer_active) return error.ShutdownIncomplete;
-        }
-
-        fn verify_scheduler_health(self: *const Self) error{ShutdownIncomplete}!void {
+        fn verify_shutdown(self: *const Self) !void {
+            try self.verify_drain();
             if (self.scheduler) |*scheduler| {
                 if (scheduler.failed) return error.ShutdownIncomplete;
             }
+        }
+
+        fn verify_drain(self: *const Self) !void {
+            try self.verify_core_shutdown();
+            if (self.services.started != 0 or self.service_timer_active) return error.ShutdownIncomplete;
         }
 
         fn verify_core_shutdown(self: *const Self) !void {
@@ -1352,9 +1433,9 @@ pub fn configured_app_with_route_params(
                 return;
             }
 
-            var context = try DeflateContext.init(6);
+            var context = try DeflateContext.init();
             errdefer context.deinit();
-            const per_connection = try context.scratch_bound(max_ws_message_size);
+            const per_connection = try deflate.worst_case_scratch_bound(max_ws_message_size);
 
             const per_connection_storage = std.math.mul(
                 usize,
@@ -1376,9 +1457,9 @@ pub fn configured_app_with_route_params(
 
         /// Opens the per-worker compressor pool and validates scratch capacity.
         fn init_ws_deflate(capacity: usize, message_capacity: usize) !DeflateContext {
-            var context = try DeflateContext.init(6);
+            var context = try DeflateContext.init();
             errdefer context.deinit();
-            const per_connection = try context.scratch_bound(message_capacity);
+            const per_connection = try deflate.worst_case_scratch_bound(message_capacity);
             if (per_connection > capacity) return error.CompressionScratchTooSmall;
             return context;
         }
@@ -1475,14 +1556,16 @@ pub fn configured_app_with_route_params(
                 close_socket_now(socket);
                 return;
             };
-            const profile_generation = if (conn.h2.profile_runtime) |runtime| runtime.generation else 0;
-            conn.h2 = core_tcp.Http2Session.init(h2_storage) catch {
+            const previous_profile_generation = if (conn.h2.profile_runtime) |runtime| runtime.generation else 0;
+            conn.h2 = core_tcp.Http2Session.init_with_generation(
+                h2_storage,
+                previous_profile_generation,
+            ) catch {
                 _ = self.pool.release(conn);
                 close_socket_now(socket);
                 return;
             };
             if (conn.h2.profile_runtime) |runtime| {
-                runtime.generation = profile_generation;
                 runtime.registration = if (self.h2_profile) |*profile| profile else null;
             }
             conn.reset_protocol() catch {
@@ -1505,6 +1588,7 @@ pub fn configured_app_with_route_params(
             conn.write_len = 0;
             conn.write_in_flight_len = 0;
             conn.is_writing = false;
+            conn.close_completion = .{};
             conn.close_complete = false;
             conn.was_backpressured = false;
             conn.close_when_drained = false;
@@ -1765,6 +1849,7 @@ pub fn configured_app_with_route_params(
         }
 
         /// Runs the event loop until shutdown completes or no work remains.
+        /// Shutdown reports ShutdownIncomplete if the scheduler failed.
         pub fn run(self: *Self) !void {
             if (self.shutting_down or self.deinitialized) return error.ApplicationUnavailable;
             if (self.running) return error.ApplicationAlreadyRunning;
@@ -1804,10 +1889,7 @@ pub fn configured_app_with_route_params(
             if (self.cluster_stop_requested.load(.acquire)) self.begin_shutdown();
             try core_loop.run(&self.loop);
             self.flush_dev_log();
-            if (self.shutting_down) {
-                try self.verify_drained();
-                try self.verify_scheduler_health();
-            }
+            if (self.shutting_down) try self.verify_shutdown();
             if (self.services.failure) |failure| return failure.err;
         }
 

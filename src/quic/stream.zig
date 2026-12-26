@@ -165,6 +165,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
             self.clear_stream_producer();
             var next_generation = self.async_response_state.generation +% 1;
             if (next_generation == 0) next_generation = 1;
+            const body_generation = self.body_state.generation;
             self.* = .{
                 .owner = owner,
                 .release_fn = release_fn,
@@ -178,6 +179,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
                 .header_extra_names = header_extra_names,
                 .header_extra_values = header_extra_values,
             };
+            self.body_state.generation = body_generation;
             self.async_response_state.generation = next_generation;
             self.async_response_state.state = .cancelled;
         }

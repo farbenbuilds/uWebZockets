@@ -2,7 +2,7 @@
 
 ## Scope
 
-µWebZockets 2.6.0 is a Zig 0.17.0 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
+µWebZockets 2.6.0 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
 server library with bounded HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
@@ -138,6 +138,20 @@ uWebZockets/
 ├── fuzz/                     # libFuzzer ABI targets and local smoke drivers
 ├── oss-fuzz/                 # Google OSS-Fuzz build and corpus metadata
 ├── tests/
+│   ├── main.zig              # aggregation root for `zig build test`
+│   ├── core-test/            # loop, xev backend, signals, helpers, parking
+│   ├── http-test/            # HTTP/1.1, request bodies, templates, static files
+│   ├── http2-test/           # frames, HPACK, HTTP/2 server and file streaming
+│   ├── ws-test/              # RFC 6455 framing and integration suites
+│   ├── quic-test/            # QUIC, UDP, HTTP/3, and WebTransport suites
+│   ├── sql-test/             # PostgreSQL, SQLite, wire codecs, migrations
+│   ├── observability-test/   # metrics, terminal dev log, watchers
+│   ├── app-test/             # framework, router, RPC, config, module services
+│   ├── transport-test/       # client, TLS, and TLS echo suites
+│   ├── ffi-test/             # C ABI and C consumer suites
+│   ├── protocol-test/        # optional Protobuf and gRPC suites
+│   ├── fuzz-test/            # Smith corpus harness and fuzz-step root
+│   ├── support/              # shared suite helpers
 │   ├── autobahn/             # RFC 6455 target, baseline, and Zig report verifier
 │   └── h1spec/               # HTTP/1.1 compliance target
 ├── examples/                 # HTTP, HTTPS, WebSocket, JSON-RPC, builder, and cluster examples
@@ -161,7 +175,7 @@ HTTP request accumulator --> strict parser --> middleware --> radix route
                              WebSocket upgrade
                                       |
                                       v
-                          zslay frame state machine
+                       Tachyon frame and message handling
                                       |
                      SIMD unmask + streaming UTF-8
                                       |
@@ -184,15 +198,22 @@ freelist until its close, read, and write completions have all drained,
 preventing an old completion from observing a reused connection.
 
 Shutdown reverses that ownership graph. The application first rejects new
-work, stops recurring timers, cancels accept/read/write/UDP completions, closes
-descriptors through libxev, and runs the loop until every callback is disarmed.
+work, stops recurring timers, requests cancellation of accept, read, write and
+UDP operations, and runs the loop until every callback is disarmed. On Windows,
+the transport submits queued IOCP operations before requesting cancellation
+as described in [ADR 0004](docs/adr/0004-windows-iocp-accept-and-queued-close.md).
+Both the target and its cancellation need a live socket. Whichever callback
+retires last closes it once. Idle sockets close immediately. A late successful
+accept releases the new socket without dispatching it. TCP slots remain owned
+until any read or write handler on the stack returns.
+
 `src/core/udp.zig` owns its fixed receive buffer, QUIC engine, read, timer,
 cancellation, and close completions as one unit. Only after both transports
 drain are TLS state, QUIC state, the loop, and contiguous slabs released.
-A driving timer fault permanently disarms the scheduler. The application
-drains active services and transports before returning `error.ShutdownIncomplete`
-from `shutdown` or the enclosing `run`. Deinitialization releases the drained
-resources. Ordinary timer cancellation leaves the scheduler healthy.
+
+A scheduler timer failure stops rearming. After the drain, `run()` and
+`shutdown()` report `error.ShutdownIncomplete` even on repeated checks.
+Intentional cancellation leaves the scheduler healthy.
 
 The registration-to-handler map for native callbacks is in
 [callback_lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/callback_lifecycle).
@@ -306,24 +327,38 @@ workers keep independent response buffers.
 
 ## WebSocket
 
-zslay 0.2.1 validates frame structure and size limits and provides the pure
-close-payload validator. µWebZockets adds strict server-side handshake
-validation, fragmented-message assembly, streaming UTF-8 validation, close-code
-handling, SIMD unmasking, and bounded writes. Control frames use a 125-byte
-inline buffer. Message storage is provided by the owning
-application and reused for the connection lifetime. Application message slices
-are callback-scoped and outgoing text, control, and close frames are validated
-before entering the transport queue.
+Tachyon 0.1.6 provides handshake helpers, frame encoding, close validation
+and message policy. HTTP/1.1 upgrades and HTTP/2 extended CONNECT share the
+same bounded server setup. The socket uses Tachyon's transitive
+`tachyon.zslay.Conn` for staged header and payload reads so it can process
+partial frames without blocking. There is no direct zslay dependency.
+`tachyon.stream.ReaderState` tracks fragments and validates message events.
+µWebZockets unmasks chunks in place, carries incomplete UTF-8 between reads
+and buffers control frames separately in 125 bytes. Application message
+slices remain valid only during the callback.
 
-RFC 7692 is opt-in through `WsBehavior.compression`. Extension negotiation is a
-pure bounded parser that ignores malformed alternatives independently and
-always selects client/server no-context-takeover. Full-window messages use
-libdeflate; negotiated 9-14 bit server windows use preinitialized zlib streams
-backed by fixed arenas. Incoming 8-15 bit client windows are decoded by the
-bounded libdeflate path. Compressed input and decompressed output are capped by
-per-connection receive scratch, send scratch, and message slices, so expansion
-never causes a hot-path allocation and an outbound callback cannot corrupt an
-in-progress compressed receive.
+HTTP/1.1 routes opt into permessage-deflate with `WsBehavior.compression`.
+Both peers use no context takeover. Only the first data frame may set RSV1.
+Each worker resets a preinitialized raw zlib stream for every nonempty
+send. All server windows use compression level 6. Windows 9–14 keep
+memLevel 8. The default 15-bit window uses memLevel 5 to reduce the hash
+table cleared on reset from 64 KiB to 8 KiB. Smaller blocks can increase
+overhead on large, incompressible messages. Empty messages use the single
+byte `00` left after stripping the sync flush tail.
+
+Tachyon supplies the sync tail and the send scratch bound. For nonempty
+input of size `n`, the bound of `n + floor(n/4) + 1024` covers zlib's
+worst-case block expansion and the final sync flush. On x86_64 Linux,
+replacing the Tachyon encoder storage with the seventh zlib stream reduced
+measured heap requests for one codec context from 1,328,184 to 1,186,040
+bytes, excluding allocator overhead and per-connection buffers.
+
+Tachyon inflates 8-15 bit client windows. For the BFINAL form in RFC 7692
+section 7.2.3.4, a bounded libdeflate decoder checks exact consumption
+before the stripped empty block header. The socket validates text after
+inflation. Separate receive, send and message buffers bound expansion and
+let callbacks send without overwriting input. Workers allocate codec state
+at startup, with no per-message allocation.
 
 Pub/sub copies topic names into fixed internal storage, caps subscriptions, and
 removes connection references during close. Published message bytes are never
@@ -463,9 +498,9 @@ pinned C/C++ graph and local C shim with origin tracking, disables BoringSSL
 assembly as upstream does, then runs a focused C dependency-boundary smoke. It
 does not instrument Zig code or execute the complete C ABI test graph.
 
-The Nix flake pins Nixpkgs 26.05, seeds Zig package dependencies
+The Nix flake pins Nixpkgs 26.11 (26.05 on Intel macOS), seeds Zig dependencies
 deterministically, and defines native and musl compile checks. `build.zig.zon`
-pins zslay, libxev, BoringSSL, lsquic, ls-qpack, ls-hpack, libdeflate, and zlib
+pins Tachyon, libxev, BoringSSL, lsquic, ls-qpack, ls-hpack, libdeflate, and zlib
 by immutable URL or commit plus Zig package hash.
 
 The [fork policy](docs/dependency_forks.md) records the current libxev, lsquic,
@@ -489,10 +524,11 @@ edge that orders vendor builds without nesting dependency archives. The fixture
 catches package-root and exported-name drift.
 The build rejects any non-object member in the µWebZockets static archive.
 
-Unit tests live under `src/tests/`. `zig build test` runs the core suite from
-`main.zig` and the independent Protobuf and gRPC test roots. The core suite's
-`fuzz_main.zig` Smith corpus also serves as the root for extended
-`zig build fuzz` runs. Nine
+Unit tests live under `tests/`, grouped by subsystem in `*-test/` directories.
+`zig build test` runs the core suite from `main.zig` and the independent
+Protobuf and gRPC test roots. The core suite's
+`tests/fuzz-test/fuzz_main.zig` Smith corpus also serves as the root for
+extended `zig build fuzz` runs. Nine
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
 QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
 incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,

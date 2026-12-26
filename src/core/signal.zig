@@ -390,6 +390,7 @@ pub const WindowsWatcher = struct {
         self.stopping = true;
         ConsoleHandler.wakeup.store(null, .release);
         if (!self.active) return;
+        // Best-effort wake during shutdown; a failed post means the loop is already tearing down.
         self.wakeup.notify() catch {};
     }
 

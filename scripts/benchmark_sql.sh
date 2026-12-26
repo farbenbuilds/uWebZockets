@@ -169,7 +169,7 @@ printf 'workers=%s\nconnections=%s\nthreads=%s\nroutes=%s\n' "$workers" "$connec
     uptime
 } > "$output/host.txt"
 {
-    printf 'zig_source=https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz\n'
+    printf 'zig_source=https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz\n'
     printf 'zig_retrieved_at=%s\n' "$UWZ_ZIG_RETRIEVED_AT"
     "$zig_binary" version
     printf 'load_generator_source=%s\n' "$UWZ_WRK_SOURCE"

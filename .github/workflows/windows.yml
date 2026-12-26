@@ -1,6 +1,7 @@
 name: Windows Build and Runtime Check
 
 on:
+  pull_request:
   workflow_dispatch:
   workflow_call:
 
@@ -19,19 +20,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
 
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Verify the Zig toolchain
         shell: pwsh
-        run: if ((zig version) -ne "0.17.0") { exit 1 }
+        run: if ((zig version) -ne "0.17.1") { exit 1 }
 
       - name: Validate release metadata
         shell: bash
@@ -56,20 +57,28 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
 
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Verify the Zig toolchain
         shell: pwsh
-        run: if ((zig version) -ne "0.17.0") { exit 1 }
+        run: if ((zig version) -ne "0.17.1") { exit 1 }
+
+      - name: Compile Windows runtime tests
+        shell: pwsh
+        run: zig build test-compile --summary all
 
       - name: Run Windows test suite
         shell: pwsh
-        run: zig build test --summary all
+        run: zig build test --summary all --test-timeout 120s
+
+      - name: Run Windows SQL IOCP loopback tests
+        shell: pwsh
+        run: zig build test-unit -Dsql=true -Dtest-filter=sql-iocp --summary all --test-timeout 120s

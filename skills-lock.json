@@ -187,6 +187,18 @@
       "skillPath": "skills/observability-and-instrumentation/SKILL.md",
       "computedHash": "71661b8e1558d7eed8cdf93bfb731da1c3afed9b895b049ecf92792af0d8a364"
     },
+    "orca-cli": {
+      "source": "stablyai/orca",
+      "sourceType": "github",
+      "skillPath": "skill-guides/orca-cli.md",
+      "computedHash": "b364440e8d6c993479e93e11a27eafa979d37cf6cc985173d5a68fd96734eae9"
+    },
+    "orchestration": {
+      "source": "stablyai/orca",
+      "sourceType": "github",
+      "skillPath": "skill-guides/orchestration.md",
+      "computedHash": "20bb631a76a1d1a9d7a721cf6ffbb7093523c8fee7a7f1d7b83b1ff5c596f576"
+    },
     "performance-optimization": {
       "source": "addyosmani/agent-skills",
       "sourceType": "github",
@@ -262,7 +274,7 @@
       "commit": "2f9bf9d609be85bb2d171e6977a3bbad0badb83c",
       "sourceType": "github",
       "skillPath": "zig-0-17/SKILL.md",
-      "computedHash": "15227d1274aabf09bc897d653d8cb7e3ba0ff5ef142efdde606f50a8cac0c5bd"
+      "computedHash": "7f5c7d1c3b4e999ed42e5f969b409a6c98eff0ca040fb4b06b335ed21960a937"
     },
     "zig-best-practices": {
       "source": "alleneubank/claude-code",
@@ -311,6 +323,14 @@
       "sourceType": "github",
       "skillPath": "skills/zig/zig-testing/SKILL.md",
       "computedHash": "2d918da07b2a50f4bee367e86cd388cb8f6c96f2d1713b670bfbac005f69f3f0"
+    },
+    "zig-tiger-style": {
+      "source": "zigcc/skills",
+      "ref": "2f9bf9d609be85bb2d171e6977a3bbad0badb83c",
+      "commit": "2f9bf9d609be85bb2d171e6977a3bbad0badb83c",
+      "sourceType": "github",
+      "skillPath": "zig-tiger-style/SKILL.md",
+      "computedHash": "840f455f4ef935ba019382ecc2fb9d9f19219625ae75b7dceb8fff1b5971639c"
     }
   }
 }

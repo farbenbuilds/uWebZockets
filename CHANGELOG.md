@@ -3,7 +3,7 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
-## [2.6.0] - 2026-12-03
+## [2.6.0] - Unreleased
 
 ### Added
 
@@ -16,7 +16,71 @@ uses Semantic Versioning.
   drop the newest whole event and inspect the queued, dropped, and
   disconnected subscriber counts returned by a publish call.
 
-## [2.5.0] - 2026-12-02
+## [2.5.5] - 2026-12-13
+
+### Fixed
+
+- A scheduler timer failure stops rearming. After draining, `run()` and
+  `shutdown()` keep returning `error.ShutdownIncomplete` on verification.
+  C applications can still release drained handles.
+- kqueue cancellation reports `TooLate` for committed I/O and delivers the
+  original result once. TCP reads distinguish peer resets from EOF and
+  keep unexpected errors visible. TCP socket close waits for pending I/O
+  and cancellation completions on kqueue.
+- Windows client and SQL sockets stay open until IOCP operations and
+  cancellations retire. The C API initializes applications in place to
+  bound startup stack use.
+- WebSocket sends with narrow compression windows fit bounded queues again.
+  Text validation rejects impossible UTF-8 prefixes immediately. The decoder
+  accepts valid final deflate blocks and rejects trailing compressed data.
+
+### Changed
+
+- Updated the [maintained forks](docs/dependency_forks.md). With libxev
+  XEV-006, the scheduler arms a full tick across second boundaries.
+- Adopted lsquic 4.13.0 with the generated version table, stream-scoped
+  header errors and fixes for zero-capacity QPACK storage, unaligned reads
+  and FIN-only frames. The engine keeps BBRv1 and pacing enabled.
+- [Tachyon v0.1.6](https://github.com/farbenbuilds/tachyon/releases/tag/v0.1.6)
+  provides WebSocket framing without duplicate C exports in Zig consumers.
+  Tachyon uses zslay 0.6.1 for incremental parsing. Preallocated zlib streams handle
+  permessage-deflate and lsquic retains zlib for certificate compression.
+- Restored vectorized masking. The test-only h1spec update closes connections
+  on rejected writes and uses plain PASS and FAIL logs.
+- Nix uses Nixpkgs 26.11 except on Intel macOS, which retains 26.05.
+- Removed the internal `tick_delay_ms` timer helper. It was never a
+  package-root export, so ordinary consumers need no change; internal callers
+  use the configured tick interval.
+
+### Breaking changes
+
+- `uz.Opcode` now aliases Tachyon's `OpCode` instead of the zslay type used
+  in v2.5.0. The fields, backing integer, and wire values are unchanged, so
+  consumers that use `uz.Opcode` compile and frame identically. Only code
+  that named the third-party `zslay.Opcode` type directly, such as its own
+  function signatures or nominal identity checks, is incompatible and must
+  use `uz.Opcode`.
+- Raw libxev users should rebuild and review
+  [UDP address storage and exhaustive error switches](docs/dependency_forks.md#compatibility-checks-for-raw-libxev-users).
+
+### Security
+
+- [Publish](.github/workflows/publish.yml) requires a verified annotated
+  tag targeting the push commit and native macOS and Windows checks.
+  Windows runtime coverage includes SQL IOCP loopback tests.
+- The [test-only h1spec exclusion](THIRD_PARTY_NOTICES.md) keeps source with
+  no verified license out of GitHub release archives, Zig packages and Nix
+  derivation sources.
+
+### Limits
+
+- Full paired HTTP/2 plaintext and TLS characterization is outstanding
+  on Linux and macOS. Both jobs in
+  [run 49089342323](https://github.com/farbenbuilds/uWebZockets/actions/runs/49089342323)
+  failed. The [follow-up checklist](TODO.md#v255-checklist-follow-up-closure)
+  tracks verification.
+
+## [2.5.0] - 2026-12-04
 
 ### Added
 
@@ -24,26 +88,51 @@ uses Semantic Versioning.
   allocation-free encoding into caller storage.
 - Optional `uz.grpc` with unary, client-streaming, server-streaming, and
   bidirectional calls over cleartext or TLS HTTP/2.
-- HttpArena `BenchmarkService/GetSum` implementation and a standalone
-  Protobuf codec benchmark.
+- Generic `uz.http2_profile` stream profiles with bounded DATA and trailer
+  writes, backpressure, and generation-checked cancellation.
+- `-Dh2-max-streams` (8 to 128) and `App.set_http2_profile` for opt-in profile
+  storage and stream capacity.
+- HttpArena `BenchmarkService/GetSum` implementation, a standalone Protobuf
+  codec benchmark, and Protobuf/gRPC fuzz targets.
 
 ### Changed
 
-- Migrated the build and required compiler to Zig 0.17.0. Update the compiler
+- Migrated the build and required compiler to Zig 0.17.1. Update the compiler
   before repinning this release and use `-Doptimize=safe` or
   `-Doptimize=fast` in place of the previous release-mode spellings. The
   `uwz/zig-0.17` libxev integration pin carries the Windows and kqueue fixes
   forward. Existing Zig 0.16 consumers can keep their previous release pin.
+- Moved every repository test suite from `src/tests/` into the categorized
+  `tests/<area>-test/` tree. The fetched package now ships only library
+  sources, headers, licenses, and documentation.
+- Updated the lsquic integration pin with LSQ-023 through LSQ-028 security
+  backports while retaining LSQ-001 and LSQ-002.
+- Dependency: zslay 0.2.1 to 0.6.0 (`farbenbuilds/zslay`). The parser permits
+  RSV1 only when the route negotiated permessage-deflate, and outgoing
+  compressed frames use the new `FrameOptions` path instead of patching the
+  strict header after preparation. The socket keeps its existing
+  message-position and compression-availability checks. zslay's own C ABI
+  moves to 2 because `Conn` grew; µWebZockets consumes the Zig module and keeps
+  its public C ABI unchanged.
 - Pass the original aligned allocation to `App.init_from_slab`, or preserve
   its aligned slice type through fields and helpers. Zig 0.17 checks that
   teardown uses the allocator's original size and alignment.
+- HTTP/2 SETTINGS ACK applies the advertised initial receive window, and a
+  rejected stream DATA frame restores the connection credit it consumed.
 - HTTP/2 profiles can write DATA and trailers while a request is streaming,
   with bounded backpressure and stream cancellation callbacks.
+- Windows `x86_64-windows-gnu` remains compile-checked and static-library
+  checked. The native runtime suite is a manual follow-up because libxev IOCP
+  cancels pending socket operations with `INVALID_HANDLE`; it is not part of
+  the 2.5.0 release acceptance.
 
 ### Security
 
 - Protobuf and gRPC enforce configured wire, message, and storage limits.
   The package build checks that the core links independently of both modules.
+- Request-body and HTTP/2 profile generation counters survive pooled HTTP/1,
+  HTTP/2, HTTP/3, and application-slot reuse. A retained control from an ended
+  request is rejected instead of acting on the next client's request.
 
 ## [2.4.1] - 2026-12-02
 

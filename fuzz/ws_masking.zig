@@ -30,6 +30,11 @@ pub fn fuzz_one(input: []const u8) void {
         @panic("fragmented WebSocket masking diverged");
     }
 
+    mask.apply_scalar(fragmented[0..payload.len], key, position);
+    if (!std.mem.eql(u8, fragmented[0..payload.len], original[0..payload.len])) {
+        @panic("Tachyon masking disagrees with the scalar mask");
+    }
+
     mask.apply(whole[0..payload.len], key, position);
     if (!std.mem.eql(u8, whole[0..payload.len], original[0..payload.len])) {
         @panic("WebSocket masking is not reversible");

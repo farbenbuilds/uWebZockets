@@ -1,15 +1,22 @@
-# Local HttpArena gRPC profile evidence, 2026-12-02
+# Historical local HttpArena gRPC profile evidence, 2026-12-02
+
+This record was captured from a pre-release development worktree at base
+`0592324ebf28e7f314abd547edbc5c9dc3b1f144`, before the 2.5.0 Zig 0.17.1
+toolchain migration was complete. It is retained as historical development
+evidence, not as a reproduction claim for the `v2.5.0` tag. The recorded
+compiler and binary hashes belong to that pre-migration worktree; rebuilding
+the final tag uses Zig 0.17.1 and the command in "Reproduction" below.
 
 All 12 timed iterations completed with zero failed, errored, or timed-out
 requests. The two finite probes each completed 200 requests and received
 1,400 DATA bytes. The timed runs completed 10,135,679 requests in total.
 
-The candidate is the 2.5.0 worktree measured from base
-`0592324ebf28e7f314abd547edbc5c9dc3b1f144`. The source hash manifest remained
-identical across the build. Its SHA-256 is `a6d54a6e981d9329aebba23e16a84ea588e9f6019f67402935f2e6d8e95c8920`.
-Zig 0.16.0 built the native server and codec in `ReleaseFast` with
+The source hash manifest remained identical across the original build. Its
+SHA-256 is `a6d54a6e981d9329aebba23e16a84ea588e9f6019f67402935f2e6d8e95c8920`.
+The historical Zig 0.16.0 build used `ReleaseFast` with
 `-Dgrpc=true -Dh2-max-streams=128`. The server binary SHA-256 is
-`b57d7724a185a2a8aa30981a44700d3d1437cc112af11cb575e075ef7fe10312` and the codec SHA-256 is `899bb04ad4826da0549747c570026ad250ed111c7dc6fb2b06a6623fbc34577b`.
+`b57d7724a185a2a8aa30981a44700d3d1437cc112af11cb575e075ef7fe10312` and the codec SHA-256 is
+`899bb04ad4826da0549747c570026ad250ed111c7dc6fb2b06a6623fbc34577b`.
 
 ## Wire and interop checks
 
@@ -67,7 +74,7 @@ the default eight-slot cohort for ordinary builds.
 ## Reproduction
 
 ```sh
-zig build grpc-httparena grpc-codec-bench -Dgrpc=true -Dh2-max-streams=128 -Doptimize=ReleaseFast
+zig build grpc-httparena grpc-codec-bench -Dgrpc=true -Dh2-max-streams=128 -Doptimize=fast
 bash scripts/test_grpc.sh
 UWZ_GRPC_SERVER_CPUS=0-7 UWZ_GRPC_LOAD_CPUS=8-11 UWEBZOCKETS_WORKERS=8 H2THREADS=4 \
   bash benchmarks/grpc_httparena.sh /path/to/HttpArena /tmp/grpc-evidence

@@ -19,7 +19,8 @@ cd uWebZockets
 nix develop
 ```
 
-The flake pins Nixpkgs 26.05 and provides Zig 0.17.0 plus development tooling.
+The flake pins Zig 0.17.1 via zig-overlay and uses Nixpkgs 26.11 by default.
+Intel macOS uses Nixpkgs 26.05, the last release supporting x86_64-darwin.
 Every C and C++ dependency is fetched and compiled by Zig, so no CMake, Ninja,
 Go, Perl, Python, `patch`, or zlib installation is required.
 
@@ -29,27 +30,41 @@ roots for `src/c.h`, the lsquic shim, and the C ABI tests.
 
 ## Coding agent integrations
 
-Codex and OpenCode use a repository-local Graphify integration. Install the CLI
-with MCP support and build the ignored graph before querying it:
+Codex, OpenCode, Claude Code, and Google Antigravity use a repository-local
+Graphify integration. Install the CLI with MCP support and build the ignored
+graph before querying it:
 
 ```sh
 uv tool install "graphifyy[mcp]"
 graphify extract . --code-only
 ```
 
-Both assistants load the checked-in skills under `.codex/skills/graphify/` and
-`.opencode/skills/graphify/`. The MCP entries in `.codex/config.toml` and
-`.opencode/opencode.json` read `graphify-out/graph.json` relative to the
-workspace root, so start the assistant from the repository root. After
-upgrading the CLI, refresh both registrations:
+Every client loads a checked-in skill copy: `.codex/skills/graphify/`,
+`.opencode/skills/graphify/`, `.claude/skills/graphify/`, and
+`.agents/skills/graphify/`, plus the Antigravity rule and workflow in
+`.agents/rules/graphify.md` and `.agents/workflows/graphify.md`. The local MCP
+entries in `.codex/config.toml` and `.opencode/opencode.json` run
+`uvx --from "graphifyy[mcp]==0.9.126" graphify-mcp graphify-out/graph.json`
+relative to the workspace root, so start the assistant from the repository
+root. Antigravity uses the hosted server in `.agents/mcp_config.json`. A missing
+`graphify-out/graph.json` never breaks a session; the plugins stay silent until
+the graph exists. After upgrading the CLI, refresh all four registrations:
 
 ```sh
 graphify install --project --platform codex
 graphify install --project --platform opencode
+graphify install --project --platform claude
+graphify install --project --platform antigravity
 ```
 
 Codex loads the project `.codex/` layer only for trusted projects. Trust the
 checkout once, then use `/hooks` to review the no-op Graphify hook.
+
+The 13-role agent roster lives in `.opencode/agents/`, `.codex/agents/`,
+`.claude/agents/`, and `.agents/agents/`. `AGENT_DIRECTORY.md` is the roster
+map and `AGENTS.md` is the canonical rule set. Multi-agent work runs through
+Orca worktrees, Orca agent launches, and `orca orchestration`; load the
+`orca-cli` and `orchestration` skills.
 
 Project skills live under `.agents/skills/` and are pinned by
 `skills-lock.json`. Install or refresh them with `npx skills add ...`; do not
@@ -63,7 +78,9 @@ npx skills add caldoai/skills --skill untangle-codebase
 
 Its decision log stays outside the repository, and every behavior-preserving
 slice still runs the project gates. `AGENTS.md` project overrides take
-precedence over vendored defaults.
+precedence over vendored defaults. Write tests before implementing anything:
+the failing test lands first, its failure is confirmed, then the implementation
+and the full gate run follow.
 
 ## Engineering requirements
 
@@ -91,10 +108,10 @@ precedence over vendored defaults.
   identifiers only at the FFI boundary.
 - Keep comments concise and explain constraints or non-obvious tradeoffs.
 - Do not add emoji characters anywhere in the repository.
-- Put every ordinary Zig unit test under `src/tests/` and import it from
-  `src/tests/main.zig`. Production modules must not import the centralized test
-  root. The `src/tests/fuzz_main.zig` Smith corpus runs once in the ordinary
-  suite and for the requested iteration count under `zig build fuzz`.
+- Put every ordinary Zig unit test under `tests/` and import it from
+  `tests/main.zig`. Production modules must not import the centralized test
+  root. The `tests/fuzz-test/fuzz_main.zig` Smith corpus runs once in the
+  ordinary suite and for the requested iteration count under `zig build fuzz`.
 - Support cross-platform targets cleanly across Linux, macOS, Windows
   (`x86_64-windows-gnu` / MinGW ABI), FreeBSD, NetBSD, OpenBSD, and
   DragonFlyBSD. Ensure platform-specific I/O branches remain isolated to
@@ -226,7 +243,8 @@ For every maintained dependency:
    provenance. Never rewrite a pinned commit; add a revert or follow-up commit.
 
 For libxev, keep `uwz/zig-0.17` on the newest upstream commit compatible with
-Zig 0.17.0 and run the native Windows runtime job. For lsquic, keep
+Zig 0.17.1. Run the Windows compile and runtime checks and the macOS runtime
+suite on the integrated revision. For lsquic, keep
 `lsquic_versions_to_string.c` committed in the fork, run the HTTP/3
 cross-implementation gate, and update the generated table with LSQ-002 when
 the upstream version enum changes. For h1spec, run the compliance job from the
@@ -256,13 +274,26 @@ the matching `builds/` module if upstream added or removed a translation unit.
    do not leave an `Unreleased` placeholder in a final release snapshot.
 3. Verify `THIRD_PARTY_NOTICES.md` and every packaged license. For any
    maintained fork pin, resolve the pinned commit from a second machine and
-   against the retained archive.
+   against the retained archive. Keep `vendor/h1spec` test-only. Check
+   that tag archives, filtered Zig packages and Nix derivation sources
+   exclude its files. Never distribute a recursive checkout.
 4. Pass local formatting, convention, test, and build checks.
 5. Pass ASan/UBSan/leak, MemorySanitizer, Smith fuzz, OSS-Fuzz object/smoke,
    Autobahn, h1spec, and HTTP/3 cross-implementation checks on the release
    commit.
-6. Tag the final commit as `v<version>` and push the tag.
-7. Confirm the release notes render the changelog, `scripts/check_package_paths.sh`
+6. Create a signed annotated tag `v<version>` directly on the release merge commit
+   using a signing key registered with GitHub. Before pushing, run
+   `git verify-tag 'v<version>'` locally and confirm that
+   `git rev-parse 'v<version>^{commit}'` returns the merge commit SHA.
+7. Push only the verified tag. Read its object SHA from GitHub's
+   `GET /repos/{owner}/{repo}/git/ref/tags/v<version>` response and fetch
+   `GET /repos/{owner}/{repo}/git/tags/{sha}`. Confirm the tag name and SHA,
+   `verification.verified` is boolean `true`, and the target is the same
+   merge commit. Publication requires all of these checks.
+8. Confirm the release notes render the changelog, `scripts/check_package_paths.sh`
    passes on the release commit, and the tag resolves through `zig fetch` before
    announcing the release. Releases publish source only; there are no archives
    or `SHA256SUMS` to review.
+
+Leave historical tags unchanged. Nonmatching suffixed downstream tags run
+standard verification only and skip publication.

@@ -20,29 +20,38 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
 
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.17.0
+          version: 0.17.1
 
-      - name: Ensure ripgrep
+      - name: Ensure ripgrep and PyYAML
         shell: bash
         run: |
-          if ! command -v rg >/dev/null 2>&1; then
+          if ! command -v rg >/dev/null 2>&1 || ! /usr/bin/python3 -c 'import yaml'; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq ripgrep
+            sudo apt-get install -y -qq ripgrep python3-yaml
           fi
 
       - name: Verify the Zig toolchain
-        run: test "$(zig version)" = 0.17.0
+        run: test "$(zig version)" = 0.17.1
 
       - name: Run Zig fmt
         run: zig fmt --check build.zig build.zig.zon builds src examples tests fuzz
+
+      - name: Check action pins and Dependabot coverage
+        run: /usr/bin/python3 scripts/actions_inventory_complete.py
+
+      - name: Check native runtime release gates
+        run: |
+          /usr/bin/python3 scripts/publish_requires_native_runtimes.py
+          /usr/bin/python3 -B scripts/test_publish_requires_native_runtimes.py
+          /usr/bin/python3 -B scripts/test_publish_requires_verified_annotated_tag.py
 
       - name: Check repository conventions
         run: sh scripts/check_conventions.sh
@@ -58,3 +67,23 @@ jobs:
 
       - name: Check documentation links
         run: sh scripts/check_docs.sh
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Check Nix package and test sources
+        shell: bash
+        run: |
+          test -f vendor/h1spec/http_test.ts
+          for attr in packages.x86_64-linux.default checks.x86_64-linux.{compile-tests,compile-tests-musl}; do
+            echo "Checking $attr.src"
+            result=$(nix eval --no-update-lock-file --json "path:$PWD#$attr.src" --apply '
+              src: !(builtins.pathExists (src + "/vendor/h1spec"))
+                && builtins.pathExists (src + "/vendor/sqlite/sqlite3.c")
+                && builtins.pathExists (src + "/tests/h1spec/main.zig")
+            ')
+            test "$result" = true
+          done

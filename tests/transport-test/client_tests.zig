@@ -1,0 +1,1363 @@
+//! Client suite: pure HTTP/1.1 response parsing, request writing, loopback
+//! transport behavior, and TLS trust handling.
+
+const std = @import("std");
+const c = @import("c");
+const xev = @import("xev");
+const support = @import("test_support");
+
+const client = support.client;
+const http1 = client.http1;
+const request_writer = client.request_writer;
+const net = std.Io.net;
+
+test "client module is reachable" {
+    _ = support.client;
+}
+
+const test_response_capacity = 96 * 1024;
+const tls_bio_bytes = 16 * 1024;
+
+/// Accumulates raw bytes and drives one parser, mirroring the transport.
+const ResponseHarness = struct {
+    parser: http1.Parser,
+    buffer: [test_response_capacity]u8 = undefined,
+    raw_len: usize = 0,
+
+    fn feed(self: *ResponseHarness, data: []const u8) http1.Progress {
+        if (data.len > self.buffer.len - self.raw_len) {
+            return .{ .failed = .head_too_large };
+        }
+        @memcpy(self.buffer[self.raw_len..][0..data.len], data);
+        self.raw_len += data.len;
+
+        const progress = self.parser.consume(&self.buffer, self.raw_len);
+        switch (progress) {
+            .need_more => self.raw_len = self.parser.compact(&self.buffer, self.raw_len),
+            .complete, .failed => {},
+        }
+        return progress;
+    }
+
+    fn finish(self: *ResponseHarness) http1.Progress {
+        return self.parser.finish_eof(&self.buffer, self.raw_len);
+    }
+};
+
+/// Feeds one complete response and asserts it parses.
+fn expect_complete(body_capacity: usize, wire: []const u8) !http1.ResponseView {
+    var harness = ResponseHarness{ .parser = http1.Parser.init(body_capacity, false) };
+    switch (harness.feed(wire)) {
+        .complete => |view| return view,
+        .need_more => return error.MissingFinalResponse,
+        .failed => return error.ResponseParseFailed,
+    }
+}
+
+/// Feeds one response and returns its failure, or null when it did not fail.
+fn parse_failure(body_capacity: usize, wire: []const u8) ?http1.ParseFailure {
+    var harness = ResponseHarness{ .parser = http1.Parser.init(body_capacity, false) };
+    switch (harness.feed(wire)) {
+        .failed => |failure| return failure,
+        .complete, .need_more => return null,
+    }
+}
+
+test "client parser: parses status line and headers" {
+    const view = try expect_complete(
+        1024,
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Test:  yes  \r\n\r\nhello",
+    );
+    try std.testing.expectEqual(@as(u16, 200), view.status);
+    try std.testing.expectEqualStrings("hello", view.body);
+    try std.testing.expectEqual(@as(usize, 2), view.headers.len);
+    try std.testing.expectEqualStrings("Content-Length", view.headers[0].name);
+    try std.testing.expectEqualStrings("5", view.headers[0].value);
+    try std.testing.expectEqualStrings("X-Test", view.headers[1].name);
+    try std.testing.expectEqualStrings("yes", view.headers[1].value);
+}
+
+test "client parser: accepts an empty reason phrase" {
+    const view = try expect_complete(64, "HTTP/1.1 204 \r\n\r\n");
+    try std.testing.expectEqual(@as(u16, 204), view.status);
+    try std.testing.expectEqual(@as(usize, 0), view.body.len);
+}
+
+test "client parser: rejects malformed status lines" {
+    const cases = [_][]const u8{
+        "HTTP/1.0 200 OK\r\n\r\n",
+        "HTTP/1.1 20 OK\r\n\r\n",
+        "HTTP/1.1 2000 OK\r\n\r\n",
+        "HTTP/1.1  200 OK\r\n\r\n",
+        "HTTP/1.1 200OK\r\n\r\n",
+        "HTTP/1.1 099 Nope\r\n\r\n",
+        "HTTP/1.1 600 Nope\r\n\r\n",
+        "HTTP/1.1 200 OK\n\r\n",
+    };
+    for (cases) |wire| {
+        try std.testing.expectEqual(http1.ParseFailure.malformed, parse_failure(64, wire).?);
+    }
+}
+
+test "client parser: rejects malformed header lines" {
+    const cases = [_][]const u8{
+        "HTTP/1.1 200 OK\r\nNoColonHere\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nBad Name: value\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nName: bad\x01value\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n: value\r\n\r\n",
+    };
+    for (cases) |wire| {
+        try std.testing.expectEqual(http1.ParseFailure.malformed, parse_failure(64, wire).?);
+    }
+}
+
+test "client parser: rejects folded continuation lines" {
+    try std.testing.expectEqual(
+        http1.ParseFailure.malformed,
+        parse_failure(64, "HTTP/1.1 200 OK\r\nX-A: one\r\n two\r\n\r\n").?,
+    );
+}
+
+test "client parser: content-length body spans partial reads" {
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world";
+    var harness = ResponseHarness{ .parser = http1.Parser.init(64, false) };
+    var offset: usize = 0;
+    while (offset + 3 < wire.len) : (offset += 3) {
+        switch (harness.feed(wire[offset .. offset + 3])) {
+            .need_more => {},
+            .complete => return error.CompletedTooEarly,
+            .failed => return error.ResponseParseFailed,
+        }
+    }
+    switch (harness.feed(wire[offset..])) {
+        .complete => |view| {
+            try std.testing.expectEqualStrings("hello world", view.body);
+            try std.testing.expectEqual(@as(u16, 200), view.status);
+        },
+        .need_more, .failed => return error.MissingFinalResponse,
+    }
+}
+
+test "client parser: chunked body decodes with trailers" {
+    const wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+        "5\r\nhello\r\n" ++
+        "6;ext=1\r\n world\r\n" ++
+        "0\r\nX-Trailer: yes\r\n\r\n";
+    const view = try expect_complete(1024, wire);
+    try std.testing.expectEqual(@as(u16, 200), view.status);
+    try std.testing.expectEqualStrings("hello world", view.body);
+}
+
+test "client parser: chunked body survives byte-at-a-time delivery" {
+    const wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+        "5\r\nhello\r\n" ++
+        "6\r\n world\r\n" ++
+        "0\r\n\r\n";
+    var harness = ResponseHarness{ .parser = http1.Parser.init(1024, false) };
+    for (wire, 0..) |_, index| {
+        switch (harness.feed(wire[index .. index + 1])) {
+            .need_more => {},
+            .complete => |view| {
+                try std.testing.expectEqualStrings("hello world", view.body);
+                return;
+            },
+            .failed => return error.ResponseParseFailed,
+        }
+    }
+    return error.MissingFinalResponse;
+}
+
+test "client parser: chunked body survives every two-part split" {
+    const wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n";
+    var split: usize = 1;
+    while (split < wire.len) : (split += 1) {
+        var harness = ResponseHarness{ .parser = http1.Parser.init(1024, false) };
+        switch (harness.feed(wire[0..split])) {
+            .need_more => {},
+            .complete => return error.CompletedTooEarly,
+            .failed => return error.EarlyFailure,
+        }
+        switch (harness.feed(wire[split..])) {
+            .complete => |view| {
+                if (!std.mem.eql(u8, view.body, "hello!")) return error.WrongBody;
+            },
+            .need_more => return error.MissingFinalResponse,
+            .failed => return error.LateFailure,
+        }
+    }
+}
+
+test "client parser: scan work stays linear for dribbled responses" {
+    const wires = [_][]const u8{
+        "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nX-Test: yes\r\n\r\nhello world",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+            "5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nX-Trailer: yes\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+            "3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n",
+    };
+    for (wires) |wire| {
+        var harness = ResponseHarness{ .parser = http1.Parser.init(1024, false) };
+        var completed = false;
+        for (wire, 0..) |_, index| {
+            switch (harness.feed(wire[index .. index + 1])) {
+                .need_more => {},
+                .complete => |view| {
+                    completed = true;
+                    try std.testing.expect(view.body.len != 0);
+                    break;
+                },
+                .failed => return error.ResponseParseFailed,
+            }
+        }
+        try std.testing.expect(completed);
+        try std.testing.expect(harness.parser.scan_work <= 4 * wire.len + 32);
+    }
+}
+
+test "client parser: header and trailer terminators split at every position" {
+    const head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+        "2\r\nhi\r\n0\r\nX-Trailer: yes\r\n\r\n";
+    var split: usize = 1;
+    while (split < head.len) : (split += 1) {
+        var harness = ResponseHarness{ .parser = http1.Parser.init(64, false) };
+        switch (harness.feed(head[0..split])) {
+            .need_more => {},
+            .complete => return error.CompletedTooEarly,
+            .failed => return error.EarlyFailure,
+        }
+        switch (harness.feed(head[split..])) {
+            .complete => |view| try std.testing.expectEqualStrings("hi", view.body),
+            .need_more => return error.MissingFinalResponse,
+            .failed => return error.LateFailure,
+        }
+    }
+}
+
+test "client parser: rejects conflicting framing" {
+    try std.testing.expectEqual(
+        http1.ParseFailure.conflicting_framing,
+        parse_failure(
+            1024,
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nhello",
+        ).?,
+    );
+    try std.testing.expectEqual(
+        http1.ParseFailure.conflicting_framing,
+        parse_failure(
+            1024,
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+        ).?,
+    );
+}
+
+test "client parser: rejects unsupported transfer codings" {
+    try std.testing.expectEqual(
+        http1.ParseFailure.unsupported_transfer_encoding,
+        parse_failure(1024, "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n").?,
+    );
+}
+
+test "client parser: skips an unsolicited 100 and rejects other interim codes" {
+    const view = try expect_complete(
+        64,
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n",
+    );
+    try std.testing.expectEqual(@as(u16, 204), view.status);
+
+    const with_headers = try expect_complete(
+        64,
+        "HTTP/1.1 100 Continue\r\nX-Info: pending\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    );
+    try std.testing.expectEqualStrings("ok", with_headers.body);
+
+    try std.testing.expectEqual(
+        http1.ParseFailure.unexpected_interim,
+        parse_failure(64, "HTTP/1.1 101 Switching Protocols\r\n\r\n").?,
+    );
+    try std.testing.expectEqual(
+        http1.ParseFailure.unexpected_interim,
+        parse_failure(64, "HTTP/1.1 103 Early Hints\r\n\r\n").?,
+    );
+}
+
+test "client parser: enforces head and field bounds" {
+    var oversized: [http1.max_head_bytes + 32]u8 = undefined;
+    @memcpy(oversized[0.."HTTP/1.1 200 OK\r\nX-Big: ".len], "HTTP/1.1 200 OK\r\nX-Big: ");
+    @memset(oversized["HTTP/1.1 200 OK\r\nX-Big: ".len..], 'a');
+    try std.testing.expectEqual(
+        http1.ParseFailure.head_too_large,
+        parse_failure(64, &oversized).?,
+    );
+
+    var fields: [2048]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&fields);
+    try writer.writeAll("HTTP/1.1 200 OK\r\n");
+    for (0..http1.max_header_fields + 1) |index| {
+        try writer.print("X-{d}: v\r\n", .{index});
+    }
+    try writer.writeAll("\r\n");
+    try std.testing.expectEqual(
+        http1.ParseFailure.too_many_headers,
+        parse_failure(64, writer.buffered()).?,
+    );
+}
+
+test "client parser: enforces body capacity" {
+    try std.testing.expectEqual(
+        http1.ParseFailure.body_too_large,
+        parse_failure(8, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n123456789").?,
+    );
+    try std.testing.expectEqual(
+        http1.ParseFailure.body_too_large,
+        parse_failure(
+            8,
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n123456789\r\n0\r\n\r\n",
+        ).?,
+    );
+}
+
+test "client parser: head requests ignore a large content length" {
+    var parser = http1.Parser.init(64, true);
+    var buffer: [256]u8 = undefined;
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 512\r\n\r\n";
+    @memcpy(buffer[0..wire.len], wire);
+    switch (parser.consume(&buffer, wire.len)) {
+        .complete => |view| try std.testing.expectEqual(@as(usize, 0), view.body.len),
+        .need_more, .failed => return error.MissingFinalResponse,
+    }
+}
+
+test "client parser: no-body statuses complete with empty bodies" {
+    const cases = [_][]const u8{
+        "HTTP/1.1 204 No Content\r\nContent-Length: 512\r\n\r\n",
+        "HTTP/1.1 304 Not Modified\r\nContent-Length: 512\r\n\r\n",
+    };
+    for (cases) |wire| {
+        const view = try expect_complete(64, wire);
+        try std.testing.expectEqual(@as(usize, 0), view.body.len);
+    }
+}
+
+test "client parser: eof-delimited body completes at close" {
+    var harness = ResponseHarness{ .parser = http1.Parser.init(64, false) };
+    switch (harness.feed("HTTP/1.1 200 OK\r\nX-Test: yes\r\n\r\npartial body")) {
+        .need_more => {},
+        .complete, .failed => return error.UnexpectedParseResult,
+    }
+    switch (harness.finish()) {
+        .complete => |view| {
+            try std.testing.expectEqualStrings("partial body", view.body);
+            try std.testing.expectEqual(@as(u16, 200), view.status);
+        },
+        .need_more, .failed => return error.MissingFinalResponse,
+    }
+}
+
+test "client parser: copies a view into caller storage" {
+    const view = try expect_complete(64, "HTTP/1.1 201 Created\r\nX-A: one\r\nContent-Length: 4\r\n\r\ndone");
+    var headers: [http1.max_header_fields]client.Header = undefined;
+    var head: [http1.max_head_bytes]u8 = undefined;
+    var body: [64]u8 = undefined;
+    const copied = try http1.copy_view(view, &headers, &head, &body);
+    try std.testing.expectEqual(@as(u16, 201), copied.status);
+    try std.testing.expectEqualStrings("done", copied.body);
+    try std.testing.expectEqualStrings("X-A", copied.headers[0].name);
+    try std.testing.expectEqualStrings("one", copied.headers[0].value);
+}
+
+test "client request: formats an origin-form head" {
+    const headers = [_]client.Header{.{ .name = "Accept", .value = "text/plain" }};
+    const request = client.Request{
+        .method = .post,
+        .host = "127.0.0.1",
+        .path = "/submit?x=1",
+        .headers = &headers,
+        .body = "abc",
+    };
+    var buffer: [512]u8 = undefined;
+    const head = try request_writer.write_head(request, .{ .port = 8080, .tls = false }, &buffer);
+    try std.testing.expectEqualStrings(
+        "POST /submit?x=1 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 3\r\nConnection: close\r\nAccept: text/plain\r\n\r\n",
+        head,
+    );
+}
+
+test "client request: brackets IPv6 hosts and omits default ports" {
+    var buffer: [256]u8 = undefined;
+    const secure = try request_writer.write_head(
+        .{ .method = .get, .host = "::1", .path = "/" },
+        .{ .port = 443, .tls = true },
+        &buffer,
+    );
+    try std.testing.expectEqualStrings("GET / HTTP/1.1\r\nHost: [::1]\r\nConnection: close\r\n\r\n", secure);
+
+    const plain = try request_writer.write_head(
+        .{ .method = .query, .host = "127.0.0.1", .path = "/lookup" },
+        .{ .port = 80, .tls = false },
+        &buffer,
+    );
+    try std.testing.expectEqualStrings("QUERY /lookup HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", plain);
+
+    const trace = try request_writer.write_head(
+        .{ .method = .trace, .host = "127.0.0.1", .path = "/probe" },
+        .{ .port = 80, .tls = false },
+        &buffer,
+    );
+    try std.testing.expectEqualStrings("TRACE /probe HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", trace);
+}
+
+test "client request: rejects reserved and malformed fields" {
+    const reserved = [_]client.Header{.{ .name = "Content-Length", .value = "9" }};
+    var buffer: [512]u8 = undefined;
+    try std.testing.expectError(
+        error.ReservedHeader,
+        request_writer.write_head(.{ .host = "127.0.0.1", .headers = &reserved }, .{ .port = 80, .tls = false }, &buffer),
+    );
+
+    const invalid_name = [_]client.Header{.{ .name = "Bad Name", .value = "v" }};
+    try std.testing.expectError(
+        error.InvalidHeaderName,
+        request_writer.write_head(.{ .host = "127.0.0.1", .headers = &invalid_name }, .{ .port = 80, .tls = false }, &buffer),
+    );
+
+    const invalid_value = [_]client.Header{.{ .name = "X-A", .value = "bad\nvalue" }};
+    try std.testing.expectError(
+        error.InvalidHeaderValue,
+        request_writer.write_head(.{ .host = "127.0.0.1", .headers = &invalid_value }, .{ .port = 80, .tls = false }, &buffer),
+    );
+
+    try std.testing.expectError(
+        error.InvalidPath,
+        request_writer.write_head(.{ .host = "127.0.0.1", .path = "no-slash" }, .{ .port = 80, .tls = false }, &buffer),
+    );
+}
+
+/// Writes every byte, returning false on any transport failure.
+fn write_all(io: std.Io, handle: net.Socket.Handle, bytes: []const u8) bool {
+    var offset: usize = 0;
+    while (offset < bytes.len) {
+        // The trailing pattern slice is not written because `splat` is zero.
+        const result = io.operate(.{ .net_write = .{ .socket_handle = handle, .data = &.{bytes[offset..]} } }) catch return false;
+        const written = result.net_write catch return false;
+        if (written == 0) return false;
+        offset += written;
+    }
+    return true;
+}
+
+/// Reads one request head; returns false when the peer fails or closes early.
+fn read_request_head(io: std.Io, handle: net.Socket.Handle) bool {
+    var buffer: [4096]u8 = undefined;
+    var total: usize = 0;
+    while (total < buffer.len) {
+        var data = [1][]u8{buffer[total..]};
+        const result = io.operate(.{ .net_read = .{ .socket_handle = handle, .data = &data } }) catch return false;
+        const read = (result.net_read catch return false).data_len;
+        if (read == 0) return false;
+        total += read;
+        if (std.mem.indexOf(u8, buffer[0..total], "\r\n\r\n") != null) return true;
+    }
+    return false;
+}
+
+fn listen_loopback(io: std.Io) !net.Server {
+    const address = net.IpAddress{ .ip4 = .loopback(0) };
+    return address.listen(io, .{});
+}
+
+/// The caller owns the context until the peer has stopped.
+const TlsReply = struct {
+    context: *c.SSL_CTX,
+    response: []const u8,
+};
+
+/// Behavior for the single connection accepted by a test peer.
+const Reply = union(enum) {
+    plain: []const u8,
+    tls: TlsReply,
+    stall,
+};
+
+/// The task borrows the listener handle, so cancellation must finish before close.
+const Peer = struct {
+    listener: net.Server,
+    task: std.Io.Future(void),
+};
+
+fn start_peer(reply: Reply) !Peer {
+    const io = std.testing.io;
+    var listener = try listen_loopback(io);
+    errdefer listener.deinit(io);
+    const task = try io.concurrent(serve_one, .{ listener, reply });
+    return .{ .listener = listener, .task = task };
+}
+
+fn stop_peer(peer: *Peer) void {
+    // Cancel also joins, including when fetch failed before connecting.
+    peer.task.cancel(std.testing.io);
+    peer.listener.deinit(std.testing.io);
+}
+
+fn serve_one(listener: net.Server, reply: Reply) void {
+    const io = std.testing.io;
+    var server = listener;
+    var stream = server.accept(io) catch return;
+    defer stream.close(io);
+    const handle = stream.socket.handle;
+    switch (reply) {
+        // Outlast the 50 ms read deadline even if cleanup is delayed.
+        .stall => std.Io.sleep(io, .fromSeconds(5), .awake) catch return,
+        .tls => |tls| {
+            // Rejected certificates and protocol versions deliberately abort handshakes.
+            serve_tls(io, handle, tls.context, tls.response) catch return;
+        },
+        .plain => |response| {
+            if (!read_request_head(io, handle)) return;
+            if (!write_all(io, handle, response)) return;
+            // The response is complete even if the peer has already closed.
+            stream.shutdown(io, .send) catch return;
+        },
+    }
+}
+
+/// Test-only CA and leaf generated with BoringSSL.
+const TestPki = struct {
+    ca_cert: *c.X509,
+    ca_key: *c.EVP_PKEY,
+    leaf_cert: *c.X509,
+    leaf_key: *c.EVP_PKEY,
+
+    fn deinit(self: *TestPki) void {
+        c.X509_free(self.leaf_cert);
+        c.EVP_PKEY_free(self.leaf_key);
+        c.X509_free(self.ca_cert);
+        c.EVP_PKEY_free(self.ca_key);
+        self.* = undefined;
+    }
+};
+
+/// Generates a P-256 CA and a localhost leaf signed by it.
+fn generate_test_pki() !TestPki {
+    const ca_key = try generate_p256_key();
+    errdefer c.EVP_PKEY_free(ca_key);
+    const ca_cert = c.X509_new() orelse return error.CertificateFailed;
+    errdefer c.X509_free(ca_cert);
+
+    try set_certificate_fields(ca_cert);
+    try add_extension(ca_cert, c.NID_basic_constraints, "critical,CA:TRUE");
+    try add_extension(ca_cert, c.NID_key_usage, "critical,keyCertSign,cRLSign");
+    try add_subject_name(ca_cert, "uWebZockets test CA");
+    if (c.X509_set_issuer_name(ca_cert, c.X509_get_subject_name(ca_cert)) != 1) {
+        return error.CertificateFailed;
+    }
+    if (c.X509_set_pubkey(ca_cert, ca_key) != 1) return error.CertificateFailed;
+    if (c.X509_sign(ca_cert, ca_key, c.EVP_sha256()) == 0) return error.CertificateFailed;
+
+    const leaf_key = try generate_p256_key();
+    errdefer c.EVP_PKEY_free(leaf_key);
+    const leaf_cert = c.X509_new() orelse return error.CertificateFailed;
+    errdefer c.X509_free(leaf_cert);
+
+    try set_certificate_fields(leaf_cert);
+    try add_extension(leaf_cert, c.NID_basic_constraints, "critical,CA:FALSE");
+    try add_extension(leaf_cert, c.NID_key_usage, "critical,digitalSignature");
+    try add_extension(leaf_cert, c.NID_ext_key_usage, "serverAuth");
+    try add_extension(leaf_cert, c.NID_subject_alt_name, "DNS:localhost, IP:127.0.0.1");
+    try add_subject_name(leaf_cert, "localhost");
+    if (c.X509_set_issuer_name(leaf_cert, c.X509_get_subject_name(ca_cert)) != 1) {
+        return error.CertificateFailed;
+    }
+    if (c.X509_set_pubkey(leaf_cert, leaf_key) != 1) return error.CertificateFailed;
+    if (c.X509_sign(leaf_cert, ca_key, c.EVP_sha256()) == 0) return error.CertificateFailed;
+
+    return .{
+        .ca_cert = ca_cert,
+        .ca_key = ca_key,
+        .leaf_cert = leaf_cert,
+        .leaf_key = leaf_key,
+    };
+}
+
+fn generate_p256_key() !*c.EVP_PKEY {
+    const keygen = c.EVP_PKEY_CTX_new_id(c.EVP_PKEY_EC, null) orelse return error.KeyFailed;
+    defer c.EVP_PKEY_CTX_free(keygen);
+    if (c.EVP_PKEY_keygen_init(keygen) != 1) return error.KeyFailed;
+    if (c.EVP_PKEY_CTX_set_ec_paramgen_curve_nid(keygen, c.NID_X9_62_prime256v1) != 1) {
+        return error.KeyFailed;
+    }
+    var key: ?*c.EVP_PKEY = null;
+    if (c.EVP_PKEY_keygen(keygen, &key) != 1) return error.KeyFailed;
+    return key orelse error.KeyFailed;
+}
+
+fn set_certificate_fields(certificate: *c.X509) !void {
+    if (c.X509_set_version(certificate, 2) != 1) return error.CertificateFailed;
+    if (c.ASN1_INTEGER_set(c.X509_get_serialNumber(certificate), 1) != 1) {
+        return error.CertificateFailed;
+    }
+    if (c.X509_gmtime_adj(c.X509_getm_notBefore(certificate), -3600) == null) {
+        return error.CertificateFailed;
+    }
+    if (c.X509_gmtime_adj(c.X509_getm_notAfter(certificate), 90 * 24 * 3600) == null) {
+        return error.CertificateFailed;
+    }
+}
+
+fn add_subject_name(certificate: *c.X509, common_name: []const u8) !void {
+    const subject = c.X509_get_subject_name(certificate) orelse return error.CertificateFailed;
+    if (c.X509_NAME_add_entry_by_txt(
+        subject,
+        "CN",
+        c.MBSTRING_UTF8,
+        common_name.ptr,
+        @intCast(common_name.len),
+        -1,
+        0,
+    ) != 1) return error.CertificateFailed;
+}
+
+fn add_extension(certificate: *c.X509, nid: c_int, value: [*:0]const u8) !void {
+    const extension = c.X509V3_EXT_nconf_nid(null, null, nid, value) orelse {
+        return error.CertificateFailed;
+    };
+    defer c.X509_EXTENSION_free(extension);
+    if (c.X509_add_ext(certificate, extension, -1) != 1) return error.CertificateFailed;
+}
+
+/// TLS 1.2 alone exercises the client's TLS 1.3 floor.
+const TestProtocol = enum { default, tls12_only };
+
+fn prepare_tls(pki: *const TestPki, ca_path: ?[:0]const u8, protocol: TestProtocol) !*c.SSL_CTX {
+    const context = c.SSL_CTX_new(c.TLS_server_method()) orelse return error.SslCreationFailed;
+    errdefer c.SSL_CTX_free(context);
+    if (protocol == .tls12_only) {
+        if (c.SSL_CTX_set_min_proto_version(context, c.TLS1_2_VERSION) != 1) return error.ProtocolFailed;
+        if (c.SSL_CTX_set_max_proto_version(context, c.TLS1_2_VERSION) != 1) return error.ProtocolFailed;
+    }
+    if (c.SSL_CTX_use_certificate(context, pki.leaf_cert) != 1) return error.CertificateFailed;
+    if (c.SSL_CTX_use_PrivateKey(context, pki.leaf_key) != 1) return error.KeyFailed;
+    if (c.SSL_CTX_check_private_key(context) != 1) return error.KeyMismatch;
+    if (ca_path) |path| try write_certificate_pem(std.testing.io, pki.ca_cert, path);
+    return context;
+}
+
+/// Writes one certificate as a PEM trust anchor.
+fn write_certificate_pem(io: std.Io, certificate: *c.X509, path: [:0]const u8) !void {
+    const bio = c.BIO_new(c.BIO_s_mem()) orelse return error.BioCreationFailed;
+    defer _ = c.BIO_free(bio);
+    if (c.PEM_write_bio_X509(bio, certificate) != 1) return error.CertificateFailed;
+
+    var buffer: [4096]u8 = undefined;
+    var total: usize = 0;
+    while (c.BIO_ctrl_pending(bio) > 0 and total < buffer.len) {
+        const read = c.BIO_read(bio, buffer[total..].ptr, @intCast(buffer.len - total));
+        if (read <= 0) return error.CertificateFailed;
+        total += @intCast(read);
+    }
+
+    if (c.BIO_ctrl_pending(bio) != 0) return error.CertificateTooLarge;
+    var file = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer file.close(io);
+    try file.writeStreamingAll(io, buffer[0..total]);
+}
+
+/// Drains ciphertext from a BIO to the socket.
+fn bio_flush(io: std.Io, handle: net.Socket.Handle, outgoing: *c.BIO) bool {
+    var buffer: [tls_bio_bytes]u8 = undefined;
+    while (c.BIO_ctrl_pending(outgoing) > 0) {
+        const pending: usize = @intCast(c.BIO_ctrl_pending(outgoing));
+        const read = c.BIO_read(outgoing, &buffer, @intCast(@min(pending, buffer.len)));
+        if (read <= 0) return false;
+        if (!write_all(io, handle, buffer[0..@intCast(read)])) return false;
+    }
+    return true;
+}
+
+/// Reads ciphertext from the socket into a BIO.
+fn bio_fill(io: std.Io, handle: net.Socket.Handle, incoming: *c.BIO) bool {
+    var buffer: [tls_bio_bytes]u8 = undefined;
+    var data = [1][]u8{&buffer};
+    const result = io.operate(.{ .net_read = .{ .socket_handle = handle, .data = &data } }) catch return false;
+    const read = (result.net_read catch return false).data_len;
+    if (read == 0) return false;
+
+    var offset: usize = 0;
+    while (offset < read) {
+        const written = c.BIO_write(incoming, buffer[offset..].ptr, @intCast(read - offset));
+        if (written <= 0) return false;
+        offset += @intCast(written);
+    }
+    return true;
+}
+
+/// Serves one request/response exchange on a blocking memory-BIO session.
+fn serve_tls(
+    io: std.Io,
+    handle: net.Socket.Handle,
+    ctx: *c.SSL_CTX,
+    response: []const u8,
+) !void {
+    const ssl = c.SSL_new(ctx) orelse return error.SslCreationFailed;
+    defer c.SSL_free(ssl);
+
+    var ssl_bio: ?*c.BIO = null;
+    var network_bio: ?*c.BIO = null;
+    if (c.BIO_new_bio_pair(&ssl_bio, tls_bio_bytes, &network_bio, tls_bio_bytes) != 1) {
+        return error.BioCreationFailed;
+    }
+    defer {
+        if (network_bio) |bio| _ = c.BIO_free(bio);
+    }
+    c.SSL_set_bio(ssl, ssl_bio.?, ssl_bio.?);
+    c.SSL_set_accept_state(ssl);
+
+    var rounds: usize = 0;
+    while (c.SSL_is_init_finished(ssl) == 0 and rounds < 64) : (rounds += 1) {
+        const result = c.SSL_do_handshake(ssl);
+        const ssl_error = c.SSL_get_error(ssl, result);
+        switch (ssl_error) {
+            c.SSL_ERROR_NONE, c.SSL_ERROR_WANT_READ, c.SSL_ERROR_WANT_WRITE => {},
+            else => return error.HandshakeFailed,
+        }
+        if (!bio_flush(io, handle, network_bio.?)) return error.HandshakeIoFailed;
+        if (ssl_error == c.SSL_ERROR_WANT_READ and !bio_fill(io, handle, network_bio.?)) {
+            return error.HandshakeIoFailed;
+        }
+    }
+    if (c.SSL_is_init_finished(ssl) != 1) return error.HandshakeStalled;
+
+    var request: [4096]u8 = undefined;
+    var request_len: usize = 0;
+    while (request_len < request.len) {
+        const read = c.SSL_read(ssl, request[request_len..].ptr, @intCast(request.len - request_len));
+        if (read > 0) {
+            request_len += @intCast(read);
+            if (std.mem.indexOf(u8, request[0..request_len], "\r\n\r\n") != null) break;
+            continue;
+        }
+        const ssl_error = c.SSL_get_error(ssl, read);
+        if (ssl_error != c.SSL_ERROR_WANT_READ and ssl_error != c.SSL_ERROR_WANT_WRITE) {
+            return error.RequestReadFailed;
+        }
+        if (!bio_flush(io, handle, network_bio.?)) return error.RequestReadFailed;
+        if (!bio_fill(io, handle, network_bio.?)) return error.RequestReadFailed;
+    }
+    if (std.mem.indexOf(u8, request[0..request_len], "\r\n\r\n") == null) {
+        return error.RequestTooLarge;
+    }
+
+    var written_total: usize = 0;
+    while (written_total < response.len) {
+        const written = c.SSL_write(ssl, response[written_total..].ptr, @intCast(response.len - written_total));
+        if (written > 0) {
+            written_total += @intCast(written);
+            if (!bio_flush(io, handle, network_bio.?)) return error.ResponseWriteFailed;
+            continue;
+        }
+        const ssl_error = c.SSL_get_error(ssl, written);
+        if (ssl_error != c.SSL_ERROR_WANT_WRITE and ssl_error != c.SSL_ERROR_WANT_READ) {
+            return error.ResponseWriteFailed;
+        }
+        if (!bio_flush(io, handle, network_bio.?)) return error.ResponseWriteFailed;
+        if (!bio_fill(io, handle, network_bio.?)) return error.ResponseWriteFailed;
+    }
+    if (!bio_flush(io, handle, network_bio.?)) return error.ResponseWriteFailed;
+}
+
+test "client: fetches a content-length response over loopback" {
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nX-Test: yes\r\n\r\nhello world";
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{ .port = port, .read_timeout_ms = 5_000 },
+        &storage,
+    );
+
+    switch (outcome) {
+        .response => |view| {
+            try std.testing.expectEqual(@as(u16, 200), view.status);
+            try std.testing.expectEqualStrings("hello world", view.body);
+            try std.testing.expectEqual(@as(usize, 2), view.headers.len);
+            try std.testing.expectEqualStrings("X-Test", view.headers[1].name);
+            try std.testing.expectEqualStrings("yes", view.headers[1].value);
+        },
+        .failure => return error.FetchFailed,
+    }
+}
+
+test "client: fetches a chunked response over loopback" {
+    const wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+        "5\r\nhello\r\n" ++
+        "1\r\n!\r\n" ++
+        "0\r\n\r\n";
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/chunked" },
+        .{ .port = port, .read_timeout_ms = 5_000 },
+        &storage,
+    );
+
+    switch (outcome) {
+        .response => |view| try std.testing.expectEqualStrings("hello!", view.body),
+        .failure => return error.FetchFailed,
+    }
+}
+
+test "client: reports a protocol failure for a malformed response" {
+    var peer = try start_peer(.{ .plain = "GARBAGE\r\n\r\n" });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{ .port = port, .read_timeout_ms = 5_000 },
+        &storage,
+    );
+
+    switch (outcome) {
+        .failure => |failure| try std.testing.expectEqual(client.FailureKind.protocol, failure.kind),
+        .response => return error.UnexpectedResponse,
+    }
+}
+
+test "client: reports closed when the peer truncates the body" {
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{ .port = port, .read_timeout_ms = 5_000 },
+        &storage,
+    );
+
+    switch (outcome) {
+        .failure => |failure| try std.testing.expectEqual(client.FailureKind.closed, failure.kind),
+        .response => return error.UnexpectedResponse,
+    }
+}
+
+test "client: times out a stalled response" {
+    var peer = try start_peer(.stall);
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{ .port = port, .read_timeout_ms = 50 },
+        &storage,
+    );
+
+    switch (outcome) {
+        .failure => |failure| try std.testing.expectEqual(client.FailureKind.timeout, failure.kind),
+        .response => return error.UnexpectedResponse,
+    }
+}
+
+test "client: rejects a fetch when inflight capacity is reached" {
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
+
+    var capture = OutcomeCapture{};
+    const request = client.Request{ .method = .get, .host = "127.0.0.1", .path = "/" };
+    const options = client.FetchOptions{ .port = peer.listener.socket.address.getPort(), .read_timeout_ms = 5_000 };
+    try instance.fetch(request, options, &capture, OutcomeCapture.on_outcome);
+    try std.testing.expectError(
+        error.InflightCapacityReached,
+        instance.fetch(request, options, &capture, OutcomeCapture.on_outcome),
+    );
+    try instance.run();
+    try std.testing.expect(capture.completed);
+    switch (capture.outcome) {
+        .response => |view| try std.testing.expectEqualStrings("ok", view.body),
+        .failure => return error.FetchFailed,
+    }
+}
+
+test "client: tls verification without a ca path fails closed" {
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{
+            .port = 443,
+            .tls = .{ .verify = true, .ca_path = null, .server_name = "localhost" },
+        },
+        &storage,
+    );
+
+    switch (outcome) {
+        .failure => |failure| try std.testing.expectEqual(client.FailureKind.tls, failure.kind),
+        .response => return error.UnexpectedResponse,
+    }
+}
+
+test "client: tls verification without a ca path returns the named error" {
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+
+    var capture = OutcomeCapture{};
+    try std.testing.expectError(
+        error.CaPathRequired,
+        instance.fetch(
+            .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+            .{
+                .port = 443,
+                .tls = .{ .verify = true, .ca_path = null, .server_name = "localhost" },
+            },
+            &capture,
+            OutcomeCapture.on_outcome,
+        ),
+    );
+    try std.testing.expect(!capture.completed);
+}
+
+test "client: tls verification rejects an untrusted trust anchor" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "untrusted-ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+
+    var serving_pki = try generate_test_pki();
+    defer serving_pki.deinit();
+    var untrusted_pki = try generate_test_pki();
+    defer untrusted_pki.deinit();
+    try write_certificate_pem(std.testing.io, untrusted_pki.ca_cert, ca_path);
+
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    const context = try prepare_tls(&serving_pki, null, .default);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{
+            .port = port,
+            .tls = .{ .verify = true, .ca_path = ca_path, .server_name = "localhost" },
+            .read_timeout_ms = 5_000,
+        },
+        &storage,
+    );
+
+    switch (outcome) {
+        .failure => |failure| try std.testing.expectEqual(client.FailureKind.tls, failure.kind),
+        .response => return error.UnexpectedResponse,
+    }
+}
+
+test "client: tls verification rejects the wrong server name" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{
+            .port = port,
+            .tls = .{ .verify = true, .ca_path = ca_path, .server_name = "not-localhost" },
+            .read_timeout_ms = 5_000,
+        },
+        &storage,
+    );
+
+    switch (outcome) {
+        .failure => |failure| try std.testing.expectEqual(client.FailureKind.tls, failure.kind),
+        .response => return error.UnexpectedResponse,
+    }
+}
+
+test "client: rejects a tls 1.2 only server" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    const context = try prepare_tls(&pki, ca_path, .tls12_only);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{
+            .port = port,
+            .tls = .{ .verify = true, .ca_path = ca_path, .server_name = "localhost" },
+            .read_timeout_ms = 5_000,
+        },
+        &storage,
+    );
+
+    switch (outcome) {
+        .failure => |failure| try std.testing.expectEqual(client.FailureKind.tls, failure.kind),
+        .response => return error.UnexpectedResponse,
+    }
+}
+
+test "client: a failed fetch releases its slot for reuse" {
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+
+    if (@import("builtin").os.tag == .windows) {
+        // IOCP refusal can outlast a short deadline. Force expiry before the loop runs.
+        const peer = try WindowsPeer.bind();
+        defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+        try peer.socket.listen(4);
+        var expired = DrainCapture{ .owner = &instance };
+        try instance.fetch(
+            .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+            .{ .port = peer.port, .connect_timeout_ms = 0, .read_timeout_ms = 200 },
+            &expired,
+            DrainCapture.record,
+        );
+        try instance.run();
+        try expired.expect_failure(.timeout);
+        try expect_reused_slot(&instance);
+        try expired.expect_failure(.timeout);
+        return;
+    }
+
+    var refused = OutcomeCapture{};
+    try instance.fetch(
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{ .port = 1, .connect_timeout_ms = 200, .read_timeout_ms = 200 },
+        &refused,
+        OutcomeCapture.on_outcome,
+    );
+    try instance.run();
+    try std.testing.expect(refused.completed);
+    try std.testing.expectEqual(client.FailureKind.connect, refused.outcome.failure.kind);
+
+    try expect_reused_slot(&instance);
+}
+
+fn expect_reused_slot(instance: *client.client(1)) !void {
+    const wire = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    var peer = try start_peer(.{ .plain = wire });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var accepted = OutcomeCapture{};
+    try instance.fetch(
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{ .port = port, .read_timeout_ms = 5_000 },
+        &accepted,
+        OutcomeCapture.on_outcome,
+    );
+    try instance.run();
+    try std.testing.expect(accepted.completed);
+    try std.testing.expectEqual(@as(u16, 204), accepted.outcome.response.status);
+}
+
+/// Records one outcome for callback-based tests.
+const OutcomeCapture = struct {
+    outcome: client.FetchOutcome = .{ .failure = .{ .kind = .closed, .message = "pending" } },
+    completed: bool = false,
+
+    fn on_outcome(context: *anyopaque, outcome: client.FetchOutcome) void {
+        const self: *OutcomeCapture = @ptrCast(@alignCast(context));
+        self.outcome = outcome;
+        self.completed = true;
+    }
+};
+
+test "client: fetches over tls without verification" {
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    var context = try support.tls.TlsContext.init_ephemeral(.{});
+    defer context.deinit();
+    var peer = try start_peer(.{ .tls = .{ .context = context.ctx, .response = wire } });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{
+            .port = port,
+            .tls = .{ .verify = false, .ca_path = null, .server_name = "localhost" },
+            .read_timeout_ms = 5_000,
+        },
+        &storage,
+    );
+
+    switch (outcome) {
+        .response => |view| {
+            try std.testing.expectEqual(@as(u16, 200), view.status);
+            try std.testing.expectEqualStrings("hello", view.body);
+        },
+        .failure => return error.FetchFailed,
+    }
+}
+
+test "client: fetches over tls with a generated trust anchor" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+
+    const wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    const context = try prepare_tls(&pki, ca_path, .default);
+    defer c.SSL_CTX_free(context);
+    var peer = try start_peer(.{ .tls = .{ .context = context, .response = wire } });
+    defer stop_peer(&peer);
+
+    const port = peer.listener.socket.address.getPort();
+    var storage = client.FetchStorage{};
+    const outcome = try client.fetch_blocking(
+        std.testing.io,
+        .{ .method = .get, .host = "127.0.0.1", .path = "/" },
+        .{
+            .port = port,
+            .tls = .{ .verify = true, .ca_path = ca_path, .server_name = "localhost" },
+            .read_timeout_ms = 5_000,
+        },
+        &storage,
+    );
+
+    switch (outcome) {
+        .response => |view| {
+            try std.testing.expectEqual(@as(u16, 200), view.status);
+            try std.testing.expectEqualStrings("hello", view.body);
+        },
+        .failure => return error.FetchFailed,
+    }
+}
+
+test "client: failed CA setup reports a terminal result" {
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+
+    const ca_path = try std.fs.path.joinZ(
+        std.testing.allocator,
+        &.{ ".zig-cache", "tmp", &directory.sub_path, "missing", "ca.pem" },
+    );
+    defer std.testing.allocator.free(ca_path);
+
+    var pki = try generate_test_pki();
+    defer pki.deinit();
+
+    try std.testing.expectError(error.FileNotFound, prepare_tls(&pki, ca_path, .default));
+}
+
+test "client: loopback startup preserves the listen error" {
+    try std.testing.expectError(error.NetworkDown, listen_loopback(std.Io.failing));
+}
+
+test "client: peer cleanup cancels accept without a client" {
+    var peer = try start_peer(.stall);
+    defer stop_peer(&peer);
+    try std.testing.expect(peer.listener.socket.address.getPort() != 0);
+}
+
+/// A bound socket reserves the refusal port until the probe finishes.
+const WindowsPeer = struct {
+    socket: xev.TCP,
+    port: u16,
+
+    fn bind() !WindowsPeer {
+        const address = net.IpAddress{ .ip4 = .loopback(0) };
+        const socket = try xev.TCP.init(address);
+        const fd = xev.tcp_fd(socket);
+        errdefer support.tcp.close_socket(fd);
+        try socket.bind(address);
+        return .{ .socket = socket, .port = try local_port(socket) };
+    }
+
+    fn local_port(socket: xev.TCP) !u16 {
+        const fd = xev.tcp_fd(socket);
+        var bound: std.os.windows.ws2_32.sockaddr.in = undefined;
+        var len: c_int = @sizeOf(@TypeOf(bound));
+        if (c.getsockname(@intFromPtr(fd), @ptrCast(&bound), &len) != 0) return error.GetSockNameFailed;
+        return std.mem.bigToNative(u16, bound.port);
+    }
+};
+
+/// Observe ownership while the borrowed outcome is still valid.
+const DrainCapture = struct {
+    owner: *client.client(1),
+    calls: usize = 0,
+    retained: bool = false,
+    kind: ?client.FailureKind = null,
+
+    fn record(context: *anyopaque, outcome: client.FetchOutcome) void {
+        const capture: *DrainCapture = @ptrCast(@alignCast(context));
+        const slot = &capture.owner.slots[0];
+        capture.calls += 1;
+        capture.retained = capture.owner.free_count == 0 and slot.active and slot.close_complete and
+            !slot.connect_active and !slot.read_active and !slot.write_active and !slot.timer_active and
+            !slot.connect_cancel_active and !slot.read_cancel_active and !slot.write_cancel_active and
+            !slot.timer_cancel_active;
+        capture.kind = if (outcome == .failure) outcome.failure.kind else null;
+    }
+
+    fn expect_failure(capture: DrainCapture, kind: client.FailureKind) !void {
+        try std.testing.expectEqual(1, capture.calls);
+        try std.testing.expect(capture.retained);
+        try std.testing.expectEqual(@as(?client.FailureKind, kind), capture.kind);
+        try std.testing.expectEqual(1, capture.owner.free_count);
+        try std.testing.expectEqual(0, capture.owner.inflight);
+    }
+};
+
+test "client IOCP retains a pending receive through cancellation" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    try peer.socket.listen(4);
+    var capture = DrainCapture{ .owner = &instance };
+    try instance.fetch(.{ .host = "127.0.0.1" }, .{ .port = peer.port, .read_timeout_ms = 100 }, &capture, DrainCapture.record);
+
+    const loop = instance.loop.get_xev_loop();
+    const slot = &instance.slots[0];
+    while (slot.phase != .teardown and slot.active) try loop.run(.once);
+    const pending = slot.read_active and slot.read_cancel_active and !slot.write_active;
+    const retained = !slot.close_complete and instance.free_count == 0 and capture.calls == 0;
+    // The cancellation callback runs before the receive packet is dequeued.
+    try loop.run(.once);
+    const waiting = !slot.read_cancel_active and slot.read_active and !slot.close_complete and
+        instance.free_count == 0 and capture.calls == 0;
+    const port = WindowsPeer.local_port(slot.socket);
+    try instance.run();
+    try std.testing.expect(pending);
+    try std.testing.expect(retained);
+    try std.testing.expect(waiting);
+    try std.testing.expect(try port != 0);
+    try capture.expect_failure(.timeout);
+}
+
+test "client IOCP reports refusal before a sufficient deadline" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    const request = client.Request{ .host = "127.0.0.1" };
+    var refused = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .connect_timeout_ms = 10_000 }, &refused, DrainCapture.record);
+    try instance.run();
+    try refused.expect_failure(.connect);
+    try expect_reused_slot(&instance);
+    try refused.expect_failure(.connect);
+}
+
+test "client IOCP deadline wins before queued connect and slot reuse" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    const request = client.Request{ .host = "127.0.0.1" };
+    try peer.socket.listen(4);
+    var expired = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .connect_timeout_ms = 0 }, &expired, DrainCapture.record);
+    const slot = &instance.slots[0];
+    const pending = slot.connect_active and slot.connect_cancel_active and !slot.close_complete;
+    try instance.run();
+    try std.testing.expect(pending);
+    try expired.expect_failure(.timeout);
+
+    // The existing timer stays armed through connect. Its next wake observes
+    // the zero read deadline and starts teardown after clearing timer_active.
+    var next = DrainCapture{ .owner = &instance };
+    try instance.fetch(request, .{ .port = peer.port, .read_timeout_ms = 0 }, &next, DrainCapture.record);
+    const loop = instance.loop.get_xev_loop();
+    while (slot.connect_active) try loop.run(.once);
+    const sending = slot.phase == .sending and slot.read_active and slot.write_active and
+        slot.timer_active and !slot.timer_cancel_active;
+    while (slot.active and slot.phase != .teardown) try loop.run(.once);
+    const timed_out = slot.phase == .teardown and !slot.timer_active and !slot.timer_cancel_active and
+        slot.read_active and slot.read_cancel_active;
+    try instance.run();
+    try std.testing.expect(sending);
+    try std.testing.expect(timed_out);
+    try next.expect_failure(.timeout);
+    try expired.expect_failure(.timeout);
+}
+
+test "client IOCP retains a write whose completion races the deadline" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    const peer = try WindowsPeer.bind();
+    defer support.tcp.close_socket(xev.tcp_fd(peer.socket));
+    try peer.socket.listen(4);
+    var capture = DrainCapture{ .owner = &instance };
+    try instance.fetch(.{ .host = "127.0.0.1" }, .{ .port = peer.port, .read_timeout_ms = 100 }, &capture, DrainCapture.record);
+    const loop = instance.loop.get_xev_loop();
+    const slot = &instance.slots[0];
+    while (slot.connect_active) try loop.run(.once);
+    // Leave the write packet unconsumed until the timer is due.
+    try xev.submit(loop);
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(150), .awake);
+    try loop.run(.once);
+    const pending = slot.write_active and slot.write_cancel_active and !slot.close_complete;
+    try instance.run();
+    try std.testing.expect(pending);
+    try capture.expect_failure(.timeout);
+}

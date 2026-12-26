@@ -2,7 +2,7 @@
 max_concurrent_threads_per_session = 4
 
 [mcp_servers.graphify]
-command = "graphify-mcp"
-args = ["graphify-out/graph.json"]
+command = "uvx"
+args = ["--from", "graphifyy[mcp]==0.9.126", "graphify-mcp", "graphify-out/graph.json"]
 cwd = "."
-startup_timeout_sec = 20
+startup_timeout_sec = 60

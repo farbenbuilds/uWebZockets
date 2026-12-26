@@ -2,13 +2,12 @@
   description = "µWebZockets Zig WebSocket and HTTP server library";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    # Nixpkgs 26.11 dropped Intel macOS.
+    nixpkgs-intel-darwin.url = "github:NixOS/nixpkgs/nixos-26.05";
     flake-parts.url = "github:hercules-ci/flake-parts";
     zig-overlay.url = "github:mitchellh/zig-overlay";
     zon2nix.url = "github:jcollie/zon2nix";
-    # The maintainer's GitHub mirror retains the same commit and NAR hash.
-    zon2nix.inputs.zig.url = "git+https://github.com/jcollie/zig-overlay.git?rev=1a73bc5e8ae4d0223fefbd00afc58fe0b7f7e718";
-    zon2nix.inputs.zig.inputs.nixpkgs.follows = "zon2nix/nixpkgs";
   };
 
   outputs = inputs @ {
@@ -24,11 +23,11 @@
         "x86_64-darwin"
       ];
 
-      perSystem = {
-        pkgs,
-        system,
-        ...
-      }: let
+      perSystem = {system, ...}: let
+        pkgs =
+          if system == "x86_64-darwin"
+          then inputs.nixpkgs-intel-darwin.legacyPackages.${system}
+          else inputs.nixpkgs.legacyPackages.${system};
         inherit (pkgs) lib;
         isLinux = pkgs.stdenv.hostPlatform.isLinux;
         releaseVersion = "2.6.0";
@@ -45,7 +44,7 @@
           then "${lib.removeSuffix "-linux" system}-linux-musl"
           else null;
 
-        zig = inputs.zig-overlay.packages.${system}."0.17.0";
+        zig = inputs.zig-overlay.packages.${system}."0.17.1";
         # zon2nix does not publish packages for every supported Darwin system.
         zon2nixPackage = (inputs.zon2nix.packages.${system} or {}).zon2nix or null;
         zigPackages = pkgs.callPackage ./build.zig.zon.nix {
@@ -57,7 +56,9 @@
           filter = path: type: let
             name = baseNameOf path;
           in
-            !lib.elem name [
+            toString path
+            != self.outPath + "/vendor/h1spec"
+            && !lib.elem name [
               ".git"
               ".zig-cache"
               "result"

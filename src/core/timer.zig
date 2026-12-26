@@ -124,6 +124,7 @@ pub const Scheduler = struct {
     loop: ?*xev.Loop = null,
     active: bool = false,
     stopping: bool = false,
+    /// A failed driver stays disarmed until the scheduler is reinitialized.
     failed: bool = false,
 
     /// Creates a scheduler anchored to the current monotonic millisecond.
@@ -197,14 +198,21 @@ pub const Scheduler = struct {
     /// Arms the one driving timer when deadlines exist.
     fn arm(self: *Scheduler) void {
         const loop = self.loop orelse return;
+        self.arm_on(loop, &self.completion);
+    }
+
+    fn arm_on(self: *Scheduler, loop: *xev.Loop, completion: *xev.Completion) void {
+        std.debug.assert(completion == &self.completion);
         if (self.failed or self.stopping or self.active) return;
         if (self.wheel.next_deadline() == null) return;
         self.active = true;
-        const now_ns: u64 = @intCast(@max(
-            std.Io.Clock.now(.awake, self.io).nanoseconds,
-            0,
-        ));
-        self.timer.run(loop, &self.completion, tick_delay_ms(now_ns), Scheduler, self, on_tick);
+        self.timer.run(loop, completion, tick_ms, Scheduler, self, on_tick);
+    }
+
+    /// Records a terminal driving timer result before the callback disarms.
+    pub fn record_tick_error(self: *Scheduler, err: xev.Timer.RunError) void {
+        self.active = false;
+        if (err != error.Canceled) self.failed = true;
     }
 
     fn on_tick(
@@ -214,36 +222,24 @@ pub const Scheduler = struct {
         result: xev.Timer.RunError!void,
     ) xev.CallbackAction {
         const self = user_data.?;
-        std.debug.assert(loop == self.loop and completion == &self.completion);
-        self.finish_tick(result) catch |err| log.err("timer wheel error: {}", .{err});
-        return .disarm;
-    }
-
-    fn finish_tick(self: *Scheduler, result: xev.Timer.RunError!void) xev.Timer.RunError!void {
-        std.debug.assert(self.active);
         result catch |err| {
-            self.active = false;
-            if (err == error.Canceled) return;
-            self.failed = true;
-            return err;
+            self.record_tick_error(err);
+            if (err != error.Canceled) log.err("timer wheel error: {}", .{err});
+            return .disarm;
         };
-        if (!self.stopping) self.wheel.advance(self.current_time_ms());
+        if (self.stopping) {
+            self.active = false;
+            return .disarm;
+        }
+        self.wheel.advance(self.current_time_ms());
         // The timer completion is dead when its callback runs. Clear the active
         // guard before reuse so a deadline scheduled during advance cannot arm
         // a second completion, then arm the next relative tick once.
         self.active = false;
-        self.arm();
+        self.arm_on(loop, completion);
+        return .disarm;
     }
 };
-
-/// Exercises errors the timer watcher cannot request through its public API.
-pub const testing = if (@import("builtin").is_test) struct {
-    pub fn deliver_scheduler_error(scheduler: *Scheduler, err: xev.Timer.RunError) xev.Timer.RunError!void {
-        std.debug.assert(!scheduler.active);
-        scheduler.active = true;
-        return scheduler.finish_tick(err);
-    }
-} else void;
 
 /// Arms `node` on `scheduler` to invoke `resume` after `delay_ms`.
 pub fn sleep(
@@ -262,20 +258,6 @@ pub fn sleep(
 /// re-arm can outrun the submission queue, while staying below a scheduler
 /// quantum for connection deadlines and parked `/delay` responses.
 pub const tick_ms: u64 = 5;
-
-/// Returns a tick delay that does not cross a libxev timespec second.
-///
-/// libxev adds the delay to the cached nanosecond field without carrying into
-/// seconds. An arm in the last five milliseconds of a second can therefore
-/// become a roughly one-second wait. Keep each arm inside the current second;
-/// the next tick resumes the normal cadence. Remove this when the maintained
-/// fork normalizes the timer timespec.
-pub fn tick_delay_ms(now_ns: u64) u64 {
-    const nsec = now_ns % std.time.ns_per_s;
-    const remaining_ms = (std.time.ns_per_s - nsec) / std.time.ns_per_ms;
-    if (remaining_ms <= 1) return 0;
-    return @min(tick_ms, remaining_ms - 1);
-}
 
 fn current_ms(io: std.Io) u64 {
     const now = std.Io.Clock.now(.awake, io);

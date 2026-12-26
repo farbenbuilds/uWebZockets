@@ -1,6 +1,8 @@
 # 0005. libxev downstream fork policy
 
-- Status: Accepted; extended by [ADR 0006](0006-dependency-forks.md)
+- Status: Accepted; extended by [ADR 0006](0006-dependency-forks.md).
+  Historical: this record describes the 2.1.0 toolchain line. The current
+  compiler decision is [ADR 0015](0015-zig-0-17-toolchain.md) (Zig 0.17.1).
 - Date: 2026-10-24
 - Deciders: build/vendor, transport/runtime, verification
 - Release: 2.1.0
@@ -18,11 +20,13 @@ The constraints have not resolved in the overlay's favor:
 
 - Upstream issue <https://github.com/mitchellh/libxev/issues/252> remains open,
   so no upstream release contains the AcceptEx ownership fix.
-- The project remains on Zig 0.16.0. Upstream `main` at
+- At the time of this 2.1.0 decision, the project remained on Zig 0.16.0.
+  Upstream `main` at
   `451a2bc03644c2b70fb28a808313d12989bfa8e3` ("update to Zig 0.17", upstream
-  PR #249) is not compatible with this project's Zig 0.16.0 build, although
-  upstream manifest metadata still declares a 0.16.0 minimum. Following
-  upstream `main` would break the pinned toolchain.
+  PR #249) was not compatible with the then-current Zig 0.16.0 build, although
+  upstream manifest metadata still declared a 0.16.0 minimum. Following
+  upstream `main` would have broken the pinned toolchain. The 2.5.0 release
+  moved to Zig 0.17.1 under ADR 0015.
 - `farbenbuilds/libxev` is a GitHub fork of `mitchellh/libxev`. Its default
   branch `main` exactly mirrors upstream `main` at `451a2bc`.
 - Windows IOCP accept ownership is a downstream correctness requirement that

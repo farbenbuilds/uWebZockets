@@ -119,7 +119,6 @@ pub fn server_session(comptime max_streams: usize) type {
         /// Alignment required by an exact-size caller region.
         pub const storage_alignment = Layout.storage_alignment;
         /// Base alignment for the selected storage capacities.
-        pub const storage_alignment_for = Layout.storage_alignment_for;
         /// Total bytes required by the checked storage layout.
         pub const storage_bytes = Layout.storage_bytes;
         /// Carves aligned, non-overlapping session storage from a caller region.
@@ -208,6 +207,13 @@ pub fn server_session(comptime max_streams: usize) type {
 
         /// Binds caller-carved storage and arms every protocol field.
         pub fn init(storage: Storage) SessionError!Self {
+            return init_with_generation(storage, 0);
+        }
+
+        /// Binds storage for a pooled slot whose previous profile generation
+        /// must not be reused. `previous_generation` is state the caller owns;
+        /// this function never reads uninitialized carved bytes.
+        pub fn init_with_generation(storage: Storage, previous_generation: u64) SessionError!Self {
             try validate_storage(storage);
             var session = Self{
                 .requests = storage.requests,
@@ -233,11 +239,16 @@ pub fn server_session(comptime max_streams: usize) type {
                 .response_header_stride = storage.response_header_stride,
                 .profile_runtime = storage.profile_runtime,
             };
-            if (storage.profile_runtime) |runtime| runtime.* = .{
-                .states = storage.profile_states,
-                .state_stride = storage.profile_state_stride,
-                .state_size = storage.profile_state_size,
-            };
+            if (storage.profile_runtime) |runtime| {
+                runtime.* = .{
+                    .states = storage.profile_states,
+                    .state_stride = storage.profile_state_stride,
+                    .state_size = storage.profile_state_size,
+                    .generation = previous_generation,
+                };
+            }
+            // reset() advances the generation, so a handle from the previous
+            // occupant cannot match the next connection's stream 1.
             try session.reset();
             return session;
         }
@@ -1016,6 +1027,7 @@ pub fn server_session(comptime max_streams: usize) type {
                                     };
                                     const result = chunk_fn(callbacks.context, stream_id, "", true) catch {
                                         if (self.connection.streams.find(stream_id) != null) {
+                                            // Best-effort reset; the stream cannot retry delivery.
                                             self.send_reset(stream_id, .enhance_your_calm, callbacks) catch {};
                                         }
                                         return;
@@ -1221,6 +1233,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     self.streaming_pending_lengths[index] = 0;
                     self.streaming_end_pending[index] = false;
                     if (self.connection.streams.find(stream_id) != null) {
+                        // Best-effort reset; the paused stream cannot retry delivery.
                         self.send_reset(stream_id, .enhance_your_calm, callbacks) catch {};
                     }
                     return error.BodyDeliveryFailed;
@@ -1843,6 +1856,8 @@ pub fn server_session(comptime max_streams: usize) type {
             if (self.expected_content_lengths[index]) |expected| {
                 if (event.bytes.len > expected -| self.body_lengths[index]) {
                     try self.send_reset(id, .protocol_error, callbacks);
+                    // route_http2_data() pumps profiles after receive(), which
+                    // flushes the connection credit accumulated above.
                     return;
                 }
                 self.body_lengths[index] += event.bytes.len;

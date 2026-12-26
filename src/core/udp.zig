@@ -58,7 +58,7 @@ pub fn quic_transport(comptime Engine: type) type {
         router: *const Router,
         /// Bound local address retained until engine startup.
         local_address: std.Io.net.IpAddress,
-        /// Bound UDP socket owned by this transport.
+        /// Exclusively owned through deinit, even after is_drained reports true.
         socket: xev.UDP,
         /// QUIC deadline timer owned by this transport.
         timer: xev.Timer,
@@ -88,9 +88,9 @@ pub fn quic_transport(comptime Engine: type) type {
         read_active: bool = false,
         /// Whether a receive-cancellation completion is outstanding.
         read_cancel_active: bool = false,
-        /// Whether asynchronous socket close was submitted.
+        /// Whether socket shutdown has started.
         close_started: bool = false,
-        /// Whether the socket-close completion has fired.
+        /// Whether socket ownership has ended.
         close_complete: bool = false,
         /// Whether a timer completion can reference this value.
         timer_active: bool = false,
@@ -104,6 +104,8 @@ pub fn quic_transport(comptime Engine: type) type {
         started: bool = false,
         /// Whether shutdown has begun and no work may be rearmed.
         shutting_down: bool = false,
+        /// The close callback retired without submitting a socket close.
+        close_on_deinit: bool = false,
 
         /// Binds the UDP socket and initializes its bounded QUIC engine.
         ///
@@ -211,6 +213,7 @@ pub fn quic_transport(comptime Engine: type) type {
         /// Reports whether no kernel completion can still reference this transport.
         ///
         /// A transport that was never started is immediately drained.
+        /// Poolless epoll leaves the socket open until deinit.
         pub fn is_drained(self: *const Self) bool {
             if (!self.started) return true;
             return self.close_complete and
@@ -228,11 +231,8 @@ pub fn quic_transport(comptime Engine: type) type {
         /// builds and can leave callbacks referencing freed state. The value is
         /// invalid after return.
         pub fn deinit(self: *Self) void {
-            if (self.started) {
-                std.debug.assert(self.is_drained());
-            } else {
-                close_unregistered_socket(self.socket);
-            }
+            if (self.started) std.debug.assert(self.is_drained());
+            if (!self.started or self.close_on_deinit) close_unregistered_socket(self.socket);
             self.engine.deinit();
             self.timer.deinit();
             self.* = undefined;
@@ -251,13 +251,16 @@ pub fn quic_transport(comptime Engine: type) type {
             const self = user_data.?;
             self.read_active = false;
 
+            if (self.shutting_down) {
+                if (builtin.os.tag == .windows) self.finish_iocp_close();
+                return .disarm;
+            }
             const bytes_read = result catch |err| {
-                if (self.shutting_down or err == error.Canceled) return .disarm;
+                if (err == error.Canceled) return .disarm;
                 log.warn("udp read error: {}", .{err});
                 self.read_active = true;
                 return .rearm;
             };
-            if (self.shutting_down) return .disarm;
             if (bytes_read != 0) {
                 self.dispatch_packet(self.read_buffer[0..bytes_read], peer, self.local_address);
             }
@@ -358,11 +361,7 @@ pub fn quic_transport(comptime Engine: type) type {
             }
             self.close_started = true;
             if (builtin.os.tag == .windows) {
-                tcp.close_socket(xev.udp_fd(self.socket));
-                self.close_complete = true;
-                // IOCP drops callbacks for completions canceled before
-                // submission; clear a receive flag that can never clear.
-                if (self.read_completion.state() != .active) self.read_active = false;
+                self.finish_iocp_close();
                 return;
             }
             self.socket.close(
@@ -372,6 +371,14 @@ pub fn quic_transport(comptime Engine: type) type {
                 self,
                 on_close,
             );
+        }
+
+        // Both receive and cancellation can still query the socket on IOCP.
+        fn finish_iocp_close(self: *Self) void {
+            if (!self.close_started or self.close_complete) return;
+            if (self.read_active or self.read_cancel_active) return;
+            tcp.close_socket(xev.udp_fd(self.socket));
+            self.close_complete = true;
         }
 
         fn on_read_cancel(
@@ -385,6 +392,7 @@ pub fn quic_transport(comptime Engine: type) type {
                 if (err != error.NotFound) log.debug("udp read cancel error: {}", .{err});
             };
             self.read_cancel_active = false;
+            if (builtin.os.tag == .windows) self.finish_iocp_close();
             return .disarm;
         }
 
@@ -396,7 +404,14 @@ pub fn quic_transport(comptime Engine: type) type {
             result: xev.CloseError!void,
         ) xev.CallbackAction {
             const self = user_data.?;
-            _ = result catch |err| log.debug("udp close error: {}", .{err});
+            result catch |err| {
+                // epoll rejects scheduling before close(2) when no pool exists.
+                // Never retry an attempted close: the fd may have been reused.
+                if (builtin.os.tag == .linux and xev.backend() == .epoll and err == error.ThreadPoolRequired) {
+                    self.close_on_deinit = true;
+                }
+                log.debug("udp close error: {}", .{err});
+            };
             self.close_complete = true;
             if (xev.cancel_abandons_target()) {
                 // epoll drops the target receive callback; kqueue and io_uring

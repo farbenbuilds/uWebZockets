@@ -243,11 +243,6 @@ pub const Connection = struct {
             loop_module.cancel(loop, &self.write_completion, &self.write_cancel, Connection, self, on_write_cancel);
         }
         if (builtin.os.tag == .windows) {
-            tcp.close_socket(xev.tcp_fd(self.socket));
-            self.close_complete = true;
-            if (self.connect_completion.state() != .active) self.connect_active = false;
-            if (self.read_completion.state() != .active) self.read_active = false;
-            if (self.write_completion.state() != .active) self.write_active = false;
             self.finish_close();
             return;
         }
@@ -255,9 +250,15 @@ pub const Connection = struct {
     }
 
     fn finish_close(self: *Connection) void {
-        if (self.phase != .closing or !self.close_complete) return;
+        if (self.phase != .closing) return;
         if (self.connect_active or self.read_active or self.write_active) return;
         if (self.connect_cancel_active or self.read_cancel_active or self.write_cancel_active) return;
+        // IOCP cancellation and connect finalization both need the original socket.
+        if (builtin.os.tag == .windows) {
+            tcp.close_socket(xev.tcp_fd(self.socket));
+            self.close_complete = true;
+        }
+        if (!self.close_complete) return;
         if (self.scram) |*scram| scram.deinit();
         self.scram = null;
         self.session.deinit();

@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -40,7 +40,7 @@ jobs:
 
       # Each batch starts a fresh server and writes its own report directory.
       - name: Base protocol cases
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '1.* 2.* 3.* 4.* 5.* 6.* 7.* 9.* 10.* 11.*'
@@ -52,7 +52,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 12.1
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '12.1.*'
@@ -64,7 +64,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 12.2
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '12.2.*'
@@ -76,7 +76,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 12.3
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '12.3.*'
@@ -88,7 +88,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 12.4
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '12.4.*'
@@ -100,7 +100,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 12.5
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '12.5.*'
@@ -112,7 +112,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 13.1
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '13.1.*'
@@ -124,7 +124,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 13.2
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '13.2.*'
@@ -136,7 +136,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 13.3
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '13.3.*'
@@ -148,7 +148,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 13.4
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '13.4.*'
@@ -160,7 +160,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 13.5
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '13.5.*'
@@ -172,7 +172,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 13.6
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '13.6.*'
@@ -184,7 +184,7 @@ jobs:
           timeout: '1500'
 
       - name: Compression cases 13.7
-        uses: farbenbuilds/autobahn-action@21063a3c9e3094f1595674c26cf01ce10c9dee64 # v1.0.1
+        uses: farbenbuilds/autobahn-action@234f2675ac7b8cc94e78e1503965e5013639ee37 # v1.0.2
         with:
           server-command: ./zig-out/bin/autobahn_server
           cases: '13.7.*'
@@ -207,7 +207,7 @@ jobs:
 
       - name: Upload compliance report
         if: ${{ always() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: autobahn-compliance-report
           path: tests/autobahn/reports/
