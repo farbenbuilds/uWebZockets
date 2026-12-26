@@ -285,6 +285,9 @@ pub const Session = struct {
 /// Producer context retired by its transport on every termination path.
 pub const Slot = struct {
     queue: []u8,
+    // HTTP/1 frees the ingress window before the last event. Only sessions
+    // with access logging need to copy the path across that boundary.
+    access_path: [@import("../observability/logging.zig").max_line_bytes]u8 = undefined,
     pool: ?*Pool = null,
     binding: ?Binding = null,
     free_next: ?*Slot = null,

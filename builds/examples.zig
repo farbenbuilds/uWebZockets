@@ -39,9 +39,19 @@ pub fn inject(
     sql_config: sql.Config,
     xev: *std.Build.Module,
     auth_enabled: bool,
+    observability_enabled: bool,
 ) void {
     for (examples) |example| {
         _ = add_example(b, target, optimize, module, sanitizer, example);
+    }
+    if (observability_enabled) {
+        const server = add_example(b, target, optimize, module, sanitizer, .{
+            .name = "observability",
+            .source = "examples/observability.zig",
+            .description = "Run the metrics, JSON access log and tracing example",
+        });
+        const compile = b.step("observability-example", "Install the observability example without starting it");
+        compile.dependOn(&b.addInstallArtifact(server, .{}).step);
     }
     if (auth_enabled) {
         const auth = add_example(b, target, optimize, module, sanitizer, .{

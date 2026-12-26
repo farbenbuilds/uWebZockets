@@ -10,6 +10,7 @@ const streams = @import("streams.zig");
 const cookie_module = @import("cookie.zig");
 const http_status = @import("status.zig");
 const dev_log = @import("../observability/dev_log.zig");
+const observe = @import("../observability/http.zig");
 const CompressionPool = @import("compression_pool.zig").Pool;
 const TcpConnection = tcp.TcpConnection;
 
@@ -219,7 +220,10 @@ pub fn write_http1_rendered(
     @memcpy(conn.write_queue[header_start + framing.len ..][0..headers.len], headers);
     @memcpy(conn.write_queue[body_start - "\r\n".len .. body_start], "\r\n");
     conn.write_head = header_start;
-    conn.write_len = head_length + if (conn.suppress_response_body) 0 else body_length;
+    const sent_length = if (conn.suppress_response_body) 0 else body_length;
+    conn.set_write_len(head_length + sent_length);
+    observe.sent(&conn.req, sent_length);
+    observe.finish(&conn.req, code, conn.peer_ip());
     if (conn.write_batch_depth == 0) tcp_file.flush_batched(conn);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     log_http_request(conn, code);
@@ -313,7 +317,9 @@ pub const Response = struct {
                     try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n" });
                 } else {
                     try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n", body });
+                    observe.sent(&conn.req, body.len);
                 }
+                observe.finish(&conn.req, code, conn.peer_ip());
                 log_http_request(conn, code);
                 if (close_requested) tcp.close_after_flush(conn);
             },
@@ -471,6 +477,7 @@ pub const Response = struct {
                 var framing_buffer: [128]u8 = undefined;
                 const framing = try http_status.format_http1_chunked_framing(&framing_buffer, status);
                 try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n" });
+                conn.req.observation.status = code;
                 log_http_request(conn, code);
             },
             .http3 => |target| {
@@ -545,7 +552,10 @@ pub const Response = struct {
         switch (self.target) {
             .tcp => |conn| switch (self.stream_framing) {
                 .chunked => try @import("chunked.zig").send_chunk(conn, chunk),
-                .fixed_length => try tcp_file.write_data_parts(conn, &.{chunk}),
+                .fixed_length => {
+                    try tcp_file.write_data_parts(conn, &.{chunk});
+                    observe.sent(&conn.req, chunk.len);
+                },
             },
             .http3 => |target| try target.write_fn(target.context, chunk),
             .http2 => |target| try target.write_fn(target.context, target.stream_id, chunk),
@@ -563,6 +573,7 @@ pub const Response = struct {
                     // Keep pipelined heads out until the known-length tail drains.
                     .fixed_length => if (conn.write_len != 0) return error.WouldBlock,
                 }
+                observe.finish(&conn.req, conn.req.observation.status, conn.peer_ip());
                 if (self.close_after_end) tcp.close_after_flush(conn);
             },
             .http3 => |target| try target.finish_fn(target.context),

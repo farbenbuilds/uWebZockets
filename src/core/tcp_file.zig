@@ -4,6 +4,7 @@ const xev = @import("xev");
 const tcp = @import("tcp.zig");
 const TcpConnection = tcp.TcpConnection;
 const zero_copy = @import("zero_copy.zig");
+const observe = @import("../observability/http.zig");
 
 /// Largest part count the direct `sendmsg` fast path accepts as iovecs.
 const direct_iovec_capacity = 8;
@@ -46,7 +47,7 @@ pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8, mode
     const tail = (conn.write_head + conn.write_len) % conn.write_queue.len;
     _ = tcp.copy_parts_to_ring(conn.write_queue, tail, parts);
 
-    conn.write_len += total_len;
+    conn.set_write_len(conn.write_len + total_len);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     if (conn.write_batch_depth == 0) conn.start_write();
 }
@@ -88,6 +89,7 @@ fn try_direct_send(conn: *TcpConnection, parts: []const []const u8, total_len: u
 
     const written = result;
     if (written == 0 or written > total_len) return false;
+    conn.record_write(written);
 
     const now = std.Io.Clock.now(.awake, conn.io);
     conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
@@ -96,7 +98,7 @@ fn try_direct_send(conn: *TcpConnection, parts: []const []const u8, total_len: u
 
     const tail = (conn.write_head + conn.write_len) % conn.write_queue.len;
     _ = tcp.copy_parts_suffix_to_ring(conn.write_queue, tail, parts, written);
-    conn.write_len = total_len - written;
+    conn.set_write_len(total_len - written);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     conn.start_write();
     return true;
@@ -152,7 +154,8 @@ fn try_direct_flush(conn: *TcpConnection) bool {
     const now = std.Io.Clock.now(.awake, conn.io);
     conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
 
-    conn.write_len -= written;
+    conn.record_write(written);
+    conn.set_write_len(conn.write_len - written);
     conn.write_head = tcp.advance_write_head(
         conn.write_head,
         written,
@@ -181,6 +184,7 @@ fn finish_file_body(conn: *TcpConnection) void {
     conn.file_body = null;
     conn.file_remaining = 0;
     file.close(conn.io);
+    observe.finish(&conn.req, conn.req.observation.status, conn.peer_ip());
 
     if (conn.file_close_after) {
         conn.file_close_after = false;
@@ -235,6 +239,8 @@ pub fn pump_file_body(conn: *TcpConnection) void {
             return;
         }
         conn.file_remaining -= sent;
+        conn.record_write(sent);
+        observe.sent(&conn.req, sent);
         budget -= sent;
     }
     zero_copy.close_nonblocking_window(window, xev.tcp_fd(conn.socket));
@@ -279,5 +285,6 @@ fn dribble_file_body(conn: *TcpConnection, file: std.Io.File) void {
     };
     conn.file_offset += read;
     conn.file_remaining -= read;
+    observe.sent(&conn.req, read);
     if (conn.file_remaining == 0) finish_file_body(conn);
 }

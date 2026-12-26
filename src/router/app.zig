@@ -36,6 +36,12 @@ const config_module = @import("config.zig");
 const datagram_module = @import("datagram.zig");
 const datagram_ring_module = @import("../quic/datagram_ring.zig");
 const metrics_module = @import("../observability/metrics.zig");
+const metrics_compiled = @import("module_options").metrics;
+const tracing = @import("module_options").trace;
+const trace_module = @import("../observability/trace.zig");
+const logging = @import("../observability/logging.zig");
+const observe = @import("../observability/http.zig");
+const scrape = @import("../observability/scrape.zig");
 const dev_log_module = @import("../observability/dev_log.zig");
 const terminal_module = @import("../observability/terminal.zig");
 const file_watch_module = @import("../observability/file_watch.zig");
@@ -298,6 +304,9 @@ pub fn configured_app_with_route_params(
             .reason = .none,
         },
         metrics_registry: ?*metrics_module.Registry = null,
+        observation: observe.Worker = .{ .io = undefined },
+        // Stable until every loop has joined. Only the atomic registries are sampled.
+        metrics_workers: []const Self = &.{},
         metrics_enabled: bool = false,
         metrics_installed: bool = false,
         metrics_path: []const u8 = "/metrics",
@@ -306,6 +315,7 @@ pub fn configured_app_with_route_params(
         watch_paths: []const []const u8 = &.{},
         ready_started_ns: u64 = 0,
         ebpf_map_fd: i32 = -1,
+        ebpf_cpus: usize = 0,
         static_handlers: [max_static_routes]?*StaticFiles = @splat(null),
         static_handler_count: u8 = 0,
         cluster_inbox: ?*ClusterInbox = null,
@@ -503,14 +513,22 @@ pub fn configured_app_with_route_params(
                 .datagram_stride = layout.datagram_stride,
                 .webtransport_flow_limits = config.webtransport_flow_limits,
                 .metrics_registry = layout.metrics_registry,
-                .metrics_enabled = config.observability,
+                .observation = .{ .io = io, .registry = layout.metrics_registry, .scrape = layout.metrics_scrape },
+                .metrics_enabled = metrics_compiled and config.observability,
                 .metrics_path = if (config.observability) config.metrics_path else "/metrics",
                 .dev_log_enabled = config.enable_dev_log,
                 .watch_paths = config.watch_paths,
                 .pubsub = .{},
             };
 
-            if (instance.metrics_registry) |registry| registry.* = .{};
+            if (metrics_compiled) {
+                if (instance.metrics_registry) |registry| {
+                    registry.* = .{};
+                    layout.metrics_scrape.?.* = .{};
+                    metrics_module.set_pool(registry, .slab, 0, max_connections);
+                    metrics_module.set_pool(registry, .ring, 0, layout.write_queues.len);
+                }
+            }
             // Monotonic start mark for the ready summary; the clock is
             // non-negative on every supported target.
             instance.ready_started_ns = @intCast(@max(std.Io.Clock.now(.awake, io).nanoseconds, 0));
@@ -543,13 +561,17 @@ pub fn configured_app_with_route_params(
                     .mode = .standard,
                     .reason = .data_path_unwired,
                 };
-                if (instance.metrics_registry) |registry| {
-                    registry.set(.xdp_kernel_bypass_fallbacks, 1);
+                if (metrics_compiled) {
+                    if (instance.metrics_registry) |registry| registry.set(.xdp_kernel_bypass_fallbacks, 1);
                 }
             }
 
-            if (config.observability and ebpf_module.available()) {
-                instance.ebpf_map_fd = ebpf_module.open_pinned(ebpf_map_path) catch -1;
+            if (metrics_compiled and config.observability and ebpf_module.available()) {
+                // The possible CPU set is fixed at boot. Never read sysfs on a scrape.
+                instance.ebpf_cpus = ebpf_module.possible_cpu_count() catch 0;
+                if (instance.ebpf_cpus != 0) {
+                    instance.ebpf_map_fd = ebpf_module.open_pinned(ebpf_map_path) catch -1;
+                }
             }
         }
 
@@ -1360,18 +1382,16 @@ pub fn configured_app_with_route_params(
                 .session_id = session_id,
                 .sequence_number = sequence_number,
                 .payload = payload,
-            }) catch |err| switch (err) {
-                error.Full => {
-                    ring.note_dropped();
+            }) catch |err| {
+                if (err == error.Full) ring.note_dropped();
+                if (metrics_compiled) {
                     if (self.metrics_registry) |registry| registry.add(.datagrams_dropped, 1);
-                    return false;
-                },
-                error.PayloadTooLarge, error.InvalidCapacity, error.InvalidStride => {
-                    if (self.metrics_registry) |registry| registry.add(.datagrams_dropped, 1);
-                    return false;
-                },
+                }
+                return false;
             };
-            if (self.metrics_registry) |registry| registry.add(.datagrams_received, 1);
+            if (metrics_compiled) {
+                if (self.metrics_registry) |registry| registry.add(.datagrams_received, 1);
+            }
             route.handler(route.context, session_id, payload);
             return true;
         }
@@ -1389,6 +1409,44 @@ pub fn configured_app_with_route_params(
         /// disabled in the configuration.
         pub fn metrics(self: *Self) ?*metrics_module.Registry {
             return self.metrics_registry;
+        }
+
+        /// Borrow a bounded access log for the lifetime of this worker.
+        pub fn set_access_log(self: *Self, ring: *logging.Ring) !void {
+            try self.ensure_routes_mutable();
+            if (self.observation.access_log != null) return error.AccessLogAlreadySet;
+            self.observation.access_log = ring;
+        }
+
+        /// Keep the tracer and its backing arrays alive until the worker drains.
+        pub fn set_tracer(self: *Self, worker: *trace_module.Worker) !void {
+            if (!tracing) @compileError("App.set_tracer requires -Dtrace=true");
+            try self.ensure_routes_mutable();
+            if (self.observation.tracer != null) return error.TracerAlreadySet;
+            if (worker.ratio_ppm > 1_000_000) return error.InvalidSamplingRatio;
+            self.observation.tracer = worker;
+        }
+
+        /// Copies atomic samples from this App or every worker in its cluster.
+        pub fn metrics_snapshot(self: *const Self) ?metrics_module.Registry {
+            if (!metrics_compiled or self.metrics_registry == null) return null;
+            var snapshot: metrics_module.Registry = .{};
+            if (self.metrics_workers.len == 0) {
+                self.collect_metrics(&snapshot);
+                return snapshot;
+            }
+            for (self.metrics_workers) |*worker| worker.collect_metrics(&snapshot);
+            return snapshot;
+        }
+
+        fn collect_metrics(self: *const Self, snapshot: *metrics_module.Registry) void {
+            metrics_module.merge(snapshot, self.metrics_registry orelse return);
+            if (self.observation.access_log) |ring| {
+                metrics_module.add(snapshot, .access_log_drops, ring.failed_writes.load(.monotonic));
+            }
+            if (!tracing) return;
+            const worker = self.observation.tracer orelse return;
+            metrics_module.add(snapshot, .trace_export_drops, trace_module.dropped(worker));
         }
 
         fn datagram_ring_for(self: *Self, connection_index: usize) ?*DatagramRing {
@@ -1460,7 +1518,12 @@ pub fn configured_app_with_route_params(
 
         /// Installs the hidden metrics route once, before routes are locked.
         fn install_observability(self: *Self) !void {
-            if (!self.metrics_enabled or self.metrics_registry == null) return;
+            if (self.metrics_registry != null or self.observation.access_log != null or
+                (tracing and self.observation.tracer != null))
+            {
+                self.router.observer = &self.observation;
+            }
+            if (!metrics_compiled or !self.metrics_enabled or self.metrics_registry == null) return;
             if (self.metrics_installed) return;
             _ = try self.get_context(self.metrics_path, self, serve_metrics);
             self.metrics_installed = true;
@@ -1678,6 +1741,9 @@ pub fn configured_app_with_route_params(
             conn.pool_ptr = &self.pool;
             conn.io = self.io;
             conn.metrics = self.metrics_registry;
+            conn.observer = self.router.observer;
+            conn.peer_len = 0;
+            if (self.observation.access_log != null) conn.capture_peer();
             if (self.scheduler) |*scheduler| {
                 conn.attach_timer_scheduler(
                     scheduler,
@@ -1685,7 +1751,12 @@ pub fn configured_app_with_route_params(
                     self.header_timeout_ms,
                 );
             }
-            if (self.metrics_registry) |registry| registry.add(.connections_accepted, 1);
+            if (metrics_compiled) {
+                if (self.metrics_registry) |registry| {
+                    registry.add(.connections_accepted, 1);
+                    metrics_module.set_pool(registry, .slab, self.pool.count_active(), max_connections);
+                }
+            }
             if (self.dev_log_enabled) {
                 const sink = dev_log_module.thread_sink();
                 conn.dev_log = sink;
@@ -1701,7 +1772,12 @@ pub fn configured_app_with_route_params(
             conn.on_close_cb = (struct {
                 fn cb(pool_ptr: *anyopaque, c: *core_tcp.TcpConnection) void {
                     const pool: *Pool = @ptrCast(@alignCast(pool_ptr));
-                    if (c.metrics) |registry| registry.add(.connections_closed, 1);
+                    if (metrics_compiled) {
+                        if (c.metrics) |registry| {
+                            registry.add(.connections_closed, 1);
+                            metrics_module.set_pool(registry, .slab, pool.count_active() - 1, max_connections);
+                        }
+                    }
                     if (c.dev_log) |sink| {
                         sink.record(.{
                             .timestamp_ms = dev_log_module.now_ms(c.io),
@@ -2071,7 +2147,7 @@ pub fn configured_app_with_route_params(
 
         /// Records every counter of the hidden registry in this worker's log.
         pub fn log_metrics(self: *Self) void {
-            if (!self.dev_log_enabled) return;
+            if (!metrics_compiled or !self.dev_log_enabled) return;
             const registry = self.metrics_registry orelse return;
             const sink = dev_log_module.thread_sink();
             sink.record_metrics(dev_log_module.now_ms(self.io), .data_out, registry);
@@ -2155,21 +2231,23 @@ pub fn configured_app_with_route_params(
             return .rearm;
         }
 
-        /// Serves the hidden Prometheus endpoint from a fixed stack buffer.
-        ///
-        /// The formatter writes straight into the buffer and the response
-        /// engine copies it to the transport, so metric serving performs no
-        /// heap allocation at all.
-        fn serve_metrics(context: *anyopaque, _: *Request, response: *Response) void {
+        /// Reserve the worker buffer only while transport backpressure persists.
+        fn serve_metrics(context: *anyopaque, request: *Request, response: *Response) void {
             const self: *Self = @ptrCast(@alignCast(context));
-            const registry = self.metrics_registry orelse {
+            const format = scrape.select(request) orelse {
+                response.end_with_headers_best_effort("406 Not Acceptable", "Vary: Accept\r\n", "");
+                return;
+            };
+            const pending = self.observation.scrape orelse return response.end_best_effort("404 Not Found", "");
+            if (pending.owner != null) return response.end_best_effort("503 Service Unavailable", "");
+            const snapshot = self.metrics_snapshot() orelse {
                 response.end_best_effort("404 Not Found", "");
                 return;
             };
 
             var histogram: ?ebpf_module.Histogram = null;
             if (self.ebpf_map_fd >= 0) {
-                if (ebpf_module.read_latency_histogram(self.ebpf_map_fd)) |observed| {
+                if (ebpf_module.read_latency_histogram_for_cpus(self.ebpf_map_fd, self.ebpf_cpus)) |observed| {
                     histogram = observed;
                 } else |_| {
                     // A transient kernel read still leaves the counters usable.
@@ -2180,16 +2258,11 @@ pub fn configured_app_with_route_params(
             else
                 null;
 
-            var buffer: [4096]u8 = undefined;
-            const body = registry.write_prometheus(buckets, &buffer) catch {
+            const body = metrics_module.render(&snapshot, format, buckets, &pending.bytes) catch {
                 response.end_best_effort("500 Internal Server Error", "metrics buffer exhausted");
                 return;
             };
-            response.end_with_headers_best_effort(
-                "200 OK",
-                "Content-Type: text/plain; version=0.0.4\r\n",
-                body,
-            );
+            scrape.send(pending, request, response, format, body.len);
         }
 
         fn serve_openapi(context: *anyopaque, _: *Request, response: *Response) void {

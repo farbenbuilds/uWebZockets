@@ -129,7 +129,7 @@ pub fn inject(
     install_vendor_libraries(b, dependencies, library_step);
 
     if (has_path(b, "examples")) {
-        examples.inject(b, target, optimize, module, sanitizer, sql_config, xev, sessions_enabled and jwt_enabled);
+        examples.inject(b, target, optimize, module, sanitizer, sql_config, xev, sessions_enabled and jwt_enabled, metrics_enabled and trace_enabled);
         protocol_modules.add_examples(b, target, optimize, module, features, protocol_packages);
     }
     if (has_path(b, "benchmarks/sql_query_probe.zig") and has_path(b, "benchmarks/sql_cluster_server.zig")) {

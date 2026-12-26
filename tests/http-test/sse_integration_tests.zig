@@ -299,6 +299,10 @@ test "SSE loopback HTTP/1.1 flushes an event before close and then serves the pi
     });
     defer app.deinit();
     var worker = Worker{ .app = &app, .pending_request_length = pipelined.len };
+    var lines: [40]uz.logging.Line = undefined;
+    var log: uz.logging.Ring = undefined;
+    try uz.logging.init(&log, &lines, .{});
+    try app.set_access_log(&log);
     _ = try app.get_context("/buffered", &worker, Worker.buffered);
     const port = try configure(&app, &worker);
     const thread = try std.Thread.spawn(.{}, Worker.run, .{&worker});
@@ -343,6 +347,16 @@ test "SSE loopback HTTP/1.1 flushes an event before close and then serves the pi
     joined = true;
     if (worker.failure) |err| return err;
     try std.testing.expect(worker.pipeline_completed);
+    var record: uz.logging.Line = undefined;
+    var completed: usize = 0;
+    while (uz.logging.read(&log, &record)) |line| {
+        if (std.mem.find(u8, line, "\"path\":\"/subscribe\"") == null) continue;
+        completed += 1;
+        const fields = std.fmt.comptimePrint("\"status\":200,\"bytes_sent\":{d},", .{sse_record.len});
+        try std.testing.expect(std.mem.find(u8, line, fields) != null);
+    }
+    try std.testing.expectEqual(1, completed);
+    try std.testing.expectEqual(0, uz.logging.dropped(&log));
     try std.testing.expectEqual(0, app.sse_pool.active_count());
     try std.testing.expectEqual(1, allocator.allocations);
     try std.testing.expect(!allocator.has_induced_failure);

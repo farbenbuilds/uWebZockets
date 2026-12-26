@@ -17,6 +17,7 @@ const xdp_transport = @import("../xdp/transport.zig");
 const datagram_ring = @import("../quic/datagram_ring.zig");
 const webtransport = @import("../quic/webtransport.zig");
 const metrics_module = @import("../observability/metrics.zig");
+const scrape = @import("../observability/scrape.zig");
 const file_watch = @import("../observability/file_watch.zig");
 const radix = @import("radix.zig");
 const radix_pattern = @import("radix_pattern.zig");
@@ -796,6 +797,8 @@ pub const SlabLayout = struct {
     xdp_transport_bytes: []u8,
     /// Cache-line-aligned metrics registry; null unless observability is on.
     metrics_registry: ?*metrics_module.Registry,
+    /// Worker-owned bytes stay valid while a slow metrics response drains.
+    metrics_scrape: ?*scrape.Pending,
     /// Router capacity storage carved exactly once per application.
     router_storage: []u8,
     /// Opt-in worker slots and pending record storage.
@@ -872,8 +875,12 @@ pub const SlabLayout = struct {
             else
                 empty_page_region(),
             .xdp_transport_bytes = slab[offsets.xdp_transport_start..offsets.xdp_transport_end],
-            .metrics_registry = if (config.observability)
+            .metrics_registry = if (@import("module_options").metrics and config.observability)
                 @ptrCast(@alignCast(slab[offsets.metrics_start..offsets.metrics_end].ptr))
+            else
+                null,
+            .metrics_scrape = if (@import("module_options").metrics and config.observability)
+                @ptrCast(@alignCast(slab[offsets.metrics_end..].ptr))
             else
                 null,
             .router_storage = slab[offsets.router_storage_start..offsets.router_storage_end],
@@ -1033,7 +1040,7 @@ fn layout_offsets(config: ServerConfig) Error!LayoutOffsets {
     // owning App struct never has to embed a 64-byte-aligned value.
     cursor = try align_checked(cursor, @alignOf(metrics_module.Registry));
     offsets.metrics_start = cursor;
-    if (config.observability) {
+    if (@import("module_options").metrics and config.observability) {
         cursor = std.math.add(
             usize,
             cursor,
@@ -1041,6 +1048,9 @@ fn layout_offsets(config: ServerConfig) Error!LayoutOffsets {
         ) catch return error.SlabSizeOverflow;
     }
     offsets.metrics_end = cursor;
+    if (@import("module_options").metrics and config.observability) {
+        cursor = std.math.add(usize, cursor, @sizeOf(scrape.Pending)) catch return error.SlabSizeOverflow;
+    }
 
     // Router storage is one per-application region, independent of the
     // per-connection strides above; it trails the slab so raising a route

@@ -34,6 +34,7 @@ const request_body = @import("../http/request_body.zig");
 const streaming_request_module = @import("../http/streaming_request.zig");
 const dev_log = @import("../observability/dev_log.zig");
 const metrics = @import("../observability/metrics.zig");
+const observe = @import("../observability/http.zig");
 const module_options = @import("module_options");
 
 const log = std.log.scoped(.tcp);
@@ -112,6 +113,9 @@ pub const TcpConnection = struct {
     dev_log: ?*dev_log.Sink = null,
     // Hidden counter registry, or null when observability is off.
     metrics: ?*metrics.Registry = null,
+    observer: ?*const observe.Worker = null,
+    peer: [45]u8 = undefined,
+    peer_len: u8 = 0,
     reject_policy: *const http_rejection.RejectionPolicy = &http_rejection.RejectionPolicy.default,
     loop: *xev.Loop = undefined,
     io: std.Io = undefined,
@@ -232,6 +236,45 @@ pub const TcpConnection = struct {
     // application and reused by every request dispatched on this connection.
     route_param_names: [][]const u8 = &.{},
     route_param_values: [][]const u8 = &.{},
+
+    /// Read the real socket peer once. Proxy headers are never trusted here.
+    pub fn capture_peer(self: *TcpConnection) void {
+        self.peer_len = 0;
+        var address: std.Io.Threaded.PosixAddress = undefined;
+        var len: if (builtin.os.tag == .windows) c_int else std.posix.socklen_t = @sizeOf(@TypeOf(address));
+        const fd = xev.tcp_fd(self.socket);
+        const result = if (builtin.os.tag == .windows)
+            winsock_getpeername(@intFromPtr(fd), @ptrCast(&address), &len)
+        else
+            std.c.getpeername(fd, &address.any, &len);
+        if (result != 0) return;
+        switch (address.any.family) {
+            std.posix.AF.INET => if (len < @sizeOf(std.posix.sockaddr.in)) return,
+            std.posix.AF.INET6 => if (len < @sizeOf(std.posix.sockaddr.in6)) return,
+            else => return,
+        }
+        const text = observe.format_ip(std.Io.Threaded.addressFromPosix(&address), &self.peer);
+        self.peer_len = @intCast(text.len);
+    }
+
+    pub fn peer_ip(self: *const TcpConnection) []const u8 {
+        return self.peer[0..self.peer_len];
+    }
+
+    /// All queue mutations go through this point, including close and retry.
+    pub fn set_write_len(self: *TcpConnection, length: usize) void {
+        std.debug.assert(length <= self.write_queue.len);
+        if (module_options.metrics) {
+            if (self.metrics) |registry| metrics.update_write_queue(registry, self.write_len, length);
+        }
+        self.write_len = length;
+    }
+
+    /// Count only kernel-accepted bytes, including partial direct writes.
+    pub fn record_write(self: *TcpConnection, length: usize) void {
+        if (!module_options.metrics) return;
+        if (self.metrics) |registry| metrics.add(registry, .bytes_sent, length);
+    }
 
     /// Resets protocol detection and bounded HTTP/2 state after pool acquire.
     pub fn reset_protocol(self: *TcpConnection) !void {
@@ -525,6 +568,8 @@ pub const TcpConnection = struct {
         return .{
             .context = self,
             .write_fn = write_http2_parts,
+            .observer = self.observer,
+            .peer_ip = self.peer_ip(),
             .request_fn = dispatch_http2_request,
             .ws_data_fn = ws_http2_data,
             .stream_closed_fn = close_http2_stream,
@@ -658,7 +703,10 @@ pub const TcpConnection = struct {
             else => return .buffered,
         };
         const route: *const request_body.BodyRoute = @ptrCast(@alignCast(route_ptr));
-        if (self.metrics) |registry| registry.add(.http_requests, 1);
+        if (self.observer == null and module_options.metrics) {
+            if (self.metrics) |registry| registry.add(.http_requests, 1);
+        }
+        observe.route(request, matched.template);
         if (route.middleware_policy == .reject_legacy and self.router.has_middleware()) {
             self.reject_http2_stream(stream_id, "503 Service Unavailable", "Streaming route requires headers-only middleware");
             return .closed;
@@ -894,7 +942,9 @@ pub const TcpConnection = struct {
         stream_id: u32,
     ) !void {
         const self: *TcpConnection = @ptrCast(@alignCast(context));
-        if (self.metrics) |registry| registry.add(.http_requests, 1);
+        if (self.observer == null and module_options.metrics) {
+            if (self.metrics) |registry| registry.add(.http_requests, 1);
+        }
         var response = self.http2_response(stream_id);
         const method = radix.HttpMethod.parse(request.method);
         if (self.early_data_forbids(method)) {
@@ -912,6 +962,7 @@ pub const TcpConnection = struct {
         request.extra_param_values = self.route_param_values;
         request.extra_param_count = 0;
         const route = self.router.match_request(request, method);
+        if (route) |matched| observe.route(request, matched.template);
         if (self.router.run_middleware(request, &response) == .stop) {
             try self.finish_http2_dispatch(&response);
             return;
@@ -1449,6 +1500,9 @@ pub const TcpConnection = struct {
                         if (self.router.match_request(&self.req, method)) |matched| {
                             if (matched.handler) |handler| switch (handler) {
                                 .streaming => |route_ptr| {
+                                    http_parser.commit_streaming_head(&self.parser, &self.req);
+                                    self.begin_http1();
+                                    observe.route(&self.req, matched.template);
                                     self.start_streaming_request(
                                         ready,
                                         @ptrCast(@alignCast(route_ptr)),
@@ -1504,10 +1558,9 @@ pub const TcpConnection = struct {
             self.dispatch_request();
             if (self.closing or self.close_when_drained) return;
             if (self.dispatch_suspended) {
-                // An SSE handle never borrows the completed request, so the
-                // whole ingress window can hold the next pipelined request.
+                // Keep the whole ingress window for the next pipelined request.
                 if (self.stream_producer == &produce_sse) {
-                    self.retire_http1_request(consumed);
+                    self.retire_sse_head(consumed);
                     self.pending_request_consumed = 0;
                 } else {
                     self.pending_request_consumed = consumed;
@@ -1549,6 +1602,24 @@ pub const TcpConnection = struct {
         self.suppress_response_body = false;
     }
 
+    fn retire_sse_head(self: *TcpConnection, consumed: usize) void {
+        const exchange = self.req.observation;
+        const worker = exchange.worker orelse return self.retire_http1_request(consumed);
+        var path: []const u8 = "";
+        if (worker.access_log != null) {
+            const slot: *sse.Slot = @ptrCast(@alignCast(self.stream_context.?));
+            // Anything longer than a whole line always fails the log bound.
+            const saved = slot.access_path[0..@min(self.req.path.len, slot.access_path.len)];
+            @memcpy(saved, self.req.path[0..saved.len]);
+            path = saved;
+        }
+        const method = radix.HttpMethod.parse(self.req.method);
+        self.retire_http1_request(consumed);
+        self.req.observation = exchange;
+        self.req.method = if (method) |known| known.name() else "_OTHER";
+        self.req.path = path;
+    }
+
     /// Starts a route-level body sink after the head is structurally ready.
     fn start_streaming_request(
         self: *TcpConnection,
@@ -1570,7 +1641,6 @@ pub const TcpConnection = struct {
             self.close_streaming_connection("500 Internal Server Error", "Invalid upload limits");
             return;
         }
-        if (self.metrics) |registry| registry.add(.http_requests, 1);
         const method = radix.HttpMethod.parse(self.req.method);
         if (self.early_data_forbids(method)) {
             var response = Response{ .target = .{ .tcp = self }, .request_body_complete = false };
@@ -1583,7 +1653,6 @@ pub const TcpConnection = struct {
             return;
         }
 
-        http_parser.commit_streaming_head(&self.parser, &self.req);
         self.streaming_candidate = false;
         self.req.body = "";
         self.req.extra_param_names = self.route_param_names;
@@ -1817,7 +1886,9 @@ pub const TcpConnection = struct {
         self.streaming_route = null;
         self.body_len = 0;
         const close_requested = self.req.header_has_token("Connection", "close");
-        if (response.is_complete()) {
+        // A file ends the caller response before the transport finishes it.
+        // Keep the request and its observation pinned until the file drains.
+        if (response.is_complete() and self.file_body == null and self.buffered_file.file == null) {
             self.finish_streaming_request(consumed);
             if (close_requested) close_after_flush(self);
         } else {
@@ -1936,12 +2007,19 @@ pub const TcpConnection = struct {
         self.fail_streaming(.cancelled);
     }
 
+    fn begin_http1(self: *TcpConnection) void {
+        if (self.observer) |worker| return observe.begin(worker, &self.req, .http1);
+        if (module_options.metrics) {
+            if (self.metrics) |registry| registry.add(.http_requests, 1);
+        }
+    }
+
     fn dispatch_request(self: *TcpConnection) void {
         var response = Response{ .target = .{ .tcp = self }, .sse_pool = self.router.sse_pool };
         const method = radix.HttpMethod.parse(self.req.method);
         self.suppress_response_body = method == .head;
 
-        if (self.metrics) |registry| registry.add(.http_requests, 1);
+        self.begin_http1();
 
         if (self.early_data_forbids(method)) {
             // RFC 8470: tell the client to retry once the handshake confirms.
@@ -1962,6 +2040,7 @@ pub const TcpConnection = struct {
         self.req.extra_param_values = self.route_param_values;
         self.req.extra_param_count = 0;
         const route = self.router.match_request(&self.req, method);
+        if (route) |matched| observe.route(&self.req, matched.template);
         if (self.router.run_middleware(&self.req, &response) == .stop) {
             self.finish_sync_dispatch(&response);
             return;
@@ -2387,11 +2466,9 @@ pub const TcpConnection = struct {
 
         const expect_count = self.req.count_headers("Expect");
         if (expect_count == 0) return;
-        const expect = self.req.get_unique_header("Expect") orelse {
-            self.reject_http("417 Expectation Failed", "Expectation Failed");
-            return;
-        };
+        const expect = self.req.get_unique_header("Expect") orelse "";
         if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, expect, " \t"), "100-continue")) {
+            if (!self.streaming_active) self.begin_http1();
             self.reject_http("417 Expectation Failed", "Expectation Failed");
             return;
         }
@@ -2414,6 +2491,10 @@ pub const TcpConnection = struct {
 
     /// Sends the structured 413 document describing the configured body limit.
     fn reject_payload_too_large(self: *TcpConnection) void {
+        // A length rejection follows structural validation but can precede
+        // the buffered parser's publication of overflow header views.
+        http_parser.commit_streaming_head(&self.parser, &self.req);
+        self.begin_http1();
         var buffer: [http_rejection.max_document_bytes]u8 = undefined;
         const body = self.reject_policy.payload_too_large(&buffer);
         self.reject_http_json("413 Payload Too Large", body);
@@ -2615,11 +2696,13 @@ pub const TcpConnection = struct {
 
         var framing_buffer: [128]u8 = undefined;
         const framing = try http_status.format_http1_framing(&framing_buffer, status, length);
+        const code = http_response.status_code(status) orelse return error.InvalidStatus;
 
         // HEAD keeps the transfer length but never streams body bytes.
         if (length == 0 or self.suppress_response_body) {
             try tcp_file.write_data_parts(self, &.{ framing, pending, headers, "\r\n" });
             file.close(self.io);
+            observe.finish(&self.req, code, self.peer_ip());
             if (close_after) close_after_flush(self);
             return;
         }
@@ -2642,6 +2725,7 @@ pub const TcpConnection = struct {
             self.dispatch_suspended = false;
             return err;
         };
+        self.req.observation.status = code;
     }
 
     /// Accepts the descriptor only after the complete known-length head is queued.
@@ -2666,14 +2750,17 @@ pub const TcpConnection = struct {
         }
         var framing_buffer: [128]u8 = undefined;
         const framing = try http_status.format_http1_framing(&framing_buffer, status, source.length);
+        const code = http_response.status_code(status) orelse return error.InvalidStatus;
         self.begin_write_batch();
         defer self.end_write_batch();
         try tcp_file.write_data_parts(self, &.{ framing, pending, headers, "\r\n" });
         if (source.length == 0 or self.suppress_response_body) {
             source.file.close(source.io);
+            observe.finish(&self.req, code, self.peer_ip());
             if (close_after) close_after_flush(self);
             return;
         }
+        self.req.observation.status = code;
         self.buffered_file = .{
             .io = source.io,
             .file = source.file,
@@ -2821,12 +2908,18 @@ fn on_read_complete(
 ) xev.CallbackAction {
     _ = completion;
     _ = socket;
-    _ = buffer;
 
     const conn = user_data.?;
     conn.loop = loop;
     conn.read_active = false;
 
+    // A successful transfer can win the race with cancellation.
+    if (module_options.metrics) {
+        const received = result catch 0;
+        if (received != 0 and received <= buffer.slice.len) {
+            if (conn.metrics) |registry| metrics.add(registry, .bytes_received, received);
+        }
+    }
     if (conn.closing) {
         release_closed_connection(conn);
         return .disarm;
@@ -2845,7 +2938,6 @@ fn on_read_complete(
         close_connection(conn);
         return .disarm;
     }
-
     const release = conn.on_close_cb;
     if (builtin.os.tag == .windows) conn.on_close_cb = null;
     defer if (builtin.os.tag == .windows) finish_iocp_dispatch(conn, release);
@@ -2883,6 +2975,10 @@ fn on_write_complete(
     const conn = user_data.?;
     conn.is_writing = false;
 
+    if (module_options.metrics) {
+        const sent = result catch 0;
+        if (sent != 0 and sent <= conn.write_in_flight_len) conn.record_write(sent);
+    }
     if (conn.closing) {
         conn.write_in_flight_len = 0;
         release_closed_connection(conn);
@@ -2908,7 +3004,7 @@ fn on_write_complete(
     conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
     conn.touch_activity();
 
-    conn.write_len -= written;
+    conn.set_write_len(conn.write_len - written);
     conn.write_head = advance_write_head(
         conn.write_head,
         written,
@@ -2996,6 +3092,10 @@ pub fn close_after_flush(conn: *TcpConnection) void {
 pub fn close_connection(conn: *TcpConnection) void {
     if (conn.closing) return;
     conn.closing = true;
+    if (conn.observer != null) {
+        observe.abort(&conn.req, conn.peer_ip());
+        conn.h2.abort_observations(conn.peer_ip());
+    }
     _ = conn.abort_controller.abort(.connection_closed);
     conn.close_when_drained = false;
     conn.dispatch_suspended = false;
@@ -3202,7 +3302,7 @@ pub fn release_closed_connection(conn: *TcpConnection) void {
     conn.last_active_ms = 0;
     conn.request_len = 0;
     conn.write_head = 0;
-    conn.write_len = 0;
+    conn.set_write_len(0);
     conn.write_in_flight_len = 0;
     conn.release_file_body();
     conn.file_offset = 0;
@@ -3347,6 +3447,11 @@ const WinsockGetsocknameFn = *const fn (
 
 const winsock_getsockname = @extern(WinsockGetsocknameFn, .{
     .name = "getsockname",
+    .library_name = "ws2_32",
+});
+
+const winsock_getpeername = @extern(WinsockGetsocknameFn, .{
+    .name = "getpeername",
     .library_name = "ws2_32",
 });
 

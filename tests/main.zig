@@ -37,8 +37,11 @@ comptime {
     _ = @import("observability-test/dev_log_tests.zig");
     _ = @import("observability-test/feature_tests.zig");
     if (module_options.metrics or module_options.trace) _ = @import("observability-test/operation_tests.zig");
+    _ = @import("observability-test/scrape_tests.zig");
     _ = @import("observability-test/logging_tests.zig");
     _ = @import("observability-test/metrics_tests.zig");
+    _ = @import("observability-test/exchange_tests.zig");
+    _ = @import("observability-test/http1_tests.zig");
     if (module_options.trace) {
         _ = @import("observability-test/trace_tests.zig");
         _ = @import("observability-test/otlp_tests.zig");
@@ -67,6 +70,7 @@ comptime {
     _ = @import("http2-test/http2_tests.zig");
     _ = @import("http2-test/http2_hpack_tests.zig");
     _ = @import("http2-test/http2_server_tests.zig");
+    _ = @import("http2-test/observability_tests.zig");
     _ = @import("core-test/kernel_tests.zig");
     _ = @import("http-test/middleware_tests.zig");
     _ = @import("http-test/negotiate_tests.zig");

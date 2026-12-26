@@ -135,6 +135,7 @@ pub const WebSocket = struct {
             return;
         };
 
+        @import("../observability/http.zig").finish(&self.conn.req, 101, self.conn.peer_ip());
         self.conn.log_request(req.method, req.path, 101);
 
         self.close_sent = false;
@@ -391,7 +392,9 @@ pub const WebSocket = struct {
 
     /// Counts one complete message and records it in the connection's dev log.
     fn log_message(self: *WebSocket, payload_len: usize, opcode: tachyon.OpCode) void {
-        if (self.conn.metrics) |registry| registry.add(.ws_messages, 1);
+        if (@import("module_options").metrics) {
+            if (self.conn.metrics) |registry| registry.add(.ws_messages, 1);
+        }
         const sink = self.conn.dev_log orelse return;
         sink.record(.{
             .timestamp_ms = dev_log.now_ms(self.conn.io),
