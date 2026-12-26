@@ -114,6 +114,44 @@ test "observability scrape aggregates producer drops and sink failures exactly o
     }
 }
 
+test "observability scrape includes direct access log drops across workers" {
+    if (!options.metrics) return;
+    var group = try App.cluster(2).init_with_options(
+        testing.allocator,
+        testing.io,
+        config,
+        .{ .cpu_affinity = false },
+    );
+    defer group.deinit();
+    var storage: [2][1]uz.logging.Line = undefined;
+    var rings: [2]uz.logging.Ring = undefined;
+    const record = uz.logging.Record{
+        .timestamp = 1,
+        .client_ip = "127.0.0.1",
+        .method = "GET",
+        .path = "/",
+        .status = 200,
+        .bytes_sent = 0,
+        .latency_us = 1,
+    };
+    for (&rings, &storage, 0..) |*ring, *lines, index| {
+        const app = group.worker(index).?;
+        try uz.logging.init(ring, lines, .{});
+        try app.set_access_log(ring);
+        try testing.expect(uz.logging.enqueue(ring, record));
+        try testing.expect(!uz.logging.enqueue(ring, record));
+        var request: uz.Request = .{ .method = "GET", .path = "/" };
+        support.observe_http.begin(&app.observation, &request, .http1);
+        support.observe_http.finish(&request, 200, "127.0.0.1");
+        try testing.expectEqual(2, uz.logging.dropped(ring));
+        try testing.expectEqual(1, uz.metrics.get(app.metrics().?, .access_log_drops));
+    }
+    for (0..2) |index| {
+        const snapshot = group.worker(index).?.metrics_snapshot().?;
+        try testing.expectEqual(4, uz.metrics.get(&snapshot, .access_log_drops));
+    }
+}
+
 const Small = uz.ConfiguredAppWithTimeout(2, 1024, 4096, 0);
 
 const Window = struct {

@@ -1440,9 +1440,11 @@ pub fn configured_app_with_route_params(
         }
 
         fn collect_metrics(self: *const Self, snapshot: *metrics_module.Registry) void {
+            const previous_drops = metrics_module.get(snapshot, .access_log_drops);
             metrics_module.merge(snapshot, self.metrics_registry orelse return);
             if (self.observation.access_log) |ring| {
-                metrics_module.add(snapshot, .access_log_drops, ring.failed_writes.load(.monotonic));
+                // The ring includes the HTTP drops already merged from this worker.
+                metrics_module.set(snapshot, .access_log_drops, previous_drops +| logging.dropped(ring));
             }
             if (!tracing) return;
             const worker = self.observation.tracer orelse return;
