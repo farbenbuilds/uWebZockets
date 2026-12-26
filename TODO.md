@@ -2917,8 +2917,9 @@ only after the target and cancellation completions have retired.
       `listen_systemd` adopts the validated manager-owned listener set.
       [Activation tests](tests/core-test/activation_tests.zig)
 - [x] The [rolling process gate](scripts/check_rolling_restart.py) checks
-      216 overlapping requests per mode, eight preconnected clients,
-      24 uploads, two HTTP/2 streams and 16 WebSockets without retries.
+      64 requests during startup and 216 handoff requests across 12 clients
+      per mode, eight preconnected clients, 24 uploads, two HTTP/2 streams
+      and 16 WebSockets without retries.
       Both modes passed on Linux io_uring and epoll. The gate also checks
       a third generation, TLS, graceful Close and an unresponsive peer.
 

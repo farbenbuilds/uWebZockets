@@ -76,7 +76,7 @@ def expect_exit(worker_process):
     require(status == 0, f"worker exited with {status}")
 
 
-def connect(port, tls=None):
+def connect(port, tls=None, handshake=True):
     raw = socket.create_connection((HOST, port), timeout=TIMEOUT)
     if not tls:
         return raw
@@ -85,8 +85,10 @@ def connect(port, tls=None):
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     context.set_alpn_protocols([tls])
-    client = context.wrap_socket(raw, server_hostname="localhost", suppress_ragged_eofs=False)
-    require(client.selected_alpn_protocol() == tls, "unexpected ALPN")
+    client = context.wrap_socket(raw, server_hostname="localhost", suppress_ragged_eofs=False,
+                                 do_handshake_on_connect=handshake)
+    if handshake:
+        require(client.selected_alpn_protocol() == tls, "unexpected ALPN")
     return client
 
 
@@ -230,7 +232,11 @@ def restart(binary, activated):
             client.sendall(CONTINUE)
             require(read_head(client) == b"HTTP/1.1 100 Continue\r\n\r\n", "request not admitted")
         h2 = open_h2(stack, port, False)
-        new = stack.enter_context(worker(binary, port, "new", listeners))
+        # Keep requests in flight as the successor joins its listener group.
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            startup = [workers.submit(request, port) for _ in range(64)]
+            new = stack.enter_context(worker(binary, port, "new", listeners))
+            require(all(reply.result() in (b"old", b"new") for reply in startup), "startup request lost")
         signal_under_load(old, port, activated)
         for ws in peers:
             require(read_exact(ws, 4) == b"\x88\x02\x03\xe9", "expected Close 1001")
@@ -264,7 +270,7 @@ def restart(binary, activated):
         third.terminate()
         expect_exit(third)
     mode = "LISTEN_FDS" if activated else "SO_REUSEPORT"
-    print(f"{mode} passed 216 concurrent handoff requests, 8 preconnected clients, "
+    print(f"{mode} passed 64 startup requests, 216 handoff requests across 12 clients, 8 preconnected clients, "
           "24 uploads, 2 HTTP/2 streams and 16 WebSockets without retries")
 
 
@@ -275,6 +281,8 @@ def deadline_and_tls(binary):
         listener.listen()
         port = listener.getsockname()[1]
         old = stack.enter_context(worker(binary, port, "old", [listener], tls=True))
+        # Hold one TCP connection before ClientHello and one after ALPN.
+        waiting = stack.enter_context(connect(port, "http/1.1", handshake=False))
         ws = open_websocket(stack, port, tls=True)
         h2 = open_h2(stack, port, True)
         first = stack.enter_context(connect(port, "http/1.1"))
@@ -287,6 +295,10 @@ def deadline_and_tls(binary):
         require(idle.recv(1) == b"", "idle keep-alive still open")
         first.sendall(REQUEST)
         require(result(first, draining=True) == b"old", "first request after ALPN lost")
+        waiting.do_handshake()
+        require(waiting.selected_alpn_protocol() == "http/1.1", "late TLS negotiation failed")
+        waiting.sendall(REQUEST)
+        require(result(waiting, draining=True) == b"old", "first request after late handshake lost")
         finish_h2(h2)
         confirm_close(ws)
         expect_exit(old)
