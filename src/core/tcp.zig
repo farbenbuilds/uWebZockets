@@ -4,6 +4,7 @@ const xev = @import("xev");
 const c = @import("c");
 const Loop = @import("loop.zig").Loop;
 const core_loop = @import("loop.zig");
+const activation = @import("activation.zig");
 const core_timer = @import("timer.zig");
 const timer_wheel = @import("timer_wheel.zig");
 const parking = @import("connection_parking.zig");
@@ -3401,6 +3402,19 @@ pub fn init_reuse_port_server(
     user_data: ?*anyopaque,
 ) !TcpServer {
     return init_server_options(address, port, callback, user_data, true);
+}
+
+/// Adopt a manager-owned listening socket without changing its bind, backlog
+/// or listener tuning. The manager can retain a copy across worker exits.
+pub fn init_activated_server(fd: i32, callback: AcceptCallback, user_data: ?*anyopaque) !TcpServer {
+    var timer = try xev.Timer.init();
+    errdefer timer.deinit();
+    return .{
+        .listener = try activation.adopt(fd),
+        .accept_retry_timer = timer,
+        .on_connection = callback,
+        .user_data = user_data,
+    };
 }
 
 fn init_server_options(

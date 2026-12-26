@@ -6,6 +6,30 @@ const linux = std.os.linux;
 const testing = std.testing;
 const IpAddress = std.Io.net.IpAddress;
 
+test "activation: invalid systemd metadata leaves the app free to bind normally" {
+    const TestApp = @import("test_support").app.configured_app_with_timeout(1, 1024, 4096, 0);
+    var app = try TestApp.init(testing.io);
+    defer app.deinit();
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    if (builtin.os.tag != .linux) {
+        try testing.expectError(error.UnsupportedPlatform, app.listen_systemd(&env));
+        return;
+    }
+    try testing.expectError(error.MissingActivation, app.listen_systemd(&env));
+    var buffer: [16]u8 = undefined;
+    try env.put("LISTEN_PID", try std.fmt.bufPrint(&buffer, "{d}", .{linux.getpid()}));
+    try env.put("LISTEN_FDS", "5");
+    try testing.expectError(error.TooManyListeners, app.listen_systemd(&env));
+    try testing.expectEqual(0, app.listener_count);
+    try testing.expect(!app.routes_locked);
+    try app.listen_reuse_port("127.0.0.1", 0);
+    try testing.expectEqual(1, app.listener_count);
+    try testing.expectError(error.AlreadyListening, app.listen_systemd(&env));
+    try app.shutdown();
+    try testing.expectError(error.ApplicationUnavailable, app.listen_systemd(&env));
+}
+
 test "activation: inherited descriptors require this process and an explicit count" {
     var env = std.process.Environ.Map.init(testing.allocator);
     defer env.deinit();

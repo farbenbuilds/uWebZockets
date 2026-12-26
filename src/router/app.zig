@@ -1,5 +1,6 @@
 const std = @import("std");
 const core_loop = @import("../core/loop.zig");
+const activation = @import("../core/activation.zig");
 const drain = @import("../core/drain.zig");
 const core_tcp = @import("../core/tcp.zig");
 const core_pool = @import("../core/pool.zig");
@@ -75,6 +76,27 @@ pub const TcpListenEndpoint = struct {
     /// Per-listener TLS selection; null follows the application's context.
     tls: ?bool = null,
 };
+
+const ListenerSource = union(enum) {
+    bind: []const TcpListenEndpoint,
+    reuse_port: []const TcpListenEndpoint,
+    systemd: *const std.process.Environ.Map,
+};
+
+/// Inspect the whole range before changing any inherited descriptor flags.
+fn systemd_endpoints(
+    environ: *const std.process.Environ.Map,
+    endpoints: *[max_tcp_listeners]TcpListenEndpoint,
+    addresses: *[max_tcp_listeners][64]u8,
+) ![]const TcpListenEndpoint {
+    const count = try activation.count(environ, max_tcp_listeners);
+    for (endpoints[0..count], 0..) |*endpoint, index| {
+        const address = try activation.inspect(activation.first_fd + @as(i32, @intCast(index)));
+        endpoint.* = .{ .address = observe.format_ip(address, &addresses[index]), .port = address.getPort() };
+    }
+    return endpoints[0..count];
+}
+
 /// Reports whether the compiled lsquic transport is available.
 pub const http3_available = quic.available;
 
@@ -1874,16 +1896,26 @@ pub fn configured_app_with_route_params(
         /// bound and reported a local port. A failure closes the sockets bound
         /// by this call and leaves routes unlocked, so startup is all-or-none.
         pub fn listen_all(self: *Self, endpoints: []const TcpListenEndpoint) !void {
-            return self.listen_all_options(endpoints, false);
+            return self.listen_all_options(.{ .bind = endpoints });
         }
 
-        fn listen_all_options(
-            self: *Self,
-            endpoints: []const TcpListenEndpoint,
-            reuse_port: bool,
-        ) !void {
+        /// On Linux, consume the TCP listeners in `LISTEN_FDS` starting at fd 3.
+        /// `LISTEN_PID` must identify this process. Every listener uses the
+        /// application's TLS context when configured. Ownership transfers only
+        /// after the whole set succeeds. Missing activation is an explicit error.
+        pub fn listen_systemd(self: *Self, environ: *const std.process.Environ.Map) !void {
+            return self.listen_all_options(.{ .systemd = environ });
+        }
+
+        fn listen_all_options(self: *Self, source: ListenerSource) !void {
             if (self.shutting_down or self.deinitialized) return error.ApplicationUnavailable;
             if (self.listener_count != 0) return error.AlreadyListening;
+            var inherited: [max_tcp_listeners]TcpListenEndpoint = undefined;
+            var addresses: [max_tcp_listeners][64]u8 = undefined;
+            const endpoints = switch (source) {
+                .bind, .reuse_port => |configured| configured,
+                .systemd => |env| try systemd_endpoints(env, &inherited, &addresses),
+            };
             if (endpoints.len == 0) return error.EmptyListenerSet;
             if (endpoints.len > max_tcp_listeners) return error.ListenerCapacityReached;
             for (endpoints) |endpoint| {
@@ -1900,7 +1932,7 @@ pub fn configured_app_with_route_params(
             errdefer {
                 for (self.listeners[0..bound]) |*server| {
                     core_tcp.deinit_server(server);
-                    close_socket_now(server.listener);
+                    if (source != .systemd) close_socket_now(server.listener);
                 }
             }
 
@@ -1908,20 +1940,25 @@ pub fn configured_app_with_route_params(
             for (endpoints, 0..) |endpoint, index| {
                 const use_tls = endpoint.tls orelse (self.tls_ctx != null);
                 self.bindings[index] = .{ .app = self, .tls = use_tls };
-                self.listeners[index] = if (reuse_port)
-                    try core_tcp.init_reuse_port_server(
+                self.listeners[index] = switch (source) {
+                    .reuse_port => try core_tcp.init_reuse_port_server(
                         endpoint.address,
                         endpoint.port,
                         on_new_connection,
                         &self.bindings[index],
-                    )
-                else
-                    try core_tcp.init_server(
+                    ),
+                    .bind => try core_tcp.init_server(
                         endpoint.address,
                         endpoint.port,
                         on_new_connection,
                         &self.bindings[index],
-                    );
+                    ),
+                    .systemd => try core_tcp.init_activated_server(
+                        activation.first_fd + @as(i32, @intCast(index)),
+                        on_new_connection,
+                        &self.bindings[index],
+                    ),
+                };
                 bound += 1;
             }
 
@@ -2221,12 +2258,10 @@ pub fn configured_app_with_route_params(
             return cluster_runtime.cluster(Self, ClusterInbox, capacity, default_config);
         }
 
-        /// Internal cluster bind preserving the all-listener startup barrier.
+        /// Bind a shared port for a worker group or overlapping Linux workers.
+        /// Each worker must choose this mode before the first bind.
         pub fn listen_reuse_port(self: *Self, address: []const u8, port: u16) !void {
-            return self.listen_all_options(
-                &.{.{ .address = address, .port = port }},
-                true,
-            );
+            return self.listen_all_options(.{ .reuse_port = &.{.{ .address = address, .port = port }} });
         }
 
         /// Internal ownership transfer of a worker-local inbox and wakeup.
