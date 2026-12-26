@@ -1,11 +1,14 @@
 comptime {
+    const module_options = @import("module_options");
+    if (module_options.sessions) _ = @import("app-test/sessions_tests.zig");
     _ = @import("sql-test/sql_migrate_tests.zig");
     _ = @import("sql-test/sql_metrics_tests.zig");
     _ = @import("sql-test/sql_fuzz_tests.zig");
     _ = @import("app-test/module_service_tests.zig");
     _ = @import("sql-test/sql_service_failure_tests.zig");
     _ = @import("sql-test/sql_wire_tests.zig");
-    if (@import("module_options").sql) {
+    if (module_options.sql) {
+        if (module_options.sessions) _ = @import("sql-test/session_postgres_tests.zig");
         _ = @import("sql-test/sql_runtime_tests.zig");
         if (@import("builtin").os.tag == .windows) _ = @import("sql-test/sql_iocp_tests.zig");
         _ = @import("sql-test/sql_allocation_ownership_tests.zig");
@@ -17,7 +20,7 @@ comptime {
         _ = @import("sql-test/sql_httparena_tests.zig");
         _ = @import("sql-test/sql_postgres_tests.zig");
     }
-    if (@import("module_options").sqlite) {
+    if (module_options.sqlite) {
         _ = @import("sql-test/sqlite_tests.zig");
         _ = @import("sql-test/sqlite_fuzz_tests.zig");
         _ = @import("sql-test/sql_migration_backend_tests.zig");
