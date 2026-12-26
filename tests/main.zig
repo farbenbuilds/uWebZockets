@@ -1,5 +1,6 @@
 comptime {
     const module_options = @import("module_options");
+    _ = @import("s3-test/feature_tests.zig");
     if (module_options.jwt) _ = @import("app-test/jwt_tests.zig");
     if (module_options.sessions) _ = @import("app-test/sessions_tests.zig");
     if (module_options.sessions and module_options.jwt) _ = @import("app-test/auth_routes_tests.zig");
