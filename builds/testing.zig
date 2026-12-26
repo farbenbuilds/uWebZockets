@@ -24,6 +24,7 @@ pub fn inject(
     sql_config: sql.Config,
     protocol_packages: protocol_modules.Modules,
     auth_enabled: bool,
+    trace_enabled: bool,
 ) Steps {
     add_compliance_server(
         b,
@@ -64,6 +65,7 @@ pub fn inject(
     test_support.addImport("c", dependencies.c_module);
     test_support.addImport("xev", xev);
     test_support.addImport("tachyon", tachyon);
+    test_support.addImport("uz.proto", protocol_packages.proto);
     sql_config.attach(test_support);
     test_support.linkLibrary(library);
     dependencies.link(test_support);
@@ -90,6 +92,7 @@ pub fn inject(
     test_module.addImport("http2", http2_module);
     test_module.addImport("http2_hpack", http2_hpack_module);
     test_module.addImport("test_support", test_support);
+    test_module.addImport("uz.proto", protocol_packages.proto);
     if (auth_enabled) {
         const auth_routes = b.createModule(.{
             .root_source_file = b.path("examples/auth_routes.zig"),
@@ -130,6 +133,18 @@ pub fn inject(
     const unit_test_step = b.step("test-unit", "Run centralized Zig tests");
     unit_test_step.dependOn(&run_tests.step);
     if (archive_check) |check| unit_test_step.dependOn(&check.step);
+    if (trace_enabled) {
+        const step = b.step("observability-fuzz", "Fuzz W3C context, attribute encoding and OTLP responses");
+        // Give each boundary its own full Smith iteration budget.
+        for ([_][]const u8{ "fuzz: trace context", "fuzz: OTLP" }, 0..) |filter, index| {
+            const tests = b.addTest(.{
+                .name = if (index == 0) "trace_smith" else "otlp_smith",
+                .root_module = test_module,
+                .filters = &.{filter},
+            });
+            step.dependOn(&sanitizers.add_run_artifact(b, tests, sanitizer.run).step);
+        }
+    }
     if (sql_config.sqlite_enabled) {
         const sqlite_fuzz_tests = b.addTest(.{
             .root_module = test_module,

@@ -193,11 +193,36 @@ pub const xdp = @import("xdp/socket.zig");
 /// Opportunistic AF_XDP transport policy, UMEM helpers, and fallback state.
 pub const xdp_transport = @import("xdp/transport.zig");
 /// Fixed-capacity zero-allocation Prometheus metrics registry.
-pub const metrics = @import("observability/metrics.zig");
+pub const metrics = if (@import("module_options").metrics) @import("observability/metrics.zig") else struct {};
+/// Bounded instrumentation for application-owned S3, job and cache operations.
+pub const diagnostics = if (@import("module_options").metrics or @import("module_options").trace)
+    @import("observability/operations.zig")
+else
+    struct {};
+/// Bounded access log records and asynchronous sinks.
+pub const logging = @import("observability/logging.zig");
+/// Worker-local W3C contexts, spans and sampling, enabled with `-Dtrace=true`.
+pub const trace = if (@import("module_options").trace) @import("observability/trace.zig") else struct {};
+/// OTLP/HTTP export over the native client, enabled with `-Dtrace=true`.
+pub const otlp = if (@import("module_options").trace) @import("trace/otlp.zig") else struct {};
 /// Colored, allocation-free terminal development log with batched writes.
 pub const dev_log = @import("observability/dev_log.zig");
 /// Pinned eBPF per-CPU histogram reader.
-pub const ebpf = @import("observability/ebpf.zig");
+pub const ebpf = Ebpf;
+
+// Only the app may reuse a CPU count validated at startup since the kernel
+// controls the copy length.
+const Ebpf = struct {
+    const reader = @import("observability/ebpf.zig");
+    pub const max_buckets = reader.max_buckets;
+    pub const Histogram = reader.Histogram;
+    pub const Error = reader.Error;
+    pub const available = reader.available;
+    pub const open_pinned = reader.open_pinned;
+    pub const read_latency_histogram = reader.read_latency_histogram;
+    pub const close = reader.close;
+};
+
 /// Generation-checked shared memory and Cap'n Proto envelopes.
 pub const shared_memory = @import("ffi/shared_memory.zig");
 /// Completion-driven UDP/QUIC transport API.

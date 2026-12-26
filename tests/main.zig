@@ -35,6 +35,14 @@ comptime {
     _ = @import("app-test/config_tests.zig");
     _ = @import("core-test/datagram_ring_tests.zig");
     _ = @import("observability-test/dev_log_tests.zig");
+    _ = @import("observability-test/feature_tests.zig");
+    if (module_options.metrics or module_options.trace) _ = @import("observability-test/operation_tests.zig");
+    _ = @import("observability-test/logging_tests.zig");
+    _ = @import("observability-test/metrics_tests.zig");
+    if (module_options.trace) {
+        _ = @import("observability-test/trace_tests.zig");
+        _ = @import("observability-test/otlp_tests.zig");
+    }
     _ = @import("core-test/core_tests.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("core-test/iocp_tests.zig");
     _ = @import("core-test/connection_parking_tests.zig");

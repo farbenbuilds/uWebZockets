@@ -495,11 +495,19 @@ fn listen_loopback(io: std.Io) !net.Server {
     return address.listen(io, .{});
 }
 
+/// A TLS test peer can validate a complete binary POST across split records.
+const ExpectedPost = struct {
+    path: []const u8,
+    content_type: []const u8,
+    body: []const u8,
+};
+
 /// The caller owns the context until the peer has stopped.
 const TlsReply = struct {
     context: *c.SSL_CTX,
     responses: []const []const u8,
     expected_host: ?[]const u8 = null,
+    expected_post: ?ExpectedPost = null,
 };
 
 /// A TLS peer accepts one connection per response.
@@ -515,7 +523,7 @@ const Peer = struct {
     task: std.Io.Future(void),
 };
 
-fn start_peer(reply: Reply) !Peer {
+pub fn start_peer(reply: Reply) !Peer {
     const io = std.testing.io;
     var listener = try listen_loopback(io);
     errdefer listener.deinit(io);
@@ -523,7 +531,7 @@ fn start_peer(reply: Reply) !Peer {
     return .{ .listener = listener, .task = task };
 }
 
-fn stop_peer(peer: *Peer) void {
+pub fn stop_peer(peer: *Peer) void {
     // Cancel also joins, including when fetch failed before connecting.
     peer.task.cancel(std.testing.io);
     peer.listener.deinit(std.testing.io);
@@ -555,7 +563,7 @@ const TestPki = struct {
     leaf_cert: *c.X509,
     leaf_key: *c.EVP_PKEY,
 
-    fn deinit(self: *TestPki) void {
+    pub fn deinit(self: *TestPki) void {
         c.X509_free(self.leaf_cert);
         c.EVP_PKEY_free(self.leaf_key);
         c.X509_free(self.ca_cert);
@@ -565,7 +573,7 @@ const TestPki = struct {
 };
 
 /// Generates a P-256 CA and a localhost leaf signed by it.
-fn generate_test_pki() !TestPki {
+pub fn generate_test_pki() !TestPki {
     const ca_key = try generate_p256_key();
     errdefer c.EVP_PKEY_free(ca_key);
     const ca_cert = c.X509_new() orelse return error.CertificateFailed;
@@ -655,7 +663,7 @@ fn add_extension(certificate: *c.X509, nid: c_int, value: [*:0]const u8) !void {
 /// TLS 1.2 alone exercises the client's TLS 1.3 floor.
 const TestProtocol = enum { default, tls12_only };
 
-fn prepare_tls(pki: *const TestPki, ca_path: ?[:0]const u8, protocol: TestProtocol) !*c.SSL_CTX {
+pub fn prepare_tls(pki: *const TestPki, ca_path: ?[:0]const u8, protocol: TestProtocol) !*c.SSL_CTX {
     const context = c.SSL_CTX_new(c.TLS_server_method()) orelse return error.SslCreationFailed;
     errdefer c.SSL_CTX_free(context);
     if (protocol == .tls12_only) {
@@ -718,6 +726,19 @@ fn bio_fill(io: std.Io, handle: net.Socket.Handle, incoming: *c.BIO) bool {
     return true;
 }
 
+fn check_post(request: []const u8, post: ExpectedPost) !void {
+    const end = std.mem.indexOf(u8, request, "\r\n\r\n") orelse return error.MissingHead;
+    const head = request[0 .. end + 4];
+    var buffer: [512]u8 = undefined;
+    const line = try std.fmt.bufPrint(&buffer, "POST {s} HTTP/1.1\r\n", .{post.path});
+    try std.testing.expect(std.mem.startsWith(u8, head, line));
+    const mime = try std.fmt.bufPrint(&buffer, "\r\nContent-Type: {s}\r\n", .{post.content_type});
+    try std.testing.expect(std.mem.indexOf(u8, head, mime) != null);
+    const len = try std.fmt.bufPrint(&buffer, "\r\nContent-Length: {d}\r\n", .{post.body.len});
+    try std.testing.expect(std.mem.indexOf(u8, head, len) != null);
+    try std.testing.expectEqualSlices(u8, post.body, request[head.len..]);
+}
+
 /// Serves one request/response exchange on a blocking memory-BIO session.
 fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
     const io = std.testing.io;
@@ -759,7 +780,9 @@ fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
         const read = c.SSL_read(ssl, request[request_len..].ptr, @intCast(request.len - request_len));
         if (read > 0) {
             request_len += @intCast(read);
-            if (std.mem.indexOf(u8, request[0..request_len], "\r\n\r\n") != null) break;
+            const end = std.mem.indexOf(u8, request[0..request_len], "\r\n\r\n") orelse continue;
+            const required = if (tls.expected_post) |post| post.body.len else 0;
+            if (request_len - end - 4 >= required) break;
             continue;
         }
         const ssl_error = c.SSL_get_error(ssl, read);
@@ -772,6 +795,7 @@ fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
     if (std.mem.indexOf(u8, request[0..request_len], "\r\n\r\n") == null) {
         return error.RequestTooLarge;
     }
+    if (tls.expected_post) |post| try check_post(request[0..request_len], post);
     if (tls.expected_host) |host| {
         const port = server.socket.address.getPort();
         var header: [280]u8 = undefined;

@@ -22,6 +22,7 @@ pub fn inject(
     test_support.addImport("c", dependencies.c_module);
     test_support.addImport("xev", xev);
     test_support.addImport("tachyon", tachyon);
+    test_support.addImport("uz.proto", proto);
     sql_config.attach(test_support);
 
     const legacy_module = b.createModule(.{
@@ -78,6 +79,8 @@ pub fn inject(
     });
     const parser_options = b.addOptions();
     parser_options.addOption(bool, "sessions", false);
+    parser_options.addOption(bool, "metrics", false);
+    parser_options.addOption(bool, "trace", false);
     fuzz_support.addOptions("module_options", parser_options);
     fuzz_support.addImport("tachyon", tachyon);
     fuzz_support.addImport("uz.proto", proto);

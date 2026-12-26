@@ -27,8 +27,12 @@ pub fn inject(
     module_options.addOption(usize, "h2_max_streams", h2_max_streams);
     const sessions_enabled = b.option(bool, "sessions", "Enable sealed cookie sessions") orelse false;
     const jwt_enabled = b.option(bool, "jwt", "Enable JWT verification and JWKS") orelse false;
+    const metrics_enabled = b.option(bool, "metrics", "Compile worker metrics and the opt-in scrape route") orelse true;
+    const trace_enabled = b.option(bool, "trace", "Enable W3C tracing and the OTLP exporter") orelse false;
     module_options.addOption(bool, "sessions", sessions_enabled);
     module_options.addOption(bool, "jwt", jwt_enabled);
+    module_options.addOption(bool, "metrics", metrics_enabled);
+    module_options.addOption(bool, "trace", trace_enabled);
     const sql_config = sql.configure(b, target, optimize, sanitizer, module_options);
     const tachyon_dependency = b.dependency("tachyon", .{ .target = target, .optimize = optimize });
     const xev_dependency = b.dependency("libxev", .{ .target = target, .optimize = optimize });
@@ -92,6 +96,10 @@ pub fn inject(
     dependencies.link(module);
     sanitizer.attach(module);
     const proto = protocol_modules.add_proto(b, target, optimize, features.proto);
+    if (trace_enabled) {
+        module.addImport("uz.proto", proto);
+        archive_module.addImport("uz.proto", proto);
+    }
     const protocol_packages: protocol_modules.Modules = .{
         .proto = proto,
         .grpc = protocol_modules.add_grpc(b, target, optimize, module, proto, features.grpc),
@@ -142,6 +150,7 @@ pub fn inject(
             sql_config,
             protocol_packages,
             sessions_enabled and jwt_enabled,
+            trace_enabled,
         )
     else
         empty_test_steps(b);
