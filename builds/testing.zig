@@ -25,6 +25,7 @@ pub fn inject(
     protocol_packages: protocol_modules.Modules,
     auth_enabled: bool,
     trace_enabled: bool,
+    s3_enabled: bool,
 ) Steps {
     add_compliance_server(
         b,
@@ -69,6 +70,29 @@ pub fn inject(
     sql_config.attach(test_support);
     test_support.linkLibrary(library);
     dependencies.link(test_support);
+    if (s3_enabled) {
+        // Keep application startup, TLS allocation and the test runner out of
+        // the object inspected for accidental request-path allocator references.
+        const codecs = b.createModule(.{
+            .root_source_file = b.path("src/fuzz_support.zig"),
+            .target = target,
+            .optimize = .fast,
+        });
+        codecs.addImport("c", dependencies.c_module);
+        sql_config.attach(codecs);
+        const probe = b.createModule(.{
+            .root_source_file = b.path("tests/s3-test/codec_probe.zig"),
+            .target = target,
+            .optimize = .fast,
+            .strip = false,
+        });
+        probe.addImport("codecs", codecs);
+        const object = b.addObject(.{ .name = "s3_codecs", .root_module = probe });
+        const check = b.addSystemCommand(&.{"sh"});
+        check.addFileArg(b.path("scripts/check_s3_allocations.sh"));
+        check.addFileArg(object.getEmittedBin());
+        b.step("s3-allocations", "Inspect the S3 codec object for allocation paths").dependOn(&check.step);
+    }
 
     const test_module = b.createModule(.{
         .root_source_file = b.path("tests/main.zig"),

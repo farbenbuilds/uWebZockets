@@ -157,6 +157,7 @@ pub fn inject(
             protocol_packages,
             sessions_enabled and jwt_enabled,
             trace_enabled,
+            s3_enabled,
         )
     else
         empty_test_steps(b);

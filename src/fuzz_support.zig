@@ -13,6 +13,11 @@ pub const grpc_frame = @import("grpc_frame");
 pub const fuzz_jwt = @import("fuzz/jwt_compact.zig");
 pub const fuzz_session_envelope = @import("fuzz/session_envelope.zig");
 pub const fuzz_s3 = @import("fuzz/s3.zig");
+/// Keep the S3 codec probe independent of the server and C ABI exports.
+pub const s3 = @import("s3/root.zig");
+pub const s3_request = @import("s3/request.zig");
+pub const s3_response = @import("s3/response.zig");
+pub const client = @import("client/types.zig");
 pub const trace = @import("observability/trace.zig");
 pub const otlp = @import("trace/codec.zig");
 pub const repeat_fixture = @import("fuzz/repeat_fixture.zig").repeat_fixture;
