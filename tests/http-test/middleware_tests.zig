@@ -392,6 +392,92 @@ test "rate limit: token math refills continuously and charges one token" {
     try std.testing.expectEqual(@as(u32, 0), fifth.tokens);
 }
 
+test "rate limit: an idle bucket cannot spend more than its burst at one timestamp" {
+    const now = 2 * std.time.ns_per_s;
+    const first = middleware.rate_limit_step(4, 2, 0, std.time.ns_per_s, now);
+    const second = middleware.rate_limit_step(4, 2, first.tokens, first.last_refill_ns, now);
+    const third = middleware.rate_limit_step(4, 2, second.tokens, second.last_refill_ns, now);
+    try std.testing.expect(first.allowed and second.allowed);
+    try std.testing.expect(!third.allowed);
+    try std.testing.expectEqual(now, first.last_refill_ns);
+}
+
+test "rate limit: partial refill retains credit without reusing a spent nanosecond" {
+    const partial = middleware.rate_limit_step(4, 3, 0, 1_000_000_000, 1_375_000_000);
+    try std.testing.expect(partial.allowed);
+    try std.testing.expectEqual(1_250_000_000, partial.last_refill_ns);
+    const next = middleware.rate_limit_step(4, 3, partial.tokens, partial.last_refill_ns, 1_500_000_000);
+    try std.testing.expect(next.allowed);
+
+    const high_rate = 1_500_000_000;
+    const first = middleware.rate_limit_step(high_rate, 2, 0, 1, 2);
+    try std.testing.expect(first.allowed);
+    const repeated = middleware.rate_limit_step(high_rate, 2, first.tokens, first.last_refill_ns, 2);
+    try std.testing.expect(!repeated.allowed);
+}
+
+fn rate_limit_now(context: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
+    const now_ns: *const i64 = @ptrCast(@alignCast(context.?));
+    return .{ .nanoseconds = now_ns.* };
+}
+
+test "rate limit: a zero clock reading never marks a charged slot free" {
+    var now_ns: i64 = 0;
+    var vtable = std.testing.io.vtable.*;
+    vtable.now = rate_limit_now;
+    const io: std.Io = .{ .userdata = &now_ns, .vtable = &vtable };
+    var buckets: [1]middleware.RateLimitBucket = @splat(.{});
+    var limiter = middleware.rate_limit(io, .{ .rate_per_second = 0, .burst = 1 }, &buckets);
+    var request: Request = .{};
+    var capture = ResponseCapture{};
+    try std.testing.expectEqual(support.radix.MiddlewareResult.continue_dispatch, try run_rate_limit(&limiter, &request, &capture));
+    try std.testing.expectEqual(support.radix.MiddlewareResult.stop, try run_rate_limit(&limiter, &request, &capture));
+    try std.testing.expect(buckets[0].last_refill_ns != 0);
+
+    var timed: [1]middleware.RateLimitBucket = @splat(.{});
+    var refilling = middleware.rate_limit(io, .{ .rate_per_second = 1 }, &timed);
+    const allowed = support.radix.MiddlewareResult.continue_dispatch;
+    const denied = support.radix.MiddlewareResult.stop;
+    try std.testing.expectEqual(allowed, try run_rate_limit(&refilling, &request, &capture));
+    now_ns = std.time.ns_per_s - 1;
+    try std.testing.expectEqual(denied, try run_rate_limit(&refilling, &request, &capture));
+    now_ns += 1;
+    try std.testing.expectEqual(allowed, try run_rate_limit(&refilling, &request, &capture));
+    try std.testing.expectEqual(denied, try run_rate_limit(&refilling, &request, &capture));
+}
+
+test "rate limit: worker keeps fractional credit across uneven ticks without growing the bucket" {
+    try std.testing.expectEqual(32, @sizeOf(middleware.RateLimitBucket));
+    var now_ns: i64 = std.time.ns_per_s;
+    var vtable = std.testing.io.vtable.*;
+    vtable.now = rate_limit_now;
+    const io: std.Io = .{ .userdata = &now_ns, .vtable = &vtable };
+    var worker: middleware.RateLimitWorker(1) = .{};
+    var request: Request = .{};
+    var capture = ResponseCapture{};
+    const allowed = support.radix.MiddlewareResult.continue_dispatch;
+    const denied = support.radix.MiddlewareResult.stop;
+    try worker.init(io, .{ .rate_per_second = 3, .burst = 3 });
+    for (0..3) |_| try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    now_ns += 333_333_334;
+    try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    now_ns += 333_333_333;
+    try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    now_ns += 333_333_333;
+    try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    try std.testing.expectEqual(denied, try run_rate_limit(&worker.limiter, &request, &capture));
+
+    try worker.init(io, .{ .rate_per_second = 1_500_000_000, .burst = 3 });
+    for (0..3) |_| try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    now_ns += 1;
+    try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    try std.testing.expectEqual(denied, try run_rate_limit(&worker.limiter, &request, &capture));
+    now_ns += 1;
+    try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    try std.testing.expectEqual(allowed, try run_rate_limit(&worker.limiter, &request, &capture));
+    try std.testing.expectEqual(denied, try run_rate_limit(&worker.limiter, &request, &capture));
+}
+
 test "rate limit: burst defaults to the rate, saturates, and zero rate never refills" {
     var state = middleware.rate_limit_step(3, 0, 3, 1_000_000_000, 1_000_000_000);
     try std.testing.expect(state.allowed);
@@ -423,6 +509,12 @@ test "rate limit: burst defaults to the rate, saturates, and zero rate never ref
 }
 
 test "rate limit: extreme rates and idle gaps cannot overflow the refill math" {
+    const max = std.math.maxInt(u32);
+    var extreme: middleware.RateLimitBucket = .{ .last_refill_ns = std.math.minInt(i128) };
+    try std.testing.expect(extreme.consume(max, max, std.math.maxInt(i128)));
+    try std.testing.expectEqual(max - 1, extreme.tokens);
+    try std.testing.expectEqual(0, extreme.fraction);
+
     // Regression: elapsed * rate and the baseline advance must not wrap u64.
     const refilled = middleware.rate_limit_step(
         4_000_000_000,
