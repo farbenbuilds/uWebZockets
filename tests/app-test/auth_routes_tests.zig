@@ -60,6 +60,35 @@ fn field(response: uz.client.ResponseView, name: []const u8) ![]const u8 {
     return error.MissingHeader;
 }
 
+fn expect_challenge(view: uz.client.ResponseView, expected: []const u8) !void {
+    try std.testing.expectEqual(401, view.status);
+    try std.testing.expectEqualStrings("no-store", try field(view, "cache-control"));
+    try std.testing.expectEqualStrings(expected, try field(view, "www-authenticate"));
+    try std.testing.expectError(error.MissingHeader, field(view, "set-cookie"));
+    try std.testing.expectEqual(0, view.body.len);
+    for (view.headers) |header| try std.testing.expect(std.mem.indexOf(u8, header.value, "refused-marker") == null);
+}
+
+fn check_bearer_challenges(port: u16, storage: *uz.client.FetchStorage, valid: uz.client.Header) !void {
+    const challenge = "Bearer realm=\"uwz\"";
+    const invalid = challenge ++ ", error=\"invalid_token\"";
+    const refused: uz.client.Header = .{ .name = "Authorization", .value = "Bearer refused-marker" };
+    try expect_challenge(try fetch(storage, port, .get, "/bearer", &.{}), challenge);
+    try expect_challenge(try fetch(storage, port, .post, "/login", &.{}), challenge);
+    try expect_challenge(try fetch(storage, port, .get, "/bearer", &.{refused}), invalid);
+    try expect_challenge(try fetch(storage, port, .post, "/login", &.{refused}), invalid);
+    try expect_challenge(try fetch(storage, port, .post, "/login", &.{ valid, refused }), challenge);
+    var buffer: [320]u8 = undefined;
+    const spaced = try std.fmt.bufPrint(&buffer, "beAREr   {s}", .{valid.value["Bearer ".len..]});
+    const accepted = try fetch(storage, port, .get, "/bearer", &.{.{ .name = "Authorization", .value = spaced }});
+    try std.testing.expectEqual(200, accepted.status);
+    try std.testing.expectError(error.MissingHeader, field(accepted, "www-authenticate"));
+    const disabled = try fetch(storage, port, .get, "/jwks-bearer", &.{valid});
+    try std.testing.expectEqual(503, disabled.status);
+    try std.testing.expectEqualStrings("no-store", try field(disabled, "cache-control"));
+    try std.testing.expectError(error.MissingHeader, field(disabled, "www-authenticate"));
+}
+
 test "auth routes handle bearer login, session CSRF and logout over loopback" {
     var next_epoch: u64 = 1;
     const clock: uz.sessions.Clock = .{ .context = &next_epoch, .now = Secrets.now };
@@ -103,6 +132,7 @@ fn check_auth_requests(port: u16) !void {
     try std.testing.expectEqual(@as(u16, 401), (try fetch(&storage, port, .get, "/session", &.{})).status);
     var bearer_storage: [256]u8 = undefined;
     const bearer = [_]uz.client.Header{.{ .name = "Authorization", .value = make_bearer(&bearer_storage, "test-user") }};
+    try check_bearer_challenges(port, &storage, bearer[0]);
     const bearer_result = try fetch(&storage, port, .get, "/bearer", &bearer);
     try std.testing.expectEqual(@as(u16, 200), bearer_result.status);
     try std.testing.expectEqualStrings("text/plain; charset=utf-8", try field(bearer_result, "content-type"));
@@ -147,8 +177,7 @@ fn check_login_limit(port: u16, storage: *uz.client.FetchStorage, original: uz.c
     try std.testing.expectEqual(200, bearer.status);
     try std.testing.expectEqualStrings(&subject, bearer.body);
     const rejected = try fetch(storage, port, .post, "/login", &headers);
-    try std.testing.expectEqual(401, rejected.status);
-    try std.testing.expectError(error.MissingHeader, field(rejected, "set-cookie"));
+    try expect_challenge(rejected, "Bearer realm=\"uwz\", error=\"invalid_token\"");
 }
 
 fn check_parallel_sessions(port: u16, first: uz.client.Header, second: uz.client.Header, csrf: []const u8) !void {

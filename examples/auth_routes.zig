@@ -33,8 +33,8 @@ pub const Routes = struct {
         };
     }
 
-    fn verify_local(self: *const Routes, request: *const uz.Request, storage: *uz.jwt.Storage) ?uz.jwt.Claims {
-        return uz.jwt.verify(uz.jwt.Claims, bearer_token(request) orelse return null, .{
+    fn verify_local(self: *const Routes, token: []const u8, storage: *uz.jwt.Storage) ?uz.jwt.Claims {
+        return uz.jwt.verify(uz.jwt.Claims, token, .{
             .algorithms = &.{.hs256},
             .keys = self.keys,
             .storage = storage,
@@ -44,14 +44,15 @@ pub const Routes = struct {
 
     fn login(context: *anyopaque, request: *uz.Request, response: *uz.Response) void {
         const self: *const Routes = @ptrCast(@alignCast(context));
+        const token = bearer_token(request) orelse return challenge(response, .missing);
         var storage: uz.jwt.Storage = undefined;
+        const claims = self.verify_local(token, &storage) orelse return challenge(response, .invalid);
         defer storage.clear();
-        const claims = self.verify_local(request, &storage) orelse return unauthorized(response);
         const handle = request.session() orelse return unavailable(response);
         var cookie: uz.sessions.CookieBuffer = undefined;
         defer std.crypto.secureZero(u8, &cookie);
         const issued = handle.login(claims.sub.?, &cookie) catch |err| switch (err) {
-            error.PayloadTooLarge => return unauthorized(response),
+            error.PayloadTooLarge => return challenge(response, .invalid),
             else => return unavailable(response),
         };
         respond_cookie(response, issued.set_cookie);
@@ -86,23 +87,24 @@ pub const Routes = struct {
 
     fn bearer(context: *anyopaque, request: *uz.Request, response: *uz.Response) void {
         const self: *const Routes = @ptrCast(@alignCast(context));
+        const token = bearer_token(request) orelse return challenge(response, .missing);
         var storage: uz.jwt.Storage = undefined;
+        const claims = self.verify_local(token, &storage) orelse return challenge(response, .invalid);
         defer storage.clear();
-        const claims = self.verify_local(request, &storage) orelse return unauthorized(response);
         response.end_with_headers_best_effort("200 OK", private_text_headers, claims.sub.?);
     }
 
     fn jwks_bearer(context: *anyopaque, request: *uz.Request, response: *uz.Response) void {
         const self: *const Routes = @ptrCast(@alignCast(context));
         const cache = self.jwks orelse return unavailable(response);
-        const token = bearer_token(request) orelse return unauthorized(response);
+        const token = bearer_token(request) orelse return challenge(response, .missing);
         var storage: uz.jwt.Storage = undefined;
-        defer storage.clear();
         const claims = cache.verify(uz.jwt.Claims, token, .{
             .algorithms = &.{ .rs256, .es256, .eddsa },
             .storage = &storage,
             .policy = self.policy(),
-        }) catch return unauthorized(response);
+        }) catch return challenge(response, .invalid);
+        defer storage.clear();
         response.end_with_headers_best_effort("200 OK", private_text_headers, claims.sub.?);
     }
 };
@@ -111,7 +113,19 @@ fn bearer_token(request: *const uz.Request) ?[]const u8 {
     const value = request.get_unique_header("authorization") orelse return null;
     const prefix = "Bearer ";
     if (value.len <= prefix.len or !std.ascii.eqlIgnoreCase(value[0..prefix.len], prefix)) return null;
-    return value[prefix.len..];
+    const token = std.mem.trimStart(u8, value[prefix.len..], " ");
+    return if (token.len == 0) null else token;
+}
+
+const BearerFailure = enum { missing, invalid };
+
+fn challenge(response: *uz.Response, failure: BearerFailure) void {
+    const headers = "Cache-Control: no-store\r\nWWW-Authenticate: Bearer realm=\"uwz\"";
+    const fields = switch (failure) {
+        .missing => headers ++ "\r\n",
+        .invalid => headers ++ ", error=\"invalid_token\"\r\n",
+    };
+    response.end_with_headers_best_effort("401 Unauthorized", fields, "");
 }
 
 fn respond_cookie(response: *uz.Response, header: []const u8) void {

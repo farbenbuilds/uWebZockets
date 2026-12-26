@@ -1615,6 +1615,18 @@ test "JWKS-backed auth route admits a verified bearer token over loopback" {
     }
 
     var storage: client.FetchStorage = .{};
+    const missing = try client.fetch_blocking(std.testing.io, .{
+        .host = "127.0.0.1",
+        .path = "/jwks-bearer",
+    }, .{ .port = port, .read_timeout_ms = 1000 }, &storage);
+    if (missing != .response) return error.FetchFailed;
+    try std.testing.expectEqual(401, missing.response.status);
+    for (missing.response.headers) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "www-authenticate")) continue;
+        try std.testing.expectEqualStrings("Bearer realm=\"uwz\"", header.value);
+        break;
+    } else return error.MissingBearerChallenge;
+
     for (0..100) |_| {
         const outcome = try client.fetch_blocking(std.testing.io, .{
             .host = "127.0.0.1",
