@@ -45,6 +45,49 @@ fn pair(set_cookie: []const u8) []const u8 {
     return set_cookie[0..std.mem.indexOfScalar(u8, set_cookie, ';').?];
 }
 
+test "sessions bind once at the registered middleware position and stay off request clones" {
+    const Probe = struct {
+        fn observe(context: *anyopaque, request: *Request, _: *support.Response) support.radix.MiddlewareResult {
+            const bound: *bool = @ptrCast(@alignCast(context));
+            bound.* = request.session() != null;
+            return .continue_dispatch;
+        }
+    };
+    var state: TestState = .{};
+    var app = try support.public_api.App(1).init(testing.io);
+    defer app.deinit();
+    var before = true;
+    var after = false;
+    _ = try app.use(&before, Probe.observe);
+    _ = try app.sessions(state.config());
+    try testing.expectError(error.SessionAlreadyConfigured, app.sessions(state.config()));
+    _ = try app.use(&after, Probe.observe);
+    try testing.expectEqual(1, app.services.count);
+    try testing.expectEqual(3, app.router.middleware_count);
+    app.routes_locked = true;
+    try testing.expectError(error.RoutesLocked, app.sessions(state.config()));
+
+    const worker: support.public_api.modules.WorkerContext = .{
+        .worker_index = 0,
+        .io = testing.io,
+        .loop = &app.loop,
+        .config = &app.worker_config,
+    };
+    try app.services.start(&worker);
+    defer app.services.stop(&worker);
+    var request: Request = .{};
+    var response: support.Response = .{ .target = undefined };
+    try testing.expectEqual(support.radix.MiddlewareResult.continue_dispatch, app.router.run_middleware(&request, &response));
+    try testing.expect(!before);
+    try testing.expect(after);
+    const current = request.session().?;
+    try testing.expect(current.worker == &app.session_worker);
+    try testing.expect(current.request == &request);
+    var owned = try request.clone(testing.allocator);
+    defer owned.deinit();
+    try testing.expect(owned.request.session() == null);
+}
+
 test "sessions seal a bounded payload and expire a browser cookie at logout" {
     var state = TestState{};
     var worker: sessions.Worker = .{};
