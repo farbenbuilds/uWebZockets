@@ -62,14 +62,17 @@ pub fn inject(
     b.step("udp-fuzz", "Fuzz ancillary metadata and bounded GRO datagrams").dependOn(&run_udp.step);
 
     const auth_fuzz = b.step("auth-fuzz", "Fuzz bounded JWT and sealed-session parsers");
-    const auth_targets = [_]AuthTarget{
-        .{ .name = "jwt_smith", .filter = "fuzz: JWT compact and claims parsers preserve bounds" },
-        .{ .name = "session_smith", .filter = "fuzz: sealed session envelope decoding preserves bounds" },
+    const s3_fuzz = b.step("s3-fuzz", "Fuzz canonical S3 request targets and bounded XML responses");
+    const smith_targets = [_]SmithTarget{
+        .{ .step = auth_fuzz, .name = "jwt_smith", .filter = "fuzz: JWT compact and claims parsers preserve bounds" },
+        .{ .step = auth_fuzz, .name = "session_smith", .filter = "fuzz: sealed session envelope decoding preserves bounds" },
+        .{ .step = s3_fuzz, .name = "s3_canonical_smith", .filter = "fuzz: S3 canonical paths and queries round trip" },
+        .{ .step = s3_fuzz, .name = "s3_xml_smith", .filter = "fuzz: S3 XML preserves bounded response fields" },
     };
     // Separate artifacts give each parser its own bounded fuzz iteration budget.
-    for (auth_targets) |entry| {
+    for (smith_targets) |entry| {
         const tests = b.addTest(.{ .name = entry.name, .root_module = legacy_module, .filters = &.{entry.filter} });
-        auth_fuzz.dependOn(&sanitizers.add_run_artifact(b, tests, sanitizer.run).step);
+        entry.step.dependOn(&sanitizers.add_run_artifact(b, tests, sanitizer.run).step);
     }
 
     const fuzz_support = b.createModule(.{
@@ -105,6 +108,8 @@ pub fn inject(
         .{ .name = "session_envelope", .source = "fuzz/session_envelope.zig", .smoke = "fuzz/smoke_sessions.zig" },
         .{ .name = "trace_context", .source = "fuzz/trace_context.zig", .smoke = "fuzz/smoke_trace.zig" },
         .{ .name = "otlp_trace", .source = "fuzz/otlp_trace.zig", .smoke = "fuzz/smoke_otlp.zig" },
+        .{ .name = "s3_canonical", .source = "fuzz/s3_canonical.zig", .smoke = "fuzz/smoke_s3_canonical.zig" },
+        .{ .name = "s3_xml", .source = "fuzz/s3_xml.zig", .smoke = "fuzz/smoke_s3_xml.zig" },
     };
 
     const object_step = b.step("oss-fuzz-objects", "Build libFuzzer ABI objects with sanitizer coverage");
@@ -141,7 +146,8 @@ const Target = struct {
     smoke: []const u8,
 };
 
-const AuthTarget = struct {
+const SmithTarget = struct {
+    step: *std.Build.Step,
     name: []const u8,
     filter: []const u8,
 };

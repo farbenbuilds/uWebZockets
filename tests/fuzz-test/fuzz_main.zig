@@ -77,6 +77,55 @@ test "fuzz: sealed session envelope decoding preserves bounds" {
     } });
 }
 
+test "fuzz: S3 canonical paths and queries round trip" {
+    const corpus = comptime smith_slices(&support.fuzz_s3.canonical_seeds);
+    try std.testing.fuzz({}, fuzz_s3_canonical, .{ .corpus = &corpus });
+}
+
+test "fuzz: S3 XML preserves bounded response fields" {
+    const corpus = comptime smith_slices(&support.fuzz_s3.xml_seeds);
+    try std.testing.fuzz({}, fuzz_s3_xml, .{ .corpus = &corpus });
+}
+
+/// Smith replays a slice as a little-endian length followed by the raw bytes.
+fn smith_slices(comptime seeds: []const []const u8) [seeds.len][]const u8 {
+    var result: [seeds.len][]const u8 = undefined;
+    for (seeds, &result) |seed, *encoded| {
+        const size = std.mem.nativeToLittle(u32, @intCast(seed.len));
+        const bytes = std.mem.toBytes(size) ++ seed;
+        encoded.* = bytes;
+    }
+    return result;
+}
+
+fn fuzz_s3_canonical(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [8193]u8 = undefined;
+    const length = smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 0, 255, 2),
+        .rangeAtMost(u8, 32, 126, 8),
+        .value(u8, '/', 3),
+        .value(u8, '?', 2),
+        .value(u8, '=', 2),
+        .value(u8, '&', 2),
+    });
+    support.fuzz_s3.check_target(input[0..length]);
+}
+
+fn fuzz_s3_xml(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [4096]u8 = undefined;
+    const length = smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 0, 255, 1),
+        .rangeAtMost(u8, 32, 126, 8),
+        .value(u8, '<', 3),
+        .value(u8, '>', 3),
+        .value(u8, '&', 2),
+        .value(u8, ';', 2),
+    });
+    support.fuzz_s3.check_xml(input[0..length]);
+}
+
 fn fuzz_jwt_compact(_: void, smith: *std.testing.Smith) !void {
     @disableInstrumentation();
     var input: [8192]u8 = undefined;
