@@ -118,6 +118,112 @@ test "sessions seal a bounded payload and expire a browser cookie at logout" {
     try testing.expectEqual(issued.identity, (try view.open(&plaintext)).identity);
 }
 
+test "sessions JSON round-trips a typed payload through seal, open and rotation" {
+    const Account = struct { subject: []const u8, role: u8, admin: bool, locale: ?[]const u8 };
+    const account: Account = .{ .subject = "user \"42\"", .role = 7, .admin = false, .locale = null };
+    var state: TestState = .{};
+    var worker: sessions.Worker = .{};
+    try worker.start(state.config(), 0);
+    defer worker.deinit();
+    var request: Request = .{};
+    const view = handle(&worker, &request);
+    var buffer: sessions.json.Buffer = undefined;
+    defer std.crypto.secureZero(u8, &buffer);
+    const encoded = try sessions.json.encode(Account, account, &buffer);
+    var cookie: sessions.CookieBuffer = undefined;
+    const issued = try view.login(encoded, &cookie);
+    try request.add_header("cookie", pair(issued.set_cookie));
+    var opened: sessions.OpenStorage = .{};
+    defer opened.clear();
+    const session = try view.open(&opened);
+    var storage: sessions.json.Storage = undefined;
+    defer storage.clear();
+    var decoded = try sessions.json.decode(Account, session.payload, &storage);
+    try testing.expectEqualDeep(account, decoded);
+    decoded.admin = true;
+    const changed = try sessions.json.encode(Account, decoded, &buffer);
+    const rotated = try view.rotate(session, changed, &cookie);
+    try testing.expect(!std.mem.eql(u8, &issued.identity.id, &rotated.identity.id));
+    request = .{};
+    try request.add_header("cookie", pair(rotated.set_cookie));
+    const updated = try sessions.json.decode(Account, (try view.open(&opened)).payload, &storage);
+    opened.clear();
+    try testing.expectEqualStrings(account.subject, updated.subject);
+    try testing.expect(updated.admin);
+    storage.clear();
+    try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&storage), 0));
+}
+
+test "sessions JSON enforces the byte and field limits in both directions" {
+    const json = sessions.json;
+    const Model = struct { s: []const u8 };
+    const text: [sessions.max_payload_bytes - "{\"s\":\"\"}".len + 1]u8 = @splat('z');
+    var buffer: json.Buffer = undefined;
+    var storage: json.Storage = undefined;
+    defer storage.clear();
+    const encoded = try json.encode(Model, .{ .s = text[1..] }, &buffer);
+    try testing.expectEqual(sessions.max_payload_bytes, encoded.len);
+    const decoded = try json.decode(Model, encoded, &storage);
+    @memset(&buffer, 0);
+    try testing.expectEqualStrings(text[1..], decoded.s);
+    try testing.expectError(error.PayloadTooLarge, json.encode(Model, .{ .s = &text }, &buffer));
+    try testing.expect(std.mem.allEqual(u8, &buffer, 0));
+    const large = "{\"s\":\"" ++ text ++ "\"}";
+    try testing.expectError(error.PayloadTooLarge, json.decode(Model, large, &storage));
+    try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&storage), 0));
+
+    const Full = struct {
+        a: u8 = 1,
+        b: u8 = 2,
+        c: u8 = 3,
+        d: u8 = 4,
+        e: u8 = 5,
+        f: u8 = 6,
+        g: u8 = 7,
+        h: u8 = 8,
+        i: u8 = 9,
+        j: u8 = 10,
+        k: u8 = 11,
+        l: u8 = 12,
+        m: u8 = 13,
+        n: u8 = 14,
+        o: u8 = 15,
+        p: u8 = 16,
+    };
+    try testing.expectEqual(16, json.max_fields);
+    const full = try json.encode(Full, .{}, &buffer);
+    try testing.expectEqualDeep(Full{}, try json.decode(Full, full, &storage));
+    var extra: json.Buffer = undefined;
+    const too_many = try std.fmt.bufPrint(&extra, "{s},\"q\":17}}", .{full[0 .. full.len - 1]});
+    try testing.expectError(error.TooManyFields, json.decode(Full, too_many, &storage));
+    const over = try std.json.parseFromSlice(std.json.Value, testing.allocator, too_many, .{});
+    defer over.deinit();
+    try testing.expectError(error.TooManyFields, json.encode(std.json.Value, over.value, &buffer));
+    try testing.expect(std.mem.allEqual(u8, &buffer, 0));
+}
+
+test "sessions JSON rejects ambiguous, nested and malformed application data" {
+    const json = sessions.json;
+    const Model = struct { s: []const u8 };
+    var storage: json.Storage = undefined;
+    defer storage.clear();
+    for ([_][]const u8{
+        "{\"s\":\"a\",\"\\u0073\":\"b\"}",
+        "{\"s\":\"a\",\"other\":false}",
+        "{\"s\":[]}",
+        "{\"s\":{}}",
+        "{\"s\":\"a\"}{}",
+        "{\"s\":",
+        "[]",
+    }) |input| {
+        try testing.expectError(error.InvalidPayload, json.decode(Model, input, &storage));
+        try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&storage), 0));
+    }
+    var buffer: json.Buffer = undefined;
+    const Nested = struct { child: Model };
+    try testing.expectError(error.InvalidPayload, json.encode(Nested, .{ .child = .{ .s = "a" } }, &buffer));
+}
+
 test "sessions reject ambiguous, damaged, truncated, and oversized cookie values" {
     var state = TestState{};
     var worker: sessions.Worker = .{};

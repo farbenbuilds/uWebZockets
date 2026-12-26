@@ -9,6 +9,8 @@ pub const Key = keyring.Key;
 pub const NonceSource = keyring.NonceSource;
 pub const NonceFile = @import("nonce_file.zig").NonceFile;
 pub const max_previous_keys = keyring.max_previous_keys;
+/// Optional flat JSON codec for the application-defined session payload.
+pub const json = @import("json.zig");
 /// Shared revocation is available when both sessions and PostgreSQL are enabled.
 pub const postgres = if (@import("module_options").sql) @import("postgres.zig") else struct {};
 
