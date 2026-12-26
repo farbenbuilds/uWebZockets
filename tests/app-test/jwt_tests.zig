@@ -2,7 +2,8 @@ const std = @import("std");
 const jwt = @import("test_support").public_api.jwt;
 const testing = std.testing;
 const base64 = std.base64.url_safe_no_pad;
-const hmac = std.crypto.auth.hmac.sha2.HmacSha256;
+const vectors = @import("../support/jwt_vectors.zig");
+const sign_hs256 = vectors.sign_hs256;
 
 // RFC 7515 Appendix A.1 publishes this key as part of the test vector.
 const vector_secret = "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75" ++
@@ -74,6 +75,62 @@ test "JWT verifies the RFC 7515 RS256 and ES256 vectors" {
         try testing.expectEqualStrings("joe", claims.iss.?);
         try testing.expectEqual(@as(?i64, 1_300_819_380), claims.exp);
     }
+}
+
+test "JWT requires an explicit allowlist for RS384, RS512 and ES384" {
+    var storage: jwt.Storage = undefined;
+    const options: jwt.VerifyOptions = .{
+        .algorithms = &.{ .rs256, .es256 },
+        .keys = &.{},
+        .storage = &storage,
+        .policy = .{ .now = 100 },
+    };
+    for (vectors.tokens) |token| {
+        try testing.expectError(error.AlgorithmNotAllowed, jwt.verify(jwt.Claims, token, options));
+    }
+}
+
+test "JWT verifies independent RS384, RS512 and ES384 vectors only with matching keys" {
+    var rs384_n: [256]u8 = undefined;
+    var rs512_n: [256]u8 = undefined;
+    const e = [_]u8{ 1, 0, 1 };
+    try base64.Decoder.decode(&rs384_n, vectors.rs384_n);
+    try base64.Decoder.decode(&rs512_n, vectors.rs512_n);
+    var sec1: [97]u8 = undefined;
+    sec1[0] = 4;
+    try base64.Decoder.decode(sec1[1..49], vectors.es384_x);
+    try base64.Decoder.decode(sec1[49..], vectors.es384_y);
+    const keys = [_]jwt.Key{
+        .{ .kid = "RS384", .material = try jwt.rs384_key(&rs384_n, &e) },
+        .{ .kid = "RS512", .material = try jwt.rs512_key(&rs512_n, &e) },
+        .{ .kid = "ES384", .material = try jwt.es384_key(&sec1) },
+    };
+    var storage: jwt.Storage = undefined;
+    defer storage.clear();
+    var options: jwt.VerifyOptions = .{
+        .algorithms = &.{ .rs384, .rs512, .es384 },
+        .keys = &keys,
+        .storage = &storage,
+        .policy = .{ .now = 100 },
+    };
+    for (vectors.tokens) |token| {
+        const claims = try jwt.verify(jwt.Claims, token, options);
+        try testing.expectEqualStrings("fixture", claims.sub.?);
+        try testing.expectEqual(200, claims.exp.?);
+        var altered: [jwt.max_token_bytes]u8 = undefined;
+        @memcpy(altered[0..token.len], token);
+        const index = token.len - 4;
+        altered[index] = if (token[index] == 'A') 'B' else 'A';
+        try testing.expectError(error.InvalidSignature, jwt.verify(jwt.Claims, altered[0..token.len], options));
+    }
+
+    const different_hash = [_]jwt.Key{.{ .kid = "RS384", .material = try jwt.rs512_key(&rs384_n, &e) }};
+    options.keys = &different_hash;
+    try testing.expectError(error.KeyNotFound, jwt.verify(jwt.Claims, vectors.rs384_token, options));
+    try testing.expectError(error.InvalidKey, jwt.es384_key(sec1[0..65]));
+    try testing.expectError(error.InvalidKey, jwt.es256_key(&sec1));
+    try testing.expectError(error.InvalidKey, jwt.rs384_key(rs384_n[1..], &e));
+    try testing.expectError(error.InvalidKey, jwt.rs512_key(&rs512_n, &.{}));
 }
 
 test "JWT Ed25519 authenticates the RFC 8037 JWS before rejecting its text payload" {
@@ -259,14 +316,4 @@ fn repeat(comptime part: []const u8, comptime count: usize) [part.len * count]u8
     var output: [part.len * count]u8 = undefined;
     for (0..count) |index| @memcpy(output[index * part.len ..][0..part.len], part);
     return output;
-}
-
-fn sign_hs256(out: []u8, secret: []const u8, header: []const u8, payload: []const u8) []const u8 {
-    const header_end = base64.Encoder.encode(out, header).len;
-    out[header_end] = '.';
-    const payload_end = header_end + 1 + base64.Encoder.encode(out[header_end + 1 ..], payload).len;
-    var tag: [hmac.mac_length]u8 = undefined;
-    hmac.create(&tag, out[0..payload_end], secret);
-    out[payload_end] = '.';
-    return out[0 .. payload_end + 1 + base64.Encoder.encode(out[payload_end + 1 ..], &tag).len];
 }

@@ -2,13 +2,14 @@
 const std = @import("std");
 const crypto = std.crypto;
 const HmacSha256 = crypto.auth.hmac.sha2.HmacSha256;
-const Sha256 = crypto.hash.sha2.Sha256;
+const sha2 = crypto.hash.sha2;
 const Rsa = crypto.Certificate.rsa;
-const Ecdsa = crypto.sign.ecdsa.EcdsaP256Sha256;
+const Es256 = crypto.sign.ecdsa.EcdsaP256Sha256;
+const Es384 = crypto.sign.ecdsa.EcdsaP384Sha384;
 const Ed25519 = crypto.sign.Ed25519;
 
 /// Verification algorithms supported by the compact JWT profile.
-pub const Algorithm = enum { hs256, rs256, es256, eddsa };
+pub const Algorithm = enum { hs256, rs256, es256, eddsa, rs384, rs512, es384 };
 
 /// Largest accepted key identifier in UTF-8 bytes.
 pub const max_key_id_bytes = 128;
@@ -32,8 +33,11 @@ const RsaKey = struct {
 pub const KeyMaterial = union(Algorithm) {
     hs256: HmacKey,
     rs256: RsaKey,
-    es256: Ecdsa.PublicKey,
+    es256: Es256.PublicKey,
     eddsa: Ed25519.PublicKey,
+    rs384: RsaKey,
+    rs512: RsaKey,
+    es384: Es384.PublicKey,
 
     /// Wipes the complete storage, including inactive union bytes.
     pub fn clear(self: *KeyMaterial) void {
@@ -52,7 +56,10 @@ pub fn parse_algorithm(name: []const u8) ?Algorithm {
     const names = std.StaticStringMap(Algorithm).initComptime(.{
         .{ "HS256", .hs256 },
         .{ "RS256", .rs256 },
+        .{ "RS384", .rs384 },
+        .{ "RS512", .rs512 },
         .{ "ES256", .es256 },
+        .{ "ES384", .es384 },
         .{ "EdDSA", .eddsa },
     });
     return names.get(name);
@@ -75,8 +82,22 @@ pub fn hs256_key(secret: []const u8) error{InvalidKey}!KeyMaterial {
     return .{ .hs256 = .{ .state = HmacSha256.init(secret), .active = true } };
 }
 
-/// Prepares unsigned big-endian RSA parameters with 2048, 3072, or 4096 bits.
+/// Binds unsigned big-endian RSA parameters (2048, 3072, or 4096 bits) to RS256.
 pub fn rs256_key(modulus: []const u8, exponent: []const u8) error{InvalidKey}!KeyMaterial {
+    return .{ .rs256 = try prepare_rsa(modulus, exponent) };
+}
+
+/// Binds the same RSA parameter format as `rs256_key` to RS384 only.
+pub fn rs384_key(modulus: []const u8, exponent: []const u8) error{InvalidKey}!KeyMaterial {
+    return .{ .rs384 = try prepare_rsa(modulus, exponent) };
+}
+
+/// Binds the same RSA parameter format as `rs256_key` to RS512 only.
+pub fn rs512_key(modulus: []const u8, exponent: []const u8) error{InvalidKey}!KeyMaterial {
+    return .{ .rs512 = try prepare_rsa(modulus, exponent) };
+}
+
+fn prepare_rsa(modulus: []const u8, exponent: []const u8) error{InvalidKey}!RsaKey {
     const size: RsaSize = switch (modulus.len) {
         256 => .rsa2048,
         384 => .rsa3072,
@@ -85,15 +106,24 @@ pub fn rs256_key(modulus: []const u8, exponent: []const u8) error{InvalidKey}!Ke
     };
     if (modulus[0] < 0x80 or exponent.len == 0 or exponent[0] == 0) return error.InvalidKey;
     const public = Rsa.PublicKey.fromBytes(exponent, modulus) catch return error.InvalidKey;
-    return .{ .rs256 = .{ .public = public, .size = size } };
+    return .{ .public = public, .size = size };
 }
 
 /// Prepares a SEC 1 compressed or uncompressed P-256 public key.
 pub fn es256_key(sec1: []const u8) error{InvalidKey}!KeyMaterial {
-    if (sec1.len != Ecdsa.PublicKey.compressed_sec1_encoded_length and
-        sec1.len != Ecdsa.PublicKey.uncompressed_sec1_encoded_length)
+    return .{ .es256 = try prepare_ec(Es256, sec1) };
+}
+
+/// Prepares a SEC 1 compressed or uncompressed P-384 public key.
+pub fn es384_key(sec1: []const u8) error{InvalidKey}!KeyMaterial {
+    return .{ .es384 = try prepare_ec(Es384, sec1) };
+}
+
+fn prepare_ec(comptime Scheme: type, sec1: []const u8) error{InvalidKey}!Scheme.PublicKey {
+    if (sec1.len != Scheme.PublicKey.compressed_sec1_encoded_length and
+        sec1.len != Scheme.PublicKey.uncompressed_sec1_encoded_length)
         return error.InvalidKey;
-    return .{ .es256 = Ecdsa.PublicKey.fromSec1(sec1) catch return error.InvalidKey };
+    return Scheme.PublicKey.fromSec1(sec1) catch error.InvalidKey;
 }
 
 /// Prepares a canonical Ed25519 public key in its prime-order subgroup.
@@ -108,8 +138,11 @@ pub fn ed25519_key(bytes: [Ed25519.PublicKey.encoded_length]u8) error{InvalidKey
 pub fn verify_signature(key: *const KeyMaterial, input: []const u8, sig: []const u8) bool {
     return switch (key.*) {
         .hs256 => |*prepared| verify_hmac(prepared, input, sig),
-        .rs256 => |*prepared| verify_rsa(prepared, input, sig),
-        .es256 => |public| verify_ecdsa(public, input, sig),
+        .rs256 => |*prepared| verify_rsa(sha2.Sha256, prepared, input, sig),
+        .rs384 => |*prepared| verify_rsa(sha2.Sha384, prepared, input, sig),
+        .rs512 => |*prepared| verify_rsa(sha2.Sha512, prepared, input, sig),
+        .es256 => |public| verify_ecdsa(Es256, public, input, sig),
+        .es384 => |public| verify_ecdsa(Es384, public, input, sig),
         .eddsa => |public| verify_ed25519(public, input, sig),
     };
 }
@@ -125,21 +158,21 @@ fn verify_hmac(prepared: *const HmacKey, input: []const u8, signature: []const u
     return crypto.timing_safe.eql([HmacSha256.mac_length]u8, actual, signature[0..HmacSha256.mac_length].*);
 }
 
-fn verify_rsa(key: *const RsaKey, input: []const u8, signature: []const u8) bool {
+fn verify_rsa(comptime Hash: type, key: *const RsaKey, input: []const u8, signature: []const u8) bool {
     if (signature.len != @backingInt(key.size)) return false;
     switch (key.size) {
         inline else => |size| {
             const bytes = @backingInt(size);
-            Rsa.PKCS1v1_5Signature.verify(bytes, signature[0..bytes], input, key.public, Sha256) catch return false;
+            Rsa.PKCS1v1_5Signature.verify(bytes, signature[0..bytes], input, key.public, Hash) catch return false;
             return true;
         },
     }
 }
 
-fn verify_ecdsa(key: Ecdsa.PublicKey, input: []const u8, signature: []const u8) bool {
-    const length = Ecdsa.Signature.encoded_length;
+fn verify_ecdsa(comptime Scheme: type, key: Scheme.PublicKey, input: []const u8, signature: []const u8) bool {
+    const length = Scheme.Signature.encoded_length;
     if (signature.len != length) return false;
-    const sig = Ecdsa.Signature.fromBytes(signature[0..length].*);
+    const sig = Scheme.Signature.fromBytes(signature[0..length].*);
     sig.verify(input, key) catch return false;
     return true;
 }

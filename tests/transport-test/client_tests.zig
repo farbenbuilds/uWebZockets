@@ -1412,27 +1412,29 @@ fn jwks_token(out: []u8, key: Ed25519.KeyPair, kid: []const u8) ![]const u8 {
     return out[0 .. input_len + 1 + encoded_signature.len];
 }
 
-fn jwks_response(out: []u8, kid: []const u8, encoded_key: []const u8) ![]const u8 {
-    var buffer: [512]u8 = undefined;
+fn jwks_response(out: []u8, kid: []const u8, encoded_key: []const u8, extra_keys: []const u8) ![]const u8 {
+    var buffer: [2048]u8 = undefined;
     const body = try std.fmt.bufPrint(
         &buffer,
-        "{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"{s}\",\"alg\":\"EdDSA\",\"x\":\"{s}\"}}]}}",
-        .{ kid, encoded_key },
+        "{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"{s}\",\"alg\":\"EdDSA\",\"x\":\"{s}\"}}{s}{s}]}}",
+        .{ kid, encoded_key, if (extra_keys.len == 0) "" else ",", extra_keys },
     );
     return std.fmt.bufPrint(out, "HTTP/1.1 200 OK\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body });
 }
 
 test "JWKS loopback verifies authority, replaces keys, and expires after a failed refresh" {
     if (!@import("module_options").jwt) return error.SkipZigTest;
+    const vectors = @import("../support/jwt_vectors.zig");
     const uz = support.public_api;
     const jwt = uz.jwt;
     const key = try Ed25519.KeyPair.generateDeterministic(@splat(7));
     const replacement = try Ed25519.KeyPair.generateDeterministic(@splat(8));
     var encoded: [jwks_encoding.calcSize(32)]u8 = undefined;
     var first_wire: [1024]u8 = undefined;
-    var next_wire: [1024]u8 = undefined;
-    const first = try jwks_response(&first_wire, "initial", jwks_encoding.encode(&encoded, &key.public_key.toBytes()));
-    const next = try jwks_response(&next_wire, "next", jwks_encoding.encode(&encoded, &replacement.public_key.toBytes()));
+    var next_wire: [2304]u8 = undefined;
+    const untagged = "{\"kty\":\"RSA\",\"kid\":\"RS384\",\"e\":\"AQAB\",\"n\":\"" ++ vectors.rs384_n ++ "\"}";
+    const first = try jwks_response(&first_wire, "initial", jwks_encoding.encode(&encoded, &key.public_key.toBytes()), untagged);
+    const next = try jwks_response(&next_wire, "next", jwks_encoding.encode(&encoded, &replacement.public_key.toBytes()), vectors.jwks_members);
     var token_buffer: [256]u8 = undefined;
     var next_buffer: [256]u8 = undefined;
     const token = try jwks_token(&token_buffer, key, "initial");
@@ -1489,7 +1491,24 @@ test "JWKS loopback verifies authority, replaces keys, and expires after a faile
 
     var storage: jwt.Storage = undefined;
     const options: jwt.jwks.VerifyOptions = .{ .algorithms = &.{.eddsa}, .storage = &storage, .policy = .{ .now = 100 } };
-    for ([_][]const u8{ token, next_token }) |current| {
+    for ([_][]const u8{ token, next_token }, 0..) |current, index| {
+        if (index == 1) {
+            // A miss signals the timer immediately, without starting a fetch.
+            try std.testing.expect(!cache.refresh_requested);
+            const gate = cache.fetch_after;
+            const fetching = cache.connection.is_active();
+            try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, current, options));
+            try std.testing.expect(cache.refresh_requested);
+            for (0..32) |_| try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, current, options));
+            try std.testing.expectEqual(gate, cache.fetch_after);
+            try std.testing.expectEqual(fetching, cache.connection.is_active());
+            // The same RSA key needs an explicit RS384 binding in the new set.
+            try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, vectors.rs384_token, .{
+                .algorithms = &.{.rs384},
+                .storage = &storage,
+                .policy = .{ .now = 100 },
+            }));
+        }
         const deadline = scheduler.current_time_ms() + 2000;
         while (true) {
             if (cache.verify(jwt.Claims, current, options)) |claims| {
@@ -1504,6 +1523,15 @@ test "JWKS loopback verifies authority, replaces keys, and expires after a faile
         }
     }
     try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, token, options));
+    for (vectors.tokens) |signed| {
+        try std.testing.expectError(error.AlgorithmNotAllowed, cache.verify(jwt.Claims, signed, options));
+        const claims = try cache.verify(jwt.Claims, signed, .{
+            .algorithms = &.{ .rs384, .rs512, .es384 },
+            .storage = &storage,
+            .policy = .{ .now = 100 },
+        });
+        try std.testing.expectEqualStrings("fixture", claims.sub.?);
+    }
     const expires_at = cache.expires_at;
     while (scheduler.current_time_ms() < expires_at) try loop.xev_loop.run(.once);
     try std.testing.expectError(error.KeyNotFound, cache.verify(jwt.Claims, next_token, options));
@@ -1530,7 +1558,7 @@ test "JWKS-backed auth route admits a verified bearer token over loopback" {
     var encoded: [jwks_encoding.calcSize(32)]u8 = undefined;
     const x = jwks_encoding.encode(&encoded, &key.public_key.toBytes());
     var wire: [1024]u8 = undefined;
-    const response = try jwks_response(&wire, "remote", x);
+    const response = try jwks_response(&wire, "remote", x, "");
     var token_buffer: [320]u8 = undefined;
     const prefix = "Bearer ";
     @memcpy(token_buffer[0..prefix.len], prefix);

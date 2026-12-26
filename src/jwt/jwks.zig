@@ -237,20 +237,29 @@ fn allows_verify(ops: []const []const u8) bool {
     return false;
 }
 
+/// Binds one issuer-selected hash to the decoded RSA public parameters.
+const PrepareRsa = *const fn ([]const u8, []const u8) error{InvalidKey}!jwt.KeyMaterial;
+
 fn prepare(key: Jwk) !?jwt.KeyMaterial {
-    if (std.mem.eql(u8, key.kty, "RSA") and matches(key.alg, "RS256")) {
+    if (std.mem.eql(u8, key.kty, "RSA")) {
+        // An untagged RSA key retains its original RS256-only policy.
+        const alg = if (key.alg) |name| jwt.parse_algorithm(name) orelse return null else jwt.Algorithm.rs256;
+        const bind: PrepareRsa = switch (alg) {
+            .rs256 => jwt.rs256_key,
+            .rs384 => jwt.rs384_key,
+            .rs512 => jwt.rs512_key,
+            else => return null,
+        };
         var n: [512]u8 = undefined;
         var e: [8]u8 = undefined;
-        const modulus = try decode(key.n, &n);
-        const exponent = try decode(key.e, &e);
-        if (modulus[0] == 0 or exponent[0] == 0) return error.InvalidKey;
-        return try jwt.rs256_key(modulus, exponent);
+        return try bind(try decode(key.n, &n), try decode(key.e, &e));
     }
-    if (std.mem.eql(u8, key.kty, "EC") and matches(key.alg, "ES256") and matches_required(key.crv, "P-256")) {
-        var sec1: [65]u8 = undefined;
-        sec1[0] = 4;
-        if ((try decode(key.x, sec1[1..33])).len != 32 or (try decode(key.y, sec1[33..65])).len != 32) return error.InvalidKey;
-        return try jwt.es256_key(&sec1);
+    if (std.mem.eql(u8, key.kty, "EC")) {
+        if (matches(key.alg, "ES256") and matches_required(key.crv, "P-256"))
+            return try jwt.es256_key(&try ec_point(32, key));
+        if (matches(key.alg, "ES384") and matches_required(key.crv, "P-384"))
+            return try jwt.es384_key(&try ec_point(48, key));
+        return null;
     }
     if (std.mem.eql(u8, key.kty, "OKP") and matches(key.alg, "EdDSA") and matches_required(key.crv, "Ed25519")) {
         var bytes: [32]u8 = undefined;
@@ -258,6 +267,14 @@ fn prepare(key: Jwk) !?jwt.KeyMaterial {
         return try jwt.ed25519_key(bytes);
     }
     return null;
+}
+
+fn ec_point(comptime width: usize, key: Jwk) ![1 + 2 * width]u8 {
+    var sec1: [1 + 2 * width]u8 = undefined;
+    sec1[0] = 4;
+    if ((try decode(key.x, sec1[1..][0..width])).len != width or
+        (try decode(key.y, sec1[1 + width ..])).len != width) return error.InvalidKey;
+    return sec1;
 }
 
 fn matches(field: ?[]const u8, expected: []const u8) bool {
