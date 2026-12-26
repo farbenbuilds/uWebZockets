@@ -262,3 +262,38 @@ test "WebSocket drain preserves an early RFC 8441 END_STREAM through flow and qu
     try std.testing.expect(streams.find(1) == null and streams.find(3) != null);
     try std.testing.expectEqual(1, fixture.closes);
 }
+
+test "WebSocket drain accepts an RFC 8441 peer Close while WINDOW_UPDATE is blocked" {
+    var fixture = Fixture{};
+    var storage = Http2Storage{};
+    const index = try init_tunnel(&fixture, &storage);
+    const conn = &fixture.conn;
+    const streams = &conn.h2.connection.streams;
+    const callbacks = conn.http2_callbacks();
+    streams.send_windows[index] = 4;
+    conn.write_len = 90;
+    support.tcp.drain_connection(conn);
+    try std.testing.expectEqual(120, conn.write_len);
+    try std.testing.expectEqualStrings(tunnel_close, fixture.queue[107..120]);
+    try conn.h2.receive(tunnel_ack, callbacks);
+    try std.testing.expect(conn.ws.close_received);
+    try std.testing.expect(conn.h2.pending_stream_end[index]);
+    try std.testing.expectEqual(.half_closed_remote, streams.states[index]);
+    const remaining: i64 = 65_535 - peer_close.len;
+    try std.testing.expectEqual(remaining, conn.h2.connection.connection_receive_window);
+    try std.testing.expectEqual(remaining, streams.receive_windows[index]);
+    try std.testing.expectEqual(120, conn.write_len);
+
+    conn.write_len = 0;
+    try conn.h2.flush_pending(callbacks);
+    try conn.h2.flush_pending(callbacks);
+    const update = "\x00\x00\x04\x08\x00\x00\x00\x00\x00\x00\x00\x00\x08";
+    try std.testing.expectEqualStrings(update ++ tunnel_end, fixture.queue[0..conn.write_len]);
+    try std.testing.expectEqual(65_535, conn.h2.connection.connection_receive_window);
+    try std.testing.expectEqual(1, fixture.closes);
+    try std.testing.expect(!conn.ws.initialized and !conn.closing and !conn.close_when_drained);
+    try std.testing.expect(streams.find(1) == null and streams.find(3) != null);
+    try std.testing.expect(!conn.h2.drain_complete());
+    try conn.h2.reset_stream(3, .cancel, callbacks);
+    try std.testing.expect(conn.h2.drain_complete());
+}

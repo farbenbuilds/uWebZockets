@@ -196,8 +196,8 @@ pub fn server_session(comptime max_streams: usize) type {
         pending_resets: [max_streams]PendingReset = undefined,
         pending_reset_head: usize = 0,
         pending_reset_count: usize = 0,
-        // Discarded DATA and profile DATA share the connection window. Its
-        // unreturned credit bounds this sum until WINDOW_UPDATE is accepted.
+        // Unreturned connection credit bounds this sum until WINDOW_UPDATE
+        // is accepted, including discarded and padded DATA.
         pending_connection_credit: u32 = 0,
 
         header_block_length: usize = 0,
@@ -500,8 +500,10 @@ pub fn server_session(comptime max_streams: usize) type {
                 };
             }
             if (!try self.flush_pending_resets(callbacks)) return;
-            if (!try self.flush_receive_credit(callbacks)) return;
+            if (!try self.flush_connection_credit(callbacks)) return;
             for (0..max_streams) |index| {
+                if (self.streaming_pending_credits[index] != 0 and
+                    !try self.flush_stream_credit(@intCast(index), callbacks)) return;
                 if (!self.pending_response_active[index] and
                     !self.pending_stream_end[index]) continue;
                 try self.flush_pending_stream(@intCast(index), callbacks);
@@ -697,7 +699,11 @@ pub fn server_session(comptime max_streams: usize) type {
 
             const event = self.connection.receive_frame(frame) catch |err| {
                 try self.handle_frame_error(header.stream_id, err, callbacks);
-                if (err == error.StreamFlowControlError and header.frame_type == @backingInt(connection_module.FrameType.data)) {
+                // Both stream errors debit the connection window before the
+                // frame is rejected (RFC 9113 section 6.9).
+                if (header.frame_type == @backingInt(connection_module.FrameType.data) and
+                    (err == error.StreamFlowControlError or err == error.StreamClosed))
+                {
                     try self.acknowledge_rejected_data(header.payload_length, callbacks);
                 }
                 return;
@@ -1158,6 +1164,7 @@ pub fn server_session(comptime max_streams: usize) type {
             const stream_id = self.connection.streams.stream_ids[index];
             if (!self.headers_ready[index] or (self.dispatched[index] and self.requests[index].protocol.len == 0)) {
                 try self.send_reset(stream_id, .protocol_error, callbacks);
+                try self.acknowledge_rejected_data(flow_length, callbacks);
                 return;
             }
             if (self.profile_active(index)) {
@@ -1165,19 +1172,17 @@ pub fn server_session(comptime max_streams: usize) type {
                 return;
             }
 
-            const increment = if (self.streaming[index])
-                try self.connection.restore_connection_receive_credit(flow_length)
-            else
-                try self.connection.restore_receive_credit(index, flow_length);
-            if (increment != 0) {
-                try self.send_window_update(0, increment, callbacks);
-                if (self.streaming[index]) {
-                    const pending = self.streaming_pending_credits[index];
-                    self.streaming_pending_credits[index] = std.math.add(u32, pending, increment) catch
-                        return error.StreamWindowOverflow;
-                } else {
-                    try self.send_window_update(stream_id, increment, callbacks);
-                }
+            // RFC 9113 section 6.9.1 accounts for the two windows separately.
+            // A full write ring must not prevent delivery of an RFC 8441 Close.
+            self.pending_connection_credit += flow_length;
+            self.streaming_pending_credits[index] = std.math.add(
+                u32,
+                self.streaming_pending_credits[index],
+                flow_length,
+            ) catch return error.StreamWindowOverflow;
+            const connection_ready = try self.flush_connection_credit(callbacks);
+            if (connection_ready and !self.streaming[index]) {
+                _ = try self.flush_stream_credit(index, callbacks);
             }
             if (self.dispatched[index] and self.requests[index].protocol.len > 0) {
                 const ws_data_fn = callbacks.ws_data_fn orelse {
@@ -1240,7 +1245,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     if (event.end_stream) self.streaming_end_pending[index] = true;
                     return;
                 }
-                try self.flush_stream_credit(index, callbacks);
+                if (connection_ready) _ = try self.flush_stream_credit(index, callbacks);
                 if (event.end_stream) try self.finish_remote(index, stream_id, callbacks);
                 return;
             }
@@ -1271,15 +1276,23 @@ pub fn server_session(comptime max_streams: usize) type {
             }
         }
 
-        fn flush_stream_credit(self: *Self, index: u16, callbacks: Callbacks) !void {
+        fn flush_stream_credit(self: *Self, index: u16, callbacks: Callbacks) !bool {
             const credit = self.streaming_pending_credits[index];
-            if (credit == 0) return;
+            if (credit == 0) return true;
+            // A paused body sink has not released its retained suffix yet.
+            // Profiles separately count only accepted bytes.
+            if (self.streaming[index] and self.streaming_paused[index]) return true;
             const stream_id = self.connection.streams.stream_ids[index];
-            if (stream_id != 0) {
-                try self.send_window_update(stream_id, credit, callbacks);
+            const state = self.connection.streams.states[index];
+            if (stream_id != 0 and (state == .open or state == .half_closed_local)) {
+                self.send_window_update(stream_id, credit, callbacks) catch |err| {
+                    if (err == error.WouldBlock) return false;
+                    return err;
+                };
                 try self.connection.restore_stream_receive_credit(index, credit);
             }
             self.streaming_pending_credits[index] = 0;
+            return true;
         }
 
         /// Retries retained DATA after an application pause.
@@ -1313,7 +1326,9 @@ pub fn server_session(comptime max_streams: usize) type {
                 if (result.paused) return;
             }
             self.streaming_paused[index] = false;
-            try self.flush_stream_credit(index, callbacks);
+            if (try self.flush_connection_credit(callbacks)) {
+                _ = try self.flush_stream_credit(index, callbacks);
+            }
             if (self.streaming_end_pending[index]) {
                 self.streaming_end_pending[index] = false;
                 _ = try chunk_fn(callbacks.context, stream_id, "", true);
@@ -2032,32 +2047,25 @@ pub fn server_session(comptime max_streams: usize) type {
             return binding.data(self.profile_call(index), bytes, end_stream);
         }
 
-        fn flush_receive_credit(self: *Self, callbacks: Callbacks) !bool {
+        fn flush_connection_credit(self: *Self, callbacks: Callbacks) !bool {
             const connection_credit = self.pending_connection_credit;
-            if (connection_credit != 0) {
-                self.send_window_update(0, connection_credit, callbacks) catch |err| {
-                    if (err == error.WouldBlock) return false;
-                    return err;
-                };
-                _ = try self.connection.restore_connection_receive_credit(connection_credit);
-                self.pending_connection_credit = 0;
-            }
+            if (connection_credit == 0) return true;
+            self.send_window_update(0, connection_credit, callbacks) catch |err| {
+                if (err == error.WouldBlock) return false;
+                return err;
+            };
+            _ = try self.connection.restore_connection_receive_credit(connection_credit);
+            self.pending_connection_credit = 0;
+            return true;
+        }
+
+        fn flush_receive_credit(self: *Self, callbacks: Callbacks) !bool {
+            if (!try self.flush_connection_credit(callbacks)) return false;
             const runtime = self.profile_runtime orelse return true;
             if (runtime.callbacks == null) return true;
             for (runtime.slots, 0..) |slot, index| {
                 if (slot.id == 0 or !self.connection.streams.active[index]) continue;
-                const credit = self.streaming_pending_credits[index];
-                if (credit == 0) continue;
-                if (self.connection.streams.states[index] == .half_closed_remote) {
-                    self.streaming_pending_credits[index] = 0;
-                    continue;
-                }
-                self.send_window_update(slot.id, credit, callbacks) catch |err| {
-                    if (err == error.WouldBlock) return false;
-                    return err;
-                };
-                try self.connection.restore_stream_receive_credit(@intCast(index), credit);
-                self.streaming_pending_credits[index] = 0;
+                if (!try self.flush_stream_credit(@intCast(index), callbacks)) return false;
             }
             return true;
         }
