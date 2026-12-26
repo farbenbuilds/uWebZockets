@@ -369,11 +369,23 @@ bucket array, including one restored from a previous snapshot. For direct
 use, `RateLimitBucket.consume` keeps fractional credit in the 32-byte
 bucket. The older `rate_limit_step` interface carries whole nanoseconds.
 
-`try app.catch_shutdown_signals();` installs a process-wide SIGINT/SIGTERM
-watcher (Windows console control on Windows) that drains the server through the
-normal shutdown path; clusters use `Cluster.catch_shutdown_signals()`.
-[http](https://github.com/farbenbuilds/uWebZockets/wiki/http#middleware) and
-[api](https://github.com/farbenbuilds/uWebZockets/wiki/api#graceful-shutdown-signals) cover both.
+`try app.catch_shutdown_signals();` installs the process-wide SIGINT/SIGTERM
+watcher or Windows console handler. Clusters use `Cluster.catch_shutdown_signals()`.
+The running worker stops accepting, finishes the current HTTP/1.1 response,
+sends HTTP/2 GOAWAY and waits for WebSocket Close 1001 handshakes. The
+default TCP grace period is five seconds. Set `with_drain_grace_ms(ms)`
+on the builder, or use zero for immediate teardown. Cross-thread callers
+use `app.request_shutdown()`.
+
+On Linux, `try app.listen_systemd(init.environ_map);` takes over one to
+four listening TCP sockets. The service manager keeps its copies across
+worker exits. For a dedicated pair of processes, both can instead call
+`try app.listen_rolling("127.0.0.1", 3000);`. New flows go to the second
+listener as soon as it listens. Check that it serves requests before
+signaling the older process. Keep the pair separate from cluster listeners.
+See the [rolling example](examples/rolling_server.zig),
+[shutdown contract](docs/adr/0027-graceful-drain.md) and
+[API guide](https://github.com/farbenbuilds/uWebZockets/wiki/api#graceful-shutdown-signals).
 
 ## Terminal development log
 

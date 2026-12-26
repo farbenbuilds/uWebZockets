@@ -123,7 +123,9 @@ uWebZockets/
 │   ├── c_api.zig             # exported C ABI facade (handlers in c_api/)
 │   ├── client/               # bounded HTTP/1.1 client (request builder, parser, transport)
 │   ├── core/                 # libxev I/O plus transport-neutral protocol core
+│   │   ├── activation.zig    # Linux socket activation and rolling listener selection
 │   │   ├── affinity.zig      # physical-core selection and thread pinning
+│   │   ├── drain.zig         # pure graceful shutdown deadline transitions
 │   │   ├── ktls.zig          # Linux kTLS and zero-copy file transfer
 │   │   ├── signal.zig        # graceful-shutdown signal watcher
 │   │   └── udp.zig           # completion-owned UDP/QUIC transport
@@ -302,7 +304,7 @@ Storage lives entirely in the `client(N)` slab; the plaintext steady state
 allocates nothing, and a TLS fetch allocates its session once per connection.
 A terminal loop failure abandons in-flight slots so `deinit` stays valid.
 
-## Shutdown signals
+## Shutdown signals and listener takeover
 
 `src/core/signal.zig` installs a process-wide graceful-shutdown watcher. On
 POSIX a self-pipe is written by an async-signal-safe handler and watched through
@@ -311,7 +313,21 @@ wakes the loop through a libxev async. The self-pipe write descriptor and the
 Windows handler state are documented OS singletons, since signal handlers
 cannot capture context. `App.catch_shutdown_signals` and
 `Cluster.catch_shutdown_signals` bridge the watcher into the normal shutdown
-path.
+path. `App.request_shutdown` wakes the owning loop from another thread.
+
+`src/core/drain.zig` computes a single monotonic grace window per running
+TCP worker. The worker stops listeners before draining its active pool.
+Parked responses and timers stay live until the worker is quiet or the
+deadline expires. The HTTP/1 writer filters persistence fields on drain.
+HTTP/2 freezes admission, retries GOAWAY and retains up to eight blocked
+acknowledgements. WebSockets retain pending control state through peer
+Close. Each loop waits for outstanding cancellation callbacks before
+returning storage to the pool.
+
+`src/core/activation.zig` validates Linux service-manager descriptors and
+installs the two-worker selector for `App.listen_rolling`. Cluster mode
+continues to distribute new connections across its workers. See
+[ADR 0027](docs/adr/0027-graceful-drain.md) for limits and failure behavior.
 
 ## JSON-RPC
 

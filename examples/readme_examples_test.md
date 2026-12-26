@@ -265,6 +265,22 @@ zig build custom_builder -Doptimize=safe
 head -c 52428801 /dev/zero | curl -i -X POST http://127.0.0.1:3001/upload --data-binary @-
 ```
 
+## Linux rolling restart
+
+Build the [worker](rolling_server.zig) and exercise two consecutive
+replacements on ephemeral loopback ports.
+
+```sh
+zig build rolling-example
+python3 -B scripts/check_rolling_restart.py zig-out/bin/rolling_server
+```
+
+The test uses overlapping `SO_REUSEPORT` listeners and manager-owned
+`LISTEN_FDS` sockets. It sends SIGINT and SIGTERM under load and checks
+preconnected clients, uploads, HTTP/2 GOAWAY, WebSocket Close 1001,
+TLS shutdown and forced close after the grace period. See
+[ADR 0027](../docs/adr/0027-graceful-drain.md) for the deployment limits.
+
 ## Shared-nothing cluster
 
 Start four workers that share one port through `SO_REUSEPORT`, each with its

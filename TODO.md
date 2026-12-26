@@ -2,8 +2,8 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Section 14 tracks the 2.8.0 implementation. See Section 19 for the
-> release checklist and Section 15 for the next milestone.
+> Section 15 tracks the 2.9.0 implementation. See Section 19 for the
+> release checklist and Section 16 for the next reliability program.
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
 > target, to decide what is open.
@@ -2880,37 +2880,47 @@ exercise TLS, partial success, throttling, retry limits and shutdown.
 
 **Objective:** zero-downtime restarts and robust cross-platform execution.
 
+The 2.9.0 branch implements the worker drain and Linux takeover contracts in
+[ADR 0027](docs/adr/0027-graceful-drain.md). The evidence below covers healthy
+overlap within the configured queue, connection and time limits.
+
 ### Task A-1: Windows accept lifecycle (carry-over from v1.9.0 M4)
 
-**Note:** the canonical plan moved to v1.9.0 M4. Keep this item only if M4 is
-re-declared open. Do not implement two different accept fixes.
-
-- Resolve `AcceptEx` completion context recycling so accepted sockets bind to
-  the worker IOCP port without handle leaks.
-- Run the full unit and integration suites natively on `windows-latest`.
+M4-1 closed `AcceptEx` context recycling in the
+[maintained libxev fork](docs/dependency_forks.md). The
+[native Windows suite and SQL IOCP job](https://github.com/farbenbuilds/uWebZockets/actions/runs/51973890683)
+passed on ancestor `b9d68d8`. The [Windows workflow](.github/workflows/windows.yml)
+uses `windows-2025` and remains the native gate for the 2.9.0 candidate.
 
 ### Task A-2: Windows queued-completion cancellation on close (carry-over from v1.9.0 M4)
 
-**Note:** the canonical plan moved to v1.9.0 M4-2.
-
-- Cancel and drain pending `WSARecv`/`WSASend` with `CancelIoEx`, and release
-  every slot whose callback will never fire, before closing the socket.
+M4-2 closed the queued completion lifecycle. The
+[IOCP regressions](tests/core-test/iocp_tests.zig) now also queue `WSARecv`
+and `WSASend` together, close before the loop runs and reacquire the slot
+only after the target and cancellation completions have retired.
 
 ### Task A-3: Graceful drain state machine (`src/core/drain.zig`)
 
-- On `SIGINT`/`SIGTERM`:
-  1. Close listener sockets so the kernel stops routing new connections.
-  2. Emit `Connection: close` on active HTTP/1.1 connections.
-  3. Emit HTTP/2 `GOAWAY` with the last processed stream ID.
-  4. Emit WebSocket close frames with code 1001 and await handshakes.
-  5. Enforce a configurable drain grace period (for example 5 s) before
-     abortive termination.
+- [x] Stop listeners on SIGINT, SIGTERM or a worker shutdown request.
+- [x] Finish active HTTP/1.1 responses with `Connection: close` where
+      headers remain mutable. [Worker tests](tests/core-test/drain_tests.zig)
+- [x] Emit HTTP/2 GOAWAY with the last admitted stream ID and drain earlier
+      streams. [Backpressure tests](tests/http2-test/drain_tests.zig)
+- [x] Send WebSocket Close 1001 and wait for the peer, including HTTP/2
+      tunnels. [Handshake tests](tests/ws-test/drain_tests.zig)
+- [x] Enforce one monotonic grace deadline per worker. The default is
+      five seconds and `with_drain_grace_ms(0)` requests immediate close.
 
 ### Task A-4: `SO_REUSEPORT` and `systemd` socket activation takeover
 
-- Support Linux socket takeover and `LISTEN_FDS` so a new binary binds before
-  the old instance drains.
-- Verify zero dropped connections during rolling deployment.
+- [x] `listen_rolling` selects the replacement in a dedicated Linux pair.
+      `listen_systemd` adopts the validated manager-owned listener set.
+      [Activation tests](tests/core-test/activation_tests.zig)
+- [x] The [rolling process gate](scripts/check_rolling_restart.py) checks
+      216 overlapping requests per mode, eight preconnected clients,
+      24 uploads, two HTTP/2 streams and 16 WebSockets without retries.
+      Both modes passed on Linux io_uring and epoll. The gate also checks
+      a third generation, TLS, graceful Close and an unresponsive peer.
 
 ---
 
@@ -3888,11 +3898,12 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This inventory reflects the 2.8.0 implementation. Extend the existing module where
+This inventory reflects the 2.9.0 implementation. Extend the existing module where
 it already owns the behavior.
 
 | Capability | Current state | Public name today | New module or change |
 | --- | --- | --- | --- |
+| Graceful shutdown and Linux takeover | Worker deadline and inherited or rolling TCP listeners | `App.listen_rolling`, `App.listen_systemd` | Keep the worker lifecycle in `App` |
 | HTTP conditional GET / ETag | Implemented in `src/http/cache.zig` | `uz.cache` | Keep; do not reuse the name for the new cache |
 | Cookies | RFC 6265 parsing and HMAC signing in `src/http/cookie.zig` | `uz.cookie` | Build `uz.sessions` on top |
 | Auth middleware | Basic/Bearer, CORS, security headers, rate limit in `src/http/middleware.zig` | `uz.middleware` | Extract only when it reduces complexity |
@@ -7465,12 +7476,12 @@ migrated Autobahn verification while preserving the 517-case baseline.
 
 ### v2.9.0 checklist (High Availability and Multi-OS)
 
-- [ ] Windows carry-over tasks (A-1, A-2) are closed or confirmed already
+- [x] Windows carry-over tasks (A-1, A-2) are closed or confirmed already
       closed by v1.9.0 M4.
-- [ ] Graceful drain (A-3) emits `GOAWAY` and WebSocket 1001 cleanly under
+- [x] Graceful drain (A-3) emits `GOAWAY` and WebSocket 1001 cleanly under
       load.
-- [ ] Zero-downtime socket handoff (A-4) verified with `SO_REUSEPORT` and
-      `systemd` socket activation.
+- [x] Socket handoff (A-4) completes the [rolling test](scripts/check_rolling_restart.py)
+      without dropped connections using `SO_REUSEPORT` and `systemd` activation.
 
 ### v2.10.0 provisional checklist (`uz.s3`)
 
