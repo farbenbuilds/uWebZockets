@@ -134,8 +134,13 @@ different systems into one ratio.
 
 ## Reproduction
 
+Use the same pinned `h2load` as the matrix workflow so that successful
+requests and HTTP status counts cover the same measurement window.
+
 ```sh
 # In the checkout under test, inside the pinned Nix shell:
+generator=$(nix build --impure --no-link --print-out-paths --expr '(import ./scripts/h2_load/default.nix).out')
+export PATH="$generator/bin:$PATH"
 zig build -Doptimize=fast
 
 export SSL_CERT_FILE=/path/to/local-ca.pem
@@ -148,7 +153,7 @@ scripts/benchmark_h2_tls.sh tls_cluster ./zig-out/bin/tls_cluster \
     /tmp/h2-results https://127.0.0.1:8443/
 ```
 
-On macOS, use Zig 0.17.1, `h2load` from nghttp2 1.69.0 or newer, `curl`,
+On macOS, use Zig 0.17.1, the pinned `h2load`, `curl`,
 `lsof`, and a local CA-signed PEM certificate with `SSL_CERT_FILE` set to that
 CA. On Linux, provide `ss` (iproute2) or `lsof` so the runner can verify the
 listener owner. The runner records the native backend and available CPU
@@ -180,6 +185,19 @@ runner refuses an unknown backend, writes the per-cohort medians to
 the final shutdown scan, and keeps platform-specific CPU observations in the
 schema-version-2 sampler TSV.
 
+To run the two cluster modes back to back on one host, set `SSL_CERT_FILE`,
+`UWZ_TLS_CERT`, and `UWZ_TLS_KEY`, then use a fresh output directory.
+
+```sh
+sh scripts/benchmark_h2_clusters.sh ./zig-out/bin/tls_cluster /tmp/h2-cluster-results
+```
+
+The wrapper uses four workers by default and records the server binary hash
+and both fork pins. For a development build using local fork commits, pass
+their full hashes in `UWZ_LIBXEV_REVISION` and `UWZ_LSQUIC_REVISION`.
+Each mode has its own transcript, raw measurements, and status. A failed
+mode makes the command exit nonzero after the other mode has run.
+
 ## Paired matrix evidence
 
 After integrating the timer and libxev changes, manually dispatch the
@@ -195,8 +213,10 @@ output path outside the checkout. The wrapper generates a temporary local CA
 and leaf for loopback and removes the private keys on exit.
 
 ```sh
+generator=$(nix build --impure --no-link --print-out-paths --expr '(import ./scripts/h2_load/default.nix).out')
+export PATH="$generator/bin:$PATH"
 nix develop "path:." -c nix shell --no-update-lock-file --inputs-from "path:." \
-  nixpkgs#nghttp2 nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
+  nixpkgs#curl nixpkgs#openssl nixpkgs#python3 \
   -c sh scripts/run_h2_matrix.sh /tmp/h2-pair
 ```
 
@@ -223,6 +243,14 @@ convention gate, rejects archives and unarchived `.txt`, `.log`, `.tsv`, or
 manifest, and verifies the manifest.
 
 ## Current status
+
+The [validated Linux pair](results/h2_tls_scaling_v1/2026_12_13/README.md)
+completed all 60 samples. The [earlier Linux preview](results/h2_tls_scaling_v1/2026_12_03/README.md)
+used local fork revisions and a different load generator. Keep those results
+separate. The [macOS cohort](../TODO.md#1118-m5--full-h2tls-matrix-and-macos-harness)
+remains incomplete.
+
+### Historical 1.9.0 measurements
 
 The contract, runner, and controls ship with the 1.8.9 declared-limits work.
 The 1.9.0 characterization ran the full 64-2,048 connection sweep on a shared

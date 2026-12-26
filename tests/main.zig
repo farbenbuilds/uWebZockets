@@ -40,6 +40,8 @@ comptime {
     _ = @import("quic-test/file_stream_http3_tests.zig");
     _ = @import("http-test/static_files_tests.zig");
     _ = @import("http-test/static_sidecar_tests.zig");
+    _ = @import("http-test/sse_state_tests.zig");
+    _ = @import("http-test/sse_integration_tests.zig");
     _ = @import("http-test/streaming_request_tests.zig");
     _ = @import("http-test/request_body_tests.zig");
     _ = @import("http-test/request_body_response_tests.zig");

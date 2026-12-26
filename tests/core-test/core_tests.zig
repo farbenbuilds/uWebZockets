@@ -146,6 +146,52 @@ test "core: timer scheduler fires one wheel deadline and drains" {
     try event_loop.xev_loop.run(.until_done);
 }
 
+test "core: scheduler failure prevents later timer arms" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+
+    scheduler.active = true;
+    scheduler.record_tick_error(error.Unexpected);
+    try std.testing.expect(scheduler.failed);
+    try std.testing.expect(!scheduler.active);
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 60_000, &fired, mark_fired);
+    const armed_on_schedule = scheduler.active;
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+    scheduler.start(&event_loop);
+    const armed_on_restart = scheduler.active;
+    try std.testing.expect(scheduler.cancel(&node));
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+
+    try std.testing.expect(!armed_on_schedule);
+    try std.testing.expect(!armed_on_restart);
+    try std.testing.expect(!fired);
+}
+
+test "core: canceled scheduler tick can be started again" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+    scheduler.active = true;
+    scheduler.record_tick_error(error.Canceled);
+    try std.testing.expect(!scheduler.failed);
+    try std.testing.expect(!scheduler.active);
+
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 1, &fired, mark_fired);
+    try loop.run(&event_loop);
+    try std.testing.expect(fired);
+}
+
 // Linux timer arms use the loop's cached timespec. Freeze both clocks so
 // the scheduler cannot hide a missing carry by arming early.
 fn boundary_now(data: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {

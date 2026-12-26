@@ -350,7 +350,7 @@ normal shutdown path; clusters use `Cluster.catch_shutdown_signals()`.
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.5.5  ready in
+summary before the first accepting listener: `µWebZockets v2.6.0  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
@@ -521,7 +521,7 @@ in the repository so offline checkouts and gates retain the contract.
   runtime and sanitizer matrix and cross-compiles the ARM64 macOS test graph in
   branch and matching release-tag checks. Intel macOS cross-compiles on demand.
   Pull requests and matching release tags also run the
-  [native macOS suite](.github/workflows/macos.yml) on `macos-latest`.
+  [native macOS suite](.github/workflows/macos.yml) on `macos-latest` and `macos-15-intel`.
 - Native Windows coverage: `x86_64-windows-gnu` now has compile gates plus a
   `windows-2025` runtime job. The 1.9.0 accept and queued-close fixes are
   recorded in

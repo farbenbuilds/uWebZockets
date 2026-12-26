@@ -11,6 +11,7 @@ const PubSubEngine = @import("../ws/pubsub.zig").PubSubEngine;
 const deflate = @import("../ws/deflate.zig");
 const DeflateContext = deflate.Context;
 const HttpCompressionPool = @import("../http/compression_pool.zig").Pool;
+const sse = @import("../http/sse.zig");
 const ClientAuthConfig = @import("../crypto/tls.zig").ClientAuthConfig;
 const TlsContext = @import("../crypto/tls.zig").TlsContext;
 const quic = @import("../quic/engine.zig");
@@ -114,17 +115,6 @@ pub fn init_http3_ephemeral_in_place(comptime AppType: type, instance: *AppType,
     try init_in_place(AppType, instance, io);
     errdefer instance.deinit();
     try instance.enable_http3_ephemeral();
-}
-
-/// Releases any configured App after its loop and all borrowers have drained.
-/// A prior scheduler failure affects shutdown health, not storage ownership.
-pub fn deinit_checked(comptime AppType: type, self: *AppType) !void {
-    if (self.deinitialized) return;
-    if (self.running) return error.ApplicationAlreadyRunning;
-    self.begin_shutdown();
-    try self.drive_shutdown();
-    try self.verify_drain();
-    self.release_resources();
 }
 
 /// Returns the default fixed-capacity application type.
@@ -241,6 +231,7 @@ pub fn configured_app_with_route_params(
         pending_ready_count: usize = 0,
         loop: core_loop.Loop,
         pool: Pool,
+        sse_pool: sse.Pool,
         // One contiguous startup slab backs the pool, request, message, queue,
         // and router regions so deinit releases exactly one allocation.
         slab: []u8,
@@ -468,6 +459,10 @@ pub fn configured_app_with_route_params(
                 .worker_config = config,
                 .loop = loop,
                 .pool = pool,
+                .sse_pool = if (config.max_sse_sessions > 0)
+                    sse.Pool.from_storage(layout.sse_slots, layout.sse_bytes, config.sse_pending_bytes)
+                else
+                    .{},
                 .slab = slab,
                 .slab_allocator = allocator,
                 .slab_allocation_size = std.mem.absorbSentinel(memory).len,
@@ -660,7 +655,7 @@ pub fn configured_app_with_route_params(
 
         /// Releases all application resources after shutdown has drained completions.
         pub fn deinit(self: *Self) void {
-            deinit_checked(Self, self) catch |err| switch (err) {
+            self.deinit_checked() catch |err| switch (err) {
                 error.ApplicationAlreadyRunning => std.debug.panic(
                     "cannot deinitialize an application from its event loop",
                     .{},
@@ -668,6 +663,17 @@ pub fn configured_app_with_route_params(
                 // Returning earlier would leave kernel completions pointing at freed storage.
                 else => std.debug.panic("application shutdown failed: {}", .{err}),
             };
+        }
+
+        /// Releases the drained application. The caller retains ownership on error.
+        /// A prior scheduler failure affects shutdown health, not storage ownership.
+        pub fn deinit_checked(self: *Self) !void {
+            if (self.deinitialized) return;
+            if (self.running) return error.ApplicationAlreadyRunning;
+            self.begin_shutdown();
+            try self.drive_shutdown();
+            try self.verify_drain();
+            self.release_resources();
         }
 
         fn release_resources(self: *Self) void {
@@ -894,7 +900,7 @@ pub fn configured_app_with_route_params(
         }
 
         fn verify_core_shutdown(self: *const Self) !void {
-            if (self.pool.count_active() != 0) return error.ShutdownIncomplete;
+            if (self.pool.count_active() != 0 or self.sse_pool.active_count() != 0) return error.ShutdownIncomplete;
             if (self.scheduler) |*scheduler| {
                 if (scheduler.active) return error.ShutdownIncomplete;
             }
@@ -1758,6 +1764,7 @@ pub fn configured_app_with_route_params(
             // Phase 3: publish state, then arm accepts for the whole set.
             self.listener_count = bound;
             self.routes_locked = true;
+            self.router.sse_pool = if (self.worker_config.max_sse_sessions > 0) &self.sse_pool else null;
             self.scheduler = scheduler;
             for (self.listeners[0..bound]) |*server| {
                 core_tcp.accept_start(server, &self.loop);

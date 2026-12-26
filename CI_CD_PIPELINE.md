@@ -13,12 +13,14 @@ it is not a proof that all memory or security defects are absent.
 | `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
 | `windows.yml` | pull requests, manual, reusable from matching release tags | — | Native `windows-2025` safe compilation, fast static-library build, and full runtime suite |
-| `macos.yml` | pull requests, manual, reusable from matching release tags | — | Full native runtime suite on `macos-latest` |
+| `macos.yml` | pull requests, manual, reusable from Test and matching release tags | — | Full native runtime suite on `macos-latest` and `macos-15-intel` |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
 | `http3_compliance.yml` | pushes and pull requests to `main`, manual | `HTTP3 Compliance` | curl/ngtcp2 and aioquic HTTP/3 interoperability |
 | `benchmark.yml` | pull requests to `main`, nightly, manual | `Benchmarking` | HTTP throughput regression |
+| `h2_matrix.yml` | manual | — | Validate paired plaintext and TLS cohorts on Linux and macOS |
+| `h2_macos.yml` | manual | — | Collect diagnostics for both macOS cluster modes even if one fails |
 | `dependency_mirrors.yml` | weekly, manual | `Linting` | Exact live equality of every maintained fork mirror |
 | `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and source-only release |
 
@@ -85,7 +87,8 @@ UBSan, MemorySanitizer, safe compilation, the downstream package
 consumer, the bounded fuzz run, and fast artifacts. Each job checks out
 the h1spec submodule and restores the shared build cache before entering the Nix
 development shell. A final `Checks & Tests` job aggregates the parallel results,
-so one status reflects the whole workflow. The jobs run:
+including the native macOS suites on pushes and manual runs. Pull requests
+trigger the macOS workflow separately. The Linux jobs run:
 
 ```sh
 zig build test --summary all
@@ -380,12 +383,11 @@ sweep on the repository host and stored raw artifacts, host metadata, and the
 filled hypothesis table under
 [`benchmarks/results/h2_tls_scaling_v1/2026_10_19/`](benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md).
 
-The contract remains intentionally out of `benchmark.yml`: shared runners
-cannot satisfy the quiet-host evidence contract, and mixing their numbers with
-the dedicated-host series would be invalid. When a dedicated quiet runner
-exists, add a `workflow_dispatch`-only, non-gating job that uploads raw
-artifacts and records provenance; never compare its numbers to shared runners.
-`http-throughput-v1` remains the only CI-enforced performance guarantee.
+Use [H2 matrix](.github/workflows/h2_matrix.yml) for validated paired
+measurements on the same host and backend. The manual
+[macOS diagnostics](.github/workflows/h2_macos.yml) run both modes even if
+one fails and retain the raw output and per-mode status for 30 days.
+Only `http-throughput-v1` gates performance in CI.
 
 ## Publishing
 
