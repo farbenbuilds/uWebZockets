@@ -2954,6 +2954,11 @@ fn on_read_complete(
     }
     // A pending read (including EOF) must not cancel the final queued bytes.
     if (conn.close_when_drained) return .disarm;
+    // An END_STREAM can finish the last response between worker drain polls.
+    if (conn.draining and conn.protocol_state == .http2 and conn.h2.drain_complete()) {
+        close_after_flush(conn);
+        return .disarm;
+    }
 
     const bytes_read = result catch |err| {
         if (should_warn_read_error(err)) {

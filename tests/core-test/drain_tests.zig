@@ -5,6 +5,14 @@ const TcpConnection = support.tcp.TcpConnection;
 const TestApp = support.app.configured_app_with_timeout(2, 1024, 4096, 0);
 
 test "drain: a late HTTP/2 EOF preserves the last queued output" {
+    try check_last_http2_write(true);
+}
+
+test "drain: peer half-close after the final HTTP/2 stream beats the next worker poll" {
+    try check_last_http2_write(false);
+}
+
+fn check_last_http2_write(polled: bool) !void {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var loop = try support.loop.init();
     defer support.loop.deinit(&loop);
@@ -20,11 +28,12 @@ test "drain: a late HTTP/2 EOF preserves the last queued output" {
         .draining = true,
         .io = testing.io,
     };
+    conn.h2.connection.drain_state = .sent;
     support.tcp.read_start(&conn, &loop);
-    support.tcp.close_after_flush(&conn);
+    if (polled) support.tcp.close_after_flush(&conn);
     support.tcp.close_socket(pair[1]);
     try support.loop.run(&loop);
-    const preserved = !conn.closing and !conn.read_active and conn.write_len == queue.len;
+    const preserved = conn.close_when_drained and !conn.closing and !conn.read_active and conn.write_len == queue.len;
     support.tcp.close_connection(&conn);
     try support.loop.run(&loop);
     try testing.expect(preserved);
