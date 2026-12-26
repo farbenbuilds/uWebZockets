@@ -30,6 +30,9 @@ const sql_examples = [_]Example{
     .{ .name = "sql_transactions", .source = "examples/sql_transactions.zig", .description = "Run the transaction and outbox example" },
 };
 
+/// Native examples that require one or more optional modules.
+pub const Features = struct { auth: bool, observability: bool, s3: bool };
+
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -38,13 +41,23 @@ pub fn inject(
     sanitizer: sanitizers.Config,
     sql_config: sql.Config,
     xev: *std.Build.Module,
-    auth_enabled: bool,
-    observability_enabled: bool,
+    features: Features,
 ) void {
     for (examples) |example| {
         _ = add_example(b, target, optimize, module, sanitizer, example);
     }
-    if (observability_enabled) {
+    if (features.s3) {
+        const compile = b.step("s3-examples", "Install MinIO and presigned upload examples");
+        const storage_examples = [_]Example{
+            .{ .name = "s3_minio", .source = "examples/s3_minio.zig", .description = "Read a MinIO object from a worker route" },
+            .{ .name = "s3_presigned_upload", .source = "examples/s3_presigned_upload.zig", .description = "Upload an example object with a presigned URL" },
+        };
+        for (storage_examples) |example| {
+            const executable = add_example(b, target, optimize, module, sanitizer, example);
+            compile.dependOn(&b.addInstallArtifact(executable, .{}).step);
+        }
+    }
+    if (features.observability) {
         const server = add_example(b, target, optimize, module, sanitizer, .{
             .name = "observability",
             .source = "examples/observability.zig",
@@ -53,7 +66,7 @@ pub fn inject(
         const compile = b.step("observability-example", "Install the observability example without starting it");
         compile.dependOn(&b.addInstallArtifact(server, .{}).step);
     }
-    if (auth_enabled) {
+    if (features.auth) {
         const auth = add_example(b, target, optimize, module, sanitizer, .{
             .name = "auth_routes",
             .source = "examples/auth_routes.zig",

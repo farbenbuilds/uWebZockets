@@ -13,8 +13,14 @@ command -v "$minio_bin" >/dev/null || { printf '%s\n' 'Configured MinIO binary i
 umask 077
 directory=$(mktemp -d "${TMPDIR:-/tmp}/uwz_minio.XXXXXXXX")
 pid=
+app_pid=
 cleanup()
 {
+    if [ -n "$app_pid" ]; then
+        # Cleanup is best effort if the app already exited.
+        kill "$app_pid" 2>/dev/null || true
+        wait "$app_pid" 2>/dev/null || true
+    fi
     if [ -n "$pid" ]; then
         # The process can exit on its own after an initialization error.
         kill "$pid" 2>/dev/null || true
@@ -69,14 +75,35 @@ result=0
 "${UWZ_ZIG:-zig}" build test-unit -Ds3=true -Dtest-filter='s3: MinIO integration' \
     --build-id="0x$(openssl rand -hex 16)" --test-timeout 90s "$@" --summary all \
     >"$directory/test.log" 2>&1 || result=$?
-if grep -Fq -e "$UWZ_MINIO_TEST_USER" -e "$UWZ_MINIO_TEST_PASSWORD" -e 'X-Amz-Signature=' "$directory/test.log"; then
-    printf '%s\n' 'MinIO test exposed authentication material.' >&2
-    exit 1
-elif [ "$?" -ne 1 ]; then
-    exit 1
-fi
+check_logs()
+{
+    if grep -Fq -e "$UWZ_MINIO_TEST_USER" -e "$UWZ_MINIO_TEST_PASSWORD" -e 'X-Amz-Signature=' "$@"; then
+        printf '%s\n' 'MinIO test exposed authentication material.' >&2
+        exit 1
+    elif [ "$?" -ne 1 ]; then
+        exit 1
+    fi
+}
+check_logs "$directory/test.log"
 if [ "$result" -ne 0 ] || ! grep -Fq '1/1 tests passed' "$directory/test.log"; then
     cat "$directory/test.log" >&2
     exit 1
 fi
-printf '%s\n' 'MinIO HTTPS integration passed for all ten operations and presigned GET and PUT.'
+"${UWZ_ZIG:-zig}" build s3-examples -Ds3=true "$@" --prefix "$directory/examples"
+export UWZ_MINIO_CA="$UWZ_MINIO_TEST_CA" UWZ_MINIO_PORT="$UWZ_MINIO_TEST_PORT"
+export UWZ_MINIO_ACCESS_KEY="$UWZ_MINIO_TEST_USER" UWZ_MINIO_SECRET_KEY="$UWZ_MINIO_TEST_PASSWORD"
+export UWZ_MINIO_REGION=us-east-1 UWZ_MINIO_BUCKET=uwz-integration UWZ_MINIO_KEY=example.txt
+unset UWZ_MINIO_SESSION_TOKEN
+export UWZ_HTTP_PORT=$((32000 + seed % 12000))
+"$directory/examples/bin/s3_presigned_upload" >"$directory/upload.log" 2>&1
+"$directory/examples/bin/s3_minio" >"$directory/route.log" 2>&1 &
+app_pid=$!
+curl -q --noproxy '*' --fail --silent --show-error --max-time 5 --retry 5 --retry-connrefused \
+    --retry-delay 1 --dump-header "$directory/headers" --output "$directory/body" \
+    "http://127.0.0.1:$UWZ_HTTP_PORT/object" 2>"$directory/request.log"
+kill "$app_pid"
+wait "$app_pid"
+app_pid=
+check_logs "$directory/route.log" "$directory/upload.log" "$directory/headers" "$directory/body"
+printf '%s' 'Hello from the presigned uploader' | cmp - "$directory/body"
+printf '%s\n' 'MinIO HTTPS integration passed for all ten operations, presigned GET and PUT, and both examples.'
