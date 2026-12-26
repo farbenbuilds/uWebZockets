@@ -1,0 +1,82 @@
+#!/usr/bin/env sh
+# Optional integration fixture. Use a local binary and a fresh loopback store.
+set -eu
+script_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+cd "$script_dir/.."
+if [ -z "${UWZ_MINIO_BIN:-}" ] && ! command -v minio >/dev/null 2>&1; then
+    printf '%s\n' 'Skipping MinIO integration because no local minio binary was found. Set UWZ_MINIO_BIN to enable it.'
+    exit 0
+fi
+minio_bin=${UWZ_MINIO_BIN:-minio}
+command -v "$minio_bin" >/dev/null || { printf '%s\n' 'Configured MinIO binary is unavailable.' >&2; exit 1; }
+
+umask 077
+directory=$(mktemp -d "${TMPDIR:-/tmp}/uwz_minio.XXXXXXXX")
+pid=
+cleanup()
+{
+    if [ -n "$pid" ]; then
+        # The process can exit on its own after an initialization error.
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+    rm -rf "$directory"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
+
+mkdir "$directory/certs" "$directory/home" "$directory/data"
+UWZ_MINIO_TEST_CA=$directory/ca.pem
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=uwz-minio-test-ca \
+    -keyout "$directory/ca.key" -out "$UWZ_MINIO_TEST_CA" 2>"$directory/cert.log"
+openssl req -newkey rsa:2048 -nodes -subj /CN=localhost \
+    -keyout "$directory/certs/private.key" -out "$directory/cert.csr" 2>>"$directory/cert.log"
+printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' >"$directory/extensions.cnf"
+openssl x509 -req -days 1 -in "$directory/cert.csr" -CA "$UWZ_MINIO_TEST_CA" \
+    -CAkey "$directory/ca.key" -CAcreateserial -extfile "$directory/extensions.cnf" \
+    -out "$directory/certs/public.crt" 2>>"$directory/cert.log"
+
+seed=$(od -An -N2 -tu2 /dev/urandom)
+UWZ_MINIO_TEST_PORT=$((16000 + seed % 16000))
+UWZ_MINIO_TEST_USER=uwz$(openssl rand -hex 8)
+UWZ_MINIO_TEST_PASSWORD=$(openssl rand -hex 24)
+env -i PATH="$PATH" HOME="$directory/home" MINIO_BROWSER=off MINIO_UPDATE=off \
+    MINIO_ROOT_USER="$UWZ_MINIO_TEST_USER" MINIO_ROOT_PASSWORD="$UWZ_MINIO_TEST_PASSWORD" \
+    "$minio_bin" server --quiet --address "127.0.0.1:$UWZ_MINIO_TEST_PORT" \
+    --certs-dir "$directory/certs" "$directory/data" >"$directory/server.log" 2>&1 &
+pid=$!
+origin="https://localhost:$UWZ_MINIO_TEST_PORT"
+local_curl()
+{
+    curl -q --http1.1 --noproxy '*' --resolve "localhost:$UWZ_MINIO_TEST_PORT:127.0.0.1" \
+        --silent --show-error --fail --cacert "$UWZ_MINIO_TEST_CA" --max-time 5 "$@"
+}
+if ! local_curl --retry 12 --retry-delay 1 --retry-connrefused "$origin/minio/health/ready" \
+    >"$directory/ready" 2>"$directory/health.log"; then
+    printf '%s\n' 'MinIO failed to become ready on the disposable HTTPS endpoint.' >&2
+    exit 1
+fi
+kill -0 "$pid"
+# Supply the synthetic account on stdin instead of the curl command line.
+printf 'user = "%s:%s"\n' "$UWZ_MINIO_TEST_USER" "$UWZ_MINIO_TEST_PASSWORD" |
+    local_curl --config - --aws-sigv4 aws:amz:us-east-1:s3 --request PUT \
+        --data-binary '' "$origin/uwz-integration" >"$directory/bucket"
+
+export UWZ_MINIO_TEST_PORT UWZ_MINIO_TEST_CA UWZ_MINIO_TEST_USER UWZ_MINIO_TEST_PASSWORD
+# A fresh build ID prevents reuse of a previous offline skip.
+result=0
+"${UWZ_ZIG:-zig}" build test-unit -Ds3=true -Dtest-filter='s3: MinIO integration' \
+    --build-id="0x$(openssl rand -hex 16)" --test-timeout 90s "$@" --summary all \
+    >"$directory/test.log" 2>&1 || result=$?
+if grep -Fq -e "$UWZ_MINIO_TEST_USER" -e "$UWZ_MINIO_TEST_PASSWORD" -e 'X-Amz-Signature=' "$directory/test.log"; then
+    printf '%s\n' 'MinIO test exposed authentication material.' >&2
+    exit 1
+elif [ "$?" -ne 1 ]; then
+    exit 1
+fi
+if [ "$result" -ne 0 ] || ! grep -Fq '1/1 tests passed' "$directory/test.log"; then
+    cat "$directory/test.log" >&2
+    exit 1
+fi
+printf '%s\n' 'MinIO HTTPS integration passed for all ten operations and presigned GET and PUT.'
