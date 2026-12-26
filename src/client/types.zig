@@ -3,6 +3,8 @@
 //! Every value here is plain data. Slices are borrowed from the caller for the
 //! duration of one fetch, except where documented otherwise.
 
+const features = @import("module_options");
+
 /// HTTP method selector accepted by the client request builder.
 pub const Method = enum {
     get,
@@ -36,6 +38,13 @@ pub const Request = struct {
     path: []const u8 = "/",
     headers: []const Header = &.{},
     body: []const u8 = "",
+    /// Fetch creates a child on this worker before building the HTTP head.
+    /// The worker must live through completion. Without a parent no span is started.
+    trace_parent: if (features.trace) ?@import("../observability/trace.zig").Handle else void =
+        if (features.trace) null else {},
+    /// Optional counters owned by the same worker as the client.
+    metrics: if (features.metrics) ?*@import("../observability/metrics.zig").Registry else void =
+        if (features.metrics) null else {},
 };
 
 /// TLS trust and server-name policy for one fetch.

@@ -10,6 +10,8 @@ const client_types = @import("../client/types.zig");
 const request_writer = @import("../client/request.zig");
 const tls = @import("../crypto/tls_client.zig");
 const jwt = @import("jwt.zig");
+const metrics_enabled = @import("module_options").metrics;
+const counters = @import("../observability/metrics.zig");
 
 /// Maximum number of prepared public verification keys per snapshot.
 pub const max_keys = 16;
@@ -62,6 +64,8 @@ const Snapshot = struct {
 /// Place at a stable address before registration and retain through drain.
 pub const Cache = struct {
     config: Config,
+    /// Counts refresh attempts, independently of the HTTP transport result.
+    metrics: if (metrics_enabled) ?*counters.Registry else void = if (metrics_enabled) null else {},
     connection: client.ClientConnection = .{},
     tls_context: ?tls.ClientContext = null,
     loop: *loop_module.Loop = undefined,
@@ -147,10 +151,18 @@ pub const Cache = struct {
         if (!self.refresh_requested and now < self.refresh_at) return;
         self.fetch_after = now +| self.config.refresh_interval_ms;
         const config = self.config;
+        if (metrics_enabled) {
+            if (self.metrics) |registry| counters.add(registry, .jwks_calls, 1);
+        }
         self.connection.start(.{
             .loop = self.loop.get_xev_loop(),
             .io = self.io,
-            .request = .{ .host = config.peer, .authority = config.authority, .path = config.path },
+            .request = .{
+                .host = config.peer,
+                .authority = config.authority,
+                .path = config.path,
+                .metrics = self.metrics,
+            },
             .options = .{
                 .port = config.port,
                 .tls = .{ .ca_path = config.ca_path },
@@ -166,6 +178,7 @@ pub const Cache = struct {
             .slot_index = 0,
         }) catch {
             // Keep refresh pending for the next rate-limited attempt.
+            count_refresh_error(self);
             return;
         };
         self.refresh_requested = false;
@@ -175,6 +188,7 @@ pub const Cache = struct {
         const self: *Cache = @ptrCast(@alignCast(context));
         if (self.stopping) return;
         self.refresh_requested = true;
+        defer if (self.refresh_requested) count_refresh_error(self);
         const response = switch (outcome) {
             .response => |response| response,
             .failure => return,
@@ -193,6 +207,11 @@ pub const Cache = struct {
         // The cache owns this slot for its entire worker lifetime.
     }
 };
+
+fn count_refresh_error(cache: *Cache) void {
+    if (!metrics_enabled) return;
+    if (cache.metrics) |registry| counters.add(registry, .jwks_errors, 1);
+}
 
 const Jwk = struct {
     kty: []const u8,

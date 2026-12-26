@@ -42,6 +42,7 @@ comptime {
     _ = @import("observability-test/metrics_tests.zig");
     _ = @import("observability-test/exchange_tests.zig");
     _ = @import("observability-test/http1_tests.zig");
+    _ = @import("observability-test/client_trace_tests.zig");
     if (module_options.trace) {
         _ = @import("observability-test/trace_tests.zig");
         _ = @import("observability-test/otlp_tests.zig");
