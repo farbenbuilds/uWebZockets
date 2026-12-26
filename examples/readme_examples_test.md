@@ -216,6 +216,36 @@ The JSON access line and the server and cache spans share the incoming
 trace ID. The OpenMetrics body ends in `# EOF`. See the [metrics contract](../docs/metrics.md)
 and [collector setup](../docs/tracing.md) for bounds and TLS configuration.
 
+## S3 with local MinIO
+
+Build both examples with `zig build s3-examples -Ds3=true`. For an isolated
+run, install a local MinIO server, curl with SigV4 support and OpenSSL.
+Run `sh scripts/test_minio.sh`. It creates a temporary CA, server, account
+and bucket, checks both examples and cleans up at exit. If `minio` is
+outside `PATH`, set `UWZ_MINIO_BIN` to its executable path. The script
+reports a skip if no binary is configured or installed.
+
+To use an existing TLS MinIO server on `127.0.0.1` with a certificate for
+`localhost`, supply `UWZ_MINIO_CA` (path to the PEM bundle),
+`UWZ_MINIO_ACCESS_KEY` and `UWZ_MINIO_SECRET_KEY` through your environment.
+An optional `UWZ_MINIO_SESSION_TOKEN` supports temporary credentials.
+`UWZ_MINIO_REGION` defaults to `us-east-1` and `UWZ_MINIO_PORT` to `9000`.
+Choose a disposable key in an existing bucket. The upload replaces it.
+
+```sh
+export UWZ_MINIO_BUCKET=example-bucket UWZ_MINIO_KEY=example.txt
+./zig-out/bin/s3_presigned_upload
+./zig-out/bin/s3_minio
+```
+
+In a second terminal, `curl --fail http://127.0.0.1:3000/object` should
+return `Hello from the presigned uploader`. Stop the route with Ctrl+C.
+The [uploader](s3_presigned_upload.zig) creates and consumes a 60-second
+PUT URL without printing it. The [route](s3_minio.zig) serves only the
+configured key and accepts at most 8 KiB per download. Set `UWZ_HTTP_PORT`
+to change its loopback port. The inbound example is plain HTTP. The
+[S3 connection](../docs/s3.md) always verifies TLS.
+
 ## Terminal development log
 
 Examples with the development log enabled show it by default in a terminal.

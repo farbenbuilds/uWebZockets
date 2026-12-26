@@ -137,6 +137,7 @@ uWebZockets/
 │   ├── modules/              # fixed-capacity worker lifecycle hooks
 │   ├── router/               # slab-carved radix router, App API, config, builder, worker group
 │   ├── rpc/                  # bounded JSON-RPC registry and dispatcher
+│   ├── s3/                   # optional SigV4, XML and worker-owned object storage
 │   ├── sql/                  # optional worker-local PostgreSQL/SQLite codecs, pool, and migrations
 │   ├── template/             # compile-time HTML validation and allocation-free escaping
 │   ├── ws/                   # streams, pure backpressure, framing, pub/sub
@@ -155,6 +156,7 @@ uWebZockets/
 │   ├── ws-test/              # RFC 6455 framing and integration suites
 │   ├── quic-test/            # QUIC, UDP, HTTP/3, and WebTransport suites
 │   ├── sql-test/             # PostgreSQL, SQLite, wire codecs, migrations
+│   ├── s3-test/              # SigV4, XML, HTTPS peer and MinIO fixtures
 │   ├── observability-test/   # scrapes, access logs, trace chains, OTLP, dev log
 │   ├── app-test/             # framework, router, RPC, config, module services
 │   ├── transport-test/       # client, TLS, and TLS echo suites
@@ -303,6 +305,23 @@ provides the BoringSSL client context with SNI and hostname verification.
 Storage lives entirely in the `client(N)` slab; the plaintext steady state
 allocates nothing, and a TLS fetch allocates its session once per connection.
 A terminal loop failure abandons in-flight slots so `deinit` stays valid.
+
+`Request.source` reuses the request head after the header write drains.
+`FetchOptions.sink` consumes decoded HTTP 200 prefixes before the parser
+compacts the response buffer. The client enforces phase deadlines and an
+optional total deadline. Canceled timers drain before a slot can be reused.
+
+## S3
+
+`-Ds3=true` exposes [`uz.s3`](docs/s3.md) on native builds.
+`src/s3/service.zig` binds one client slot and retry timer to a worker.
+`request.zig` and `response.zig` translate the ten typed operations.
+`signing.zig` and `canonical.zig` produce the exact signed target and
+headers. `xml.zig` and `xml_reader.zig` handle bounded response shapes
+and multipart completion. Configuration, endpoint policy and retry
+eligibility are checked independently of I/O. Each attempt opens a
+verified TLS connection. [ADR 0020](docs/adr/0020-s3-worker-storage.md)
+records ownership and BoringSSL allocations.
 
 ## Shutdown signals and listener takeover
 
@@ -569,15 +588,16 @@ Unit tests live under `tests/`, grouped by subsystem in `*-test/` directories.
 `zig build test` runs the core suite from `main.zig` and the independent
 Protobuf and gRPC test roots. The core suite's
 `tests/fuzz-test/fuzz_main.zig` Smith corpus also serves as the root for
-extended `zig build fuzz` runs. Thirteen
+extended `zig build fuzz` runs. Fifteen
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
 QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
 incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,
-gRPC framing, JWT compact tokens, session envelopes, W3C trace context and
-OTLP span encoding and response decoding. `oss-fuzz/build.sh` links them with the
+gRPC framing, JWT compact tokens, session envelopes, W3C trace context,
+OTLP span encoding and response decoding, S3 canonicalization and S3 XML.
+`oss-fuzz/build.sh` links them with the
 Google-provided fuzzing engine, while `zig build oss-fuzz-smoke` exercises
 fixed local seeds. The reusable ClusterFuzzLite gate runs the OSS-Fuzz builder,
-bad-build validation, and bounded execution for all thirteen targets without
+bad-build validation, and bounded execution for all fifteen targets without
 assuming hosted-service enrollment. It advertises address builds only: Zig
 objects carry sanitizer coverage and `safe` checks, while the separate
 library sanitizer matrix instruments the C/C++ graph with ASan/UBSan/MSan.

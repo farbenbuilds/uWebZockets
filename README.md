@@ -502,6 +502,25 @@ because BoringSSL ships no default trust store). The full contract, including
 timeouts, capacities, and failure kinds, is in
 [client](https://github.com/farbenbuilds/uWebZockets/wiki/client).
 
+`Request.source` supplies a fixed-length body in chunks. A `FetchOptions.sink`
+consumes HTTP 200 response bytes as they arrive. Other statuses stay
+buffered. Set `total_timeout_ms` to bound the whole fetch, including connect.
+
+## S3-compatible object storage
+
+Enable `-Ds3=true` for [`uz.s3`](docs/s3.md). Register a worker-owned
+service with `try app.provide(uz.s3.hooks(&service))`. It supports signed
+HEAD, GET, PUT, delete, copy, paginated listing, multipart uploads and
+expiring GET and PUT URLs. This is a path-style client, not an AWS SDK.
+
+Each service accepts one logical operation at a time. Each attempt opens a
+new verified TLS connection to a pinned peer. Budget for handshake latency
+and BoringSSL allocations until client pooling is available. The
+[storage decision](docs/adr/0020-s3-worker-storage.md) records this limit.
+
+Run `sh scripts/test_minio.sh` with a local `minio` executable to try both
+examples against a disposable HTTPS store. No cloud credentials are needed.
+
 ## Examples
 
 | Step | Shows |
@@ -515,6 +534,7 @@ timeouts, capacities, and failure kinds, is in
 | `zig build chat_server` | WebSocket pub/sub with bounded topics |
 | `zig build rpc_server` | Typed JSON-RPC procedures |
 | `zig build http3_server` | HTTP/3 over QUIC with an in-memory certificate |
+| `zig build s3-examples -Ds3=true` | Local MinIO route and presigned PUT uploader |
 
 Every step appends `-Doptimize=safe` for production builds. Sources live
 in [`examples/`](examples/), with walkthroughs in
@@ -542,6 +562,7 @@ executing them.
 | [JSON-RPC](https://github.com/farbenbuilds/uWebZockets/wiki/json_rpc) | Typed procedures, batches, capacities |
 | [TLS](https://github.com/farbenbuilds/uWebZockets/wiki/tls) | Ephemeral and production credentials, worker-group TLS, ALPN, 0-RTT, mTLS |
 | [Client](https://github.com/farbenbuilds/uWebZockets/wiki/client) | Outbound HTTP/1.1 client over TCP and TLS |
+| [S3](docs/s3.md) | Worker-owned object storage, multipart uploads, presigning and retries |
 | [Deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) | Credentials, capacity sizing, hardening, shutdown, platforms |
 | [Roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) | What 1.7.0 closed and which boundaries are deliberate |
 | [Troubleshooting](https://github.com/farbenbuilds/uWebZockets/wiki/troubleshooting) | Rejections, TLS and client failures, cluster and signal issues |
