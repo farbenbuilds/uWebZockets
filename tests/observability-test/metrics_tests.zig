@@ -1,6 +1,7 @@
 //! Exercise the public scrape interface with fixed worker and output storage.
 
 const std = @import("std");
+const options = @import("module_options");
 const ebpf = @import("test_support").ebpf;
 const metrics = @import("test_support").metrics;
 const testing = std.testing;
@@ -186,6 +187,62 @@ test "metrics: short packet histograms reserve their only bucket for overflow" {
     try testing.expectEqual(1, std.mem.count(u8, one, "uwz_latency_packets_bucket{le="));
 }
 
+test "metrics: S3 completion series stay bounded and separate from HTTP server requests" {
+    var worker = metrics.Registry{};
+    var output: [metrics.render_capacity]u8 = undefined;
+    if (!options.metrics or !options.s3) {
+        try testing.expect(@FieldType(metrics.Registry, "s3") == void);
+        try testing.expectEqual(12 * 1024, metrics.render_capacity);
+        const text = try metrics.render(&worker, .prometheus, null, &output);
+        try testing.expect(std.mem.find(u8, text, "uwz_s3_operations") == null);
+        try testing.expect(std.mem.find(u8, text, "uwz_s3_latency") == null);
+        try testing.expect(std.mem.find(u8, text, "uwz_s3_retries") == null);
+        return;
+    }
+
+    metrics.observe_s3(&worker, .upload_part, .{
+        .status = 503,
+        .bytes_sent = 2048,
+        .bytes_received = 33,
+        .retries = 2,
+        .elapsed_ns = 100_000,
+    });
+    metrics.observe_s3(&worker, .get_object, .{
+        .status = 0,
+        .bytes_sent = 0,
+        .bytes_received = 7,
+        .retries = 1,
+        .elapsed_ns = 101_000,
+    });
+    var aggregate = metrics.Registry{};
+    metrics.merge(&aggregate, &worker);
+    metrics.merge(&aggregate, &worker);
+    const text = try metrics.render(&aggregate, .prometheus, null, &output);
+    try expect_line(text, "# TYPE uwz_s3_operations_total counter");
+    try expect_line(text, "uwz_s3_operations_total{operation=\"upload_part\"} 2");
+    try expect_line(text, "uwz_s3_operations_total{operation=\"get_object\"} 2");
+    try testing.expectEqual(10, std.mem.count(u8, text, "uwz_s3_operations_total{"));
+    try expect_line(text, "uwz_s3_responses_total{class=\"5xx\"} 2");
+    try expect_line(text, "uwz_s3_responses_total{class=\"other\"} 2");
+    try testing.expectEqual(6, std.mem.count(u8, text, "uwz_s3_responses_total{"));
+    try expect_line(text, "uwz_s3_bytes_sent_total 4096");
+    try expect_line(text, "uwz_s3_bytes_received_total 80");
+    try expect_line(text, "uwz_s3_retries_total 6");
+    try expect_line(text, "# TYPE uwz_s3_latency_microseconds histogram");
+    try expect_line(text, "uwz_s3_latency_microseconds_bucket{le=\"100\"} 2");
+    try expect_line(text, "uwz_s3_latency_microseconds_bucket{le=\"+Inf\"} 4");
+    try expect_line(text, "uwz_s3_latency_microseconds_count 4");
+    try expect_line(text, "uwz_s3_latency_microseconds_sum 402");
+    try expect_line(text, "uwz_http_latency_microseconds_count 0");
+    try expect_line(text, "uwz_http_responses_total{class=\"5xx\"} 0");
+    try expect_line(text, "uwz_last_request_monotonic_us 0");
+    const open = try metrics.render(&aggregate, .openmetrics, null, &output);
+    try expect_line(open, "# TYPE uwz_s3_operations counter");
+    try expect_line(open, "# TYPE uwz_s3_responses counter");
+    try expect_line(open, "# TYPE uwz_s3_bytes_received counter");
+    try testing.expect(std.mem.endsWith(u8, open, "# EOF\n"));
+}
+
 test "metrics: full width values and 64 finite packet buckets fit the advertised capacity" {
     var registry = metrics.Registry{};
     inline for (comptime std.meta.tags(metrics.Slot)) |slot| registry.set(slot, max);
@@ -199,6 +256,18 @@ test "metrics: full width values and 64 finite packet buckets fit the advertised
         metrics.observe_http(&registry, status, 0, max);
     }
     metrics.observe_http(&registry, 200, max, max);
+    if (options.metrics and options.s3) {
+        const statuses = [_]u16{ 100, 200, 300, 400, 500, 0 };
+        for (std.meta.tags(metrics.S3Operation), 0..) |operation, index| {
+            metrics.observe_s3(&registry, operation, .{
+                .status = statuses[index % statuses.len],
+                .bytes_sent = max,
+                .bytes_received = max,
+                .retries = 2,
+                .elapsed_ns = if (index == 0) 0 else max,
+            });
+        }
+    }
     for (0..64) |_| {
         const peer = registry;
         metrics.merge(&registry, &peer);
@@ -213,6 +282,12 @@ test "metrics: full width values and 64 finite packet buckets fit the advertised
         try expect_line(text, "uwz_latency_packets_bucket{le=\"+Inf\"} 18446744073709551615");
         try expect_line(text, "uwz_http_latency_microseconds_count 18446744073709551615");
         try expect_line(text, "uwz_http_latency_microseconds_sum 18446744073709551615");
+        if (options.metrics and options.s3) {
+            try expect_line(text, "uwz_s3_latency_microseconds_count 18446744073709551615");
+            try expect_line(text, "uwz_s3_latency_microseconds_sum 18446744073709551615");
+            try expect_line(text, "uwz_s3_bytes_sent_total 18446744073709551615");
+            try expect_line(text, "uwz_s3_retries_total 18446744073709551615");
+        }
         @memset(&guarded, 0xA5);
         const exact = try metrics.render(&registry, format, &packets, guarded[1..][0..text.len]);
         try testing.expectEqualStrings(text, exact);

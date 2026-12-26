@@ -60,7 +60,8 @@ if (app.metrics_snapshot()) |snapshot| {
 }
 ```
 
-`render_capacity` is 12 KiB. The writer returns a slice into caller storage.
+`render_capacity` is 12 KiB by default and 16 KiB when both `-Ds3=true`
+and `-Dmetrics=true` are enabled. The writer returns a slice into caller storage.
 Discard the entire buffer on `error.NoSpaceLeft`. The route reserves one
 buffer per enabled worker. When the response exceeds a transport buffer
 or the available window, the route sends the same snapshot in chunks as
@@ -73,8 +74,8 @@ complete registry.
 ## Series and bounds
 
 Series have the `uwz_` prefix. Counters saturate at the largest `u64`.
-The only variable labels are the fixed response classes and histogram
-bounds. No route, address, SQL text, object key or trace ID becomes a label.
+Labels come from fixed response classes, histogram bounds and S3 operation
+names. No route, address, SQL text, object key or trace ID becomes a label.
 
 | Series or group | Meaning |
 | --- | --- |
@@ -87,7 +88,8 @@ bounds. No route, address, SQL text, object key or trace ID becomes a label.
 | `ws_messages_total`, `http2_streams_total`, `http2_streams_active` | WebSocket messages, received HTTP/2 requests and in-flight HTTP/2 exchanges. |
 | `quic_connections_total`, `http3_requests_total` | QUIC connections and HTTP/3 requests. |
 | `sql_queries_total`, `sql_query_errors_total`, `sql_active`, `sql_idle`, `sql_waiting` | PostgreSQL and SQLite query attempts and failures, plus PostgreSQL pool state. |
-| `client_calls_total`, `s3_calls_total`, `jwks_calls_total` | Attempts and corresponding `*_errors_total` series. |
+| `client_calls_total`, `jwks_calls_total` | Attempts and corresponding `*_errors_total` series. |
+| `s3_calls_total`, `s3_errors_total` | Logical operations started and failed, counting each operation once across retries. |
 | `jobs_enqueued_total`, `jobs_completed_total`, `jobs_failed_total` | Successful admissions, successful executions and failed operations. |
 | `cache_hits_total`, `cache_misses_total`, `cache_evictions_total` | Application-reported cache outcomes. |
 | `trace_export_drops_total`, `access_log_drops_total` | Lost spans and access records. |
@@ -118,6 +120,24 @@ final bucket contributes only to `+Inf`. The map records bucket counts only.
 The exporter omits the optional sum and count pair. See the
 [Prometheus text format](https://prometheus.io/docs/instrumenting/exposition_formats/)
 and [OpenMetrics specification](https://prometheus.io/docs/specs/om/open_metrics_spec/).
+
+### S3 operation series
+
+When both S3 and metrics are enabled, `uz.diagnostics.finish_s3` records
+one completion per operation. The extra series use the same `uwz_` prefix.
+
+| Series | Meaning |
+| --- | --- |
+| `s3_operations_total{operation}` | Completions for each of ten fixed names, including `get_object`, `list_objects_v2` and `upload_part`. |
+| `s3_responses_total{class}` | Final HTTP status class. `other` includes failures without a response. |
+| `s3_bytes_sent_total`, `s3_bytes_received_total` | Body bytes reported across attempts. |
+| `s3_retries_total` | Extra attempts after the first. |
+| `s3_latency_microseconds` | Elapsed time including backoff. The histogram has sixteen finite bounds from 100 microseconds to 120 seconds, plus `+Inf`, sum and count. |
+
+Use `s3_errors_total` for the operation outcome. An HTTP `200` carrying an
+S3 error increments both `s3_errors_total` and the `2xx` response class.
+Operation labels and status classes stay in separate series. Bucket names,
+object keys and request IDs never enter these series.
 
 ## Access log ownership
 

@@ -1,5 +1,6 @@
-//! Application modules supply timestamps and lifetimes. Only operation tags
-//! cross this boundary, keeping keys, bucket names and payloads out of spans.
+//! Application modules supply operation tags and numeric measurements.
+//! Keys, bucket names and payloads stay out of spans.
+const std = @import("std");
 const options = @import("module_options");
 const counters = @import("metrics.zig");
 const trace = @import("trace.zig");
@@ -20,10 +21,16 @@ pub const Operation = enum {
     s3_list_objects,
     job_enqueue,
     job_execute,
+    s3_copy_object,
+    s3_create_multipart_upload,
+    s3_upload_part,
+    s3_complete_multipart_upload,
+    s3_abort_multipart_upload,
 };
 
 pub const Outcome = enum { ok, failed };
 pub const CacheResult = enum { hit, miss, eviction };
+pub const S3Stats = counters.S3Stats;
 
 /// Keep in the caller's operation slot until finish. Pass span to a nested
 /// client call, or serialize its context when enqueuing for another worker.
@@ -58,6 +65,11 @@ pub fn begin(binding: Binding, operation: Operation, start_ns: u64) Activity {
         .s3_delete_object => "s3.DeleteObject",
         .s3_head_object => "s3.HeadObject",
         .s3_list_objects => "s3.ListObjectsV2",
+        .s3_copy_object => "s3.CopyObject",
+        .s3_create_multipart_upload => "s3.CreateMultipartUpload",
+        .s3_upload_part => "s3.UploadPart",
+        .s3_complete_multipart_upload => "s3.CompleteMultipartUpload",
+        .s3_abort_multipart_upload => "s3.AbortMultipartUpload",
         .job_enqueue => "job.enqueue",
         .job_execute => "job.execute",
     };
@@ -82,6 +94,37 @@ pub fn finish(activity: *Activity, outcome: Outcome, end_ns: u64) void {
     activity.span = null;
     trace.set_status(span, if (outcome == .ok) .ok else .failed);
     trace.end(span, end_ns);
+}
+
+/// Record the final response and totals across attempts before closing the span.
+/// Elapsed time uses the worker's monotonic clock even if wall time regresses.
+pub fn finish_s3(activity: *Activity, outcome: Outcome, stats: S3Stats, end_ns: u64) void {
+    const operation: counters.S3Operation = switch (activity.operation orelse return) {
+        .s3_get_object => .get_object,
+        .s3_put_object => .put_object,
+        .s3_delete_object => .delete_object,
+        .s3_head_object => .head_object,
+        .s3_list_objects => .list_objects_v2,
+        .s3_copy_object => .copy_object,
+        .s3_create_multipart_upload => .create_multipart_upload,
+        .s3_upload_part => .upload_part,
+        .s3_complete_multipart_upload => .complete_multipart_upload,
+        .s3_abort_multipart_upload => .abort_multipart_upload,
+        .job_enqueue, .job_execute => return finish(activity, outcome, end_ns),
+    };
+    if (options.metrics) {
+        if (activity.metrics) |registry| counters.observe_s3(registry, operation, stats);
+    }
+    if (options.trace) {
+        if (activity.span) |span| {
+            _ = trace.attribute_int(span, "http.response.status_code", stats.status);
+            _ = trace.attribute_int(span, "http.request.body.size", stats.bytes_sent);
+            _ = trace.attribute_int(span, "http.response.body.size", stats.bytes_received);
+            _ = trace.attribute_int(span, "uwz.s3.retries", stats.retries);
+            _ = trace.attribute_int(span, "uwz.latency_us", stats.elapsed_ns / std.time.ns_per_us);
+        }
+    }
+    finish(activity, outcome, end_ns);
 }
 
 fn count_outcome(registry: *counters.Registry, operation: Operation, outcome: Outcome) void {

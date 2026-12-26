@@ -3,10 +3,12 @@
 //! Like other live counters, adjacent samples can describe different instants.
 
 const std = @import("std");
+const options = @import("module_options");
+const s3_enabled = options.metrics and options.s3;
 
 pub const cache_line = 64;
-/// Covers full-width integers, every enabled pool and 64 finite packet buckets.
-pub const render_capacity = 12 * 1024;
+/// Covers full-width integers, every enabled module and 64 finite packet buckets.
+pub const render_capacity = if (s3_enabled) 16 * 1024 else 12 * 1024;
 
 /// Counter declarations differ between the two text protocols.
 pub const Format = enum { prometheus, openmetrics };
@@ -89,10 +91,17 @@ const pool_fields = std.meta.tags(Pool);
 // disabled. Keep the rendering tables out of those binaries.
 const status_class_count = 6;
 const latency_bound_count = 16;
+const ResponseCounts = [status_class_count]u64;
+const LatencyBounds = [latency_bound_count]u64;
 const status_classes: [status_class_count][]const u8 = .{ "1xx", "2xx", "3xx", "4xx", "5xx", "other" };
-const latency_bounds_us: [latency_bound_count]u64 = .{
+const latency_bounds_us: LatencyBounds = .{
     10,     25,     50,     100,     250,     500,     1_000,     2_500, 5_000,
     10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000,
+};
+// Large transfers and backoff can take several seconds.
+const s3_latency_bounds_us: LatencyBounds = .{
+    100,    250,     500,     1_000,   2_500,     5_000,     10_000,     25_000,
+    50_000, 100_000, 250_000, 500_000, 1_000_000, 5_000_000, 30_000_000, 120_000_000,
 };
 
 /// Counts are disjoint on the request path. Rendering derives both cumulative
@@ -102,13 +111,47 @@ const Histogram = struct {
     sum: u64 = 0,
 };
 
+/// The only permitted values of the S3 operation label.
+pub const S3Operation = enum(u8) {
+    get_object,
+    put_object,
+    delete_object,
+    head_object,
+    list_objects_v2,
+    copy_object,
+    create_multipart_upload,
+    upload_part,
+    complete_multipart_upload,
+    abort_multipart_upload,
+};
+
+/// One logical operation including retries. Zero status means no HTTP response.
+pub const S3Stats = struct {
+    bytes_sent: u64,
+    bytes_received: u64,
+    elapsed_ns: u64,
+    status: u16,
+    retries: u8,
+};
+
+/// Independent labels avoid multiplying the operation and status dimensions.
+const S3Series = struct {
+    operations: [std.meta.tags(S3Operation).len]u64 = @splat(0),
+    responses: ResponseCounts = @splat(0),
+    latency: Histogram = .{},
+    bytes_sent: u64 = 0,
+    bytes_received: u64 = 0,
+    retries: u64 = 0,
+};
+
 /// One writer per registry. After publishing its address, use the accessors
 /// below instead of copying live fields. Multiple scrapers can read in parallel.
 pub const Registry = struct {
     counters: [std.meta.tags(Slot).len]u64 align(cache_line) = @splat(0),
     values: [std.meta.tags(Metric).len]u64 = @splat(0),
-    responses: [status_class_count]u64 = @splat(0),
+    responses: ResponseCounts = @splat(0),
     latency: Histogram = .{},
+    s3: if (s3_enabled) S3Series else void = if (s3_enabled) .{} else {},
     pools: [std.meta.tags(Pool).len]Occupancy = @splat(.{}),
 
     pub fn add(self: *Registry, comptime which: Slot, delta: u64) void {
@@ -188,17 +231,39 @@ fn is_gauge(comptime metric: Metric) bool {
 
 /// The transport counts a request on receipt. This records completion only.
 pub fn observe_http(registry: *Registry, status: u16, latency_us: u64, now_us: u64) void {
+    observe_result(&registry.responses, &registry.latency, status, latency_us, &latency_bounds_us);
+    set(registry, .last_request_monotonic_us, now_us);
+}
+
+/// A retry is part of one completion. Leave the server's idle clock untouched.
+pub fn observe_s3(registry: *Registry, operation: S3Operation, stats: S3Stats) void {
+    if (!s3_enabled) return;
+    const s3 = &registry.s3;
+    increment(&s3.operations[@backingInt(operation)], 1);
+    increment(&s3.bytes_sent, stats.bytes_sent);
+    increment(&s3.bytes_received, stats.bytes_received);
+    increment(&s3.retries, stats.retries);
+    const latency_us = stats.elapsed_ns / std.time.ns_per_us;
+    observe_result(&s3.responses, &s3.latency, stats.status, latency_us, &s3_latency_bounds_us);
+}
+
+fn observe_result(
+    responses: *ResponseCounts,
+    latency: *Histogram,
+    status: u16,
+    latency_us: u64,
+    bounds: *const LatencyBounds,
+) void {
     const class = switch (status) {
         100...599 => status / 100 - 1,
         else => status_classes.len - 1,
     };
-    increment(&registry.responses[class], 1);
-    const bucket = for (latency_bounds_us, 0..) |upper, index| {
+    increment(&responses[class], 1);
+    const bucket = for (bounds, 0..) |upper, index| {
         if (latency_us <= upper) break index;
-    } else latency_bounds_us.len;
-    increment(&registry.latency.buckets[bucket], 1);
-    increment(&registry.latency.sum, latency_us);
-    set(registry, .last_request_monotonic_us, now_us);
+    } else bounds.len;
+    increment(&latency.buckets[bucket], 1);
+    increment(&latency.sum, latency_us);
 }
 
 /// The owner publishes occupancy. Capacity zero clears a disabled pool.
@@ -251,15 +316,32 @@ pub fn merge(target: *Registry, worker: *const Registry) void {
             add(target, metric, value);
         }
     }
-    for (&target.responses, &worker.responses) |*out, *in| increment(out, load(in));
-    for (&target.latency.buckets, &worker.latency.buckets) |*out, *in| increment(out, load(in));
-    increment(&target.latency.sum, load(&worker.latency.sum));
+    merge_counts(&target.responses, &worker.responses);
+    merge_histogram(&target.latency, &worker.latency);
+    if (s3_enabled) {
+        merge_counts(&target.s3.operations, &worker.s3.operations);
+        merge_counts(&target.s3.responses, &worker.s3.responses);
+        merge_histogram(&target.s3.latency, &worker.s3.latency);
+        increment(&target.s3.bytes_sent, load(&worker.s3.bytes_sent));
+        increment(&target.s3.bytes_received, load(&worker.s3.bytes_received));
+        increment(&target.s3.retries, load(&worker.s3.retries));
+    }
     for (pool_fields, &target.pools) |pool, *out| {
         const reading = diagnostics(worker, pool);
         increment(&out.capacity, reading.capacity);
         increment(&out.active, reading.active);
         if (reading.warning) store(&out.worker_warning, 1);
     }
+}
+
+fn merge_counts(target: []u64, worker: []const u64) void {
+    std.debug.assert(target.len == worker.len);
+    for (target, worker) |*out, *in| increment(out, load(in));
+}
+
+fn merge_histogram(target: *Histogram, worker: *const Histogram) void {
+    merge_counts(&target.buckets, &worker.buckets);
+    increment(&target.sum, load(&worker.sum));
 }
 
 pub fn metric_name(comptime which: Slot) []const u8 {
@@ -297,7 +379,15 @@ pub fn render(
             write_counter(&writer, format, name, value) catch return error.NoSpaceLeft;
         }
     }
-    write_http(&writer, registry, format) catch return error.NoSpaceLeft;
+    write_responses(&writer, format, "uwz_http_responses", &registry.responses) catch
+        return error.NoSpaceLeft;
+    write_latency(
+        &writer,
+        "uwz_http_latency_microseconds",
+        &registry.latency,
+        &latency_bounds_us,
+    ) catch return error.NoSpaceLeft;
+    if (s3_enabled) write_s3(&writer, format, &registry.s3) catch return error.NoSpaceLeft;
     write_pools(&writer, registry) catch return error.NoSpaceLeft;
     if (histogram_buckets) |buckets| {
         writer.writeAll("# TYPE uwz_latency_packets histogram\n") catch return error.NoSpaceLeft;
@@ -331,26 +421,48 @@ fn write_counter(writer: *std.Io.Writer, format: Format, name: []const u8, value
     try writer.print("{s}_total {d}\n", .{ name, value });
 }
 
-fn write_http(writer: *std.Io.Writer, registry: *const Registry, format: Format) !void {
-    try write_counter_type(writer, format, "uwz_http_responses");
-    for (status_classes, &registry.responses) |class, *value| {
-        try writer.print("uwz_http_responses_total{{class=\"{s}\"}} {d}\n", .{
-            class, load(value),
+fn write_s3(writer: *std.Io.Writer, format: Format, s3: *const S3Series) !void {
+    try write_counter_type(writer, format, "uwz_s3_operations");
+    for (std.meta.tags(S3Operation), &s3.operations) |operation, *value| {
+        try writer.print("uwz_s3_operations_total{{operation=\"{s}\"}} {d}\n", .{
+            @tagName(operation), load(value),
         });
     }
+    try write_counter(writer, format, "uwz_s3_bytes_sent", load(&s3.bytes_sent));
+    try write_counter(writer, format, "uwz_s3_bytes_received", load(&s3.bytes_received));
+    try write_counter(writer, format, "uwz_s3_retries", load(&s3.retries));
+    try write_responses(writer, format, "uwz_s3_responses", &s3.responses);
+    try write_latency(writer, "uwz_s3_latency_microseconds", &s3.latency, &s3_latency_bounds_us);
+}
 
-    try writer.writeAll("# TYPE uwz_http_latency_microseconds histogram\n");
-    var count: u64 = 0;
-    for (latency_bounds_us, 0..) |upper, index| {
-        count +|= load(&registry.latency.buckets[index]);
-        try writer.print("uwz_http_latency_microseconds_bucket{{le=\"{d}\"}} {d}\n", .{
-            upper, count,
-        });
+fn write_responses(
+    writer: *std.Io.Writer,
+    format: Format,
+    name: []const u8,
+    responses: *const ResponseCounts,
+) !void {
+    try write_counter_type(writer, format, name);
+    for (status_classes, responses) |class, *value| {
+        try writer.print("{s}_total{{class=\"{s}\"}} {d}\n", .{ name, class, load(value) });
     }
-    count +|= load(&registry.latency.buckets[latency_bounds_us.len]);
-    try writer.print("uwz_http_latency_microseconds_bucket{{le=\"+Inf\"}} {d}\n", .{count});
-    try writer.print("uwz_http_latency_microseconds_sum {d}\n", .{load(&registry.latency.sum)});
-    try writer.print("uwz_http_latency_microseconds_count {d}\n", .{count});
+}
+
+fn write_latency(
+    writer: *std.Io.Writer,
+    name: []const u8,
+    latency: *const Histogram,
+    bounds: *const LatencyBounds,
+) !void {
+    try writer.print("# TYPE {s} histogram\n", .{name});
+    var count: u64 = 0;
+    for (bounds, 0..) |upper, index| {
+        count +|= load(&latency.buckets[index]);
+        try writer.print("{s}_bucket{{le=\"{d}\"}} {d}\n", .{ name, upper, count });
+    }
+    count +|= load(&latency.buckets[bounds.len]);
+    try writer.print("{s}_bucket{{le=\"+Inf\"}} {d}\n", .{ name, count });
+    try writer.print("{s}_sum {d}\n", .{ name, load(&latency.sum) });
+    try writer.print("{s}_count {d}\n", .{ name, count });
 }
 
 fn write_pools(writer: *std.Io.Writer, registry: *const Registry) !void {
