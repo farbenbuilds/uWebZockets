@@ -202,6 +202,20 @@ WebSocket messages. Code that allocates in tests uses leak-detecting test
 allocators where applicable. Most hot-path tests use caller-provided fixed
 storage and therefore allocate nothing to begin with.
 
+The Linux debug job also builds the [rolling worker](examples/rolling_server.zig)
+and runs the [process test](scripts/check_rolling_restart.py) with Python's
+standard library. The test overlaps three generations in pairs, sends SIGTERM
+or SIGINT under load and checks every response without retries. It keeps
+preconnected clients, uploads, HTTP/2 streams and WebSockets open at the
+handoff, exercises two manager-owned descriptors and verifies TLS shutdown
+and the grace deadline. The two listener modes have different
+[startup and capacity limits](docs/adr/0027-graceful-drain.md).
+
+```sh
+zig build rolling-example
+python3 -B scripts/check_rolling_restart.py zig-out/bin/rolling_server
+```
+
 safe compiles the same test graph with safety checks and optimization.
 fast proves the production static-library graph and all pinned C/C++
 dependencies compile at the speed-oriented mode. The downstream fixture proves

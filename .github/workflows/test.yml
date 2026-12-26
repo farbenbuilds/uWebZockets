@@ -68,6 +68,11 @@ jobs:
           nix develop "path:." -c zig build observability-example -Dtrace=true
           nix develop "path:.#observability" -c python3 -B scripts/check_observability.py zig-out/bin/observability
 
+      - name: Check Linux rolling restarts and signal-driven drain
+        run: |
+          nix develop "path:." -c zig build rolling-example
+          python3 -B scripts/check_rolling_restart.py zig-out/bin/rolling_server
+
       - name: Verify gRPC loopback interoperability
         run: |
           nix develop "path:." -c zig build grpc-httparena -Dgrpc=true --summary all
