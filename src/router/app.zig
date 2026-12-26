@@ -2091,17 +2091,16 @@ pub fn configured_app_with_route_params(
                 try self.services.start(&worker);
                 self.arm_service_poll();
             }
-            // Apps that never call a listen function still get the wordmark.
-            self.write_startup_banner();
-            try self.start_file_watch();
-            // Every run owns a wakeup so request_shutdown works from any thread,
-            // not only for cluster members.
-            if (self.cluster_wakeup == null) {
-                self.cluster_wakeup = try xev.Async.init();
+            // A service start hook can synchronously stop the worker. Arming
+            // a fresh watcher or wakeup then would outlive the stop request.
+            if (!self.shutting_down) {
+                self.write_startup_banner();
+                try self.start_file_watch();
+                if (self.cluster_wakeup == null) self.cluster_wakeup = try xev.Async.init();
+                self.arm_cluster_wakeup();
+                // A request that raced the arm must not block the loop forever.
+                if (self.cluster_stop_requested.load(.acquire)) self.begin_drain();
             }
-            self.arm_cluster_wakeup();
-            // A request that raced the arm must not block the loop forever.
-            if (self.cluster_stop_requested.load(.acquire)) self.begin_drain();
             try core_loop.run(&self.loop);
             self.flush_dev_log();
             if (self.shutting_down) try self.verify_shutdown();

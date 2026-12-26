@@ -161,6 +161,7 @@ const LoopProbe = struct {
     stop_drained_http: bool = false,
     fail: bool = false,
     request_stop: bool = true,
+    direct_shutdown: bool = false,
     observed_worker_index: usize = 0,
     start_thread: ?std.Thread.Id = null,
     stop_thread: ?std.Thread.Id = null,
@@ -194,6 +195,10 @@ const LoopProbe = struct {
         self.active = true;
         self.wakeup.?.wait(self.app.loop.get_xev_loop(), &self.completion, LoopProbe, self, on_wakeup);
         if (self.complete_readiness or self.asynchronous_failure) self.wakeup.?.notify() catch return error.Unexpected;
+        if (self.direct_shutdown) {
+            self.app.shutdown() catch return error.Unexpected;
+            return;
+        }
         if (self.request_stop) self.app.request_shutdown();
     }
 
@@ -365,6 +370,19 @@ test "modules: App starts bound owners and drains their tasks before deinit" {
     try std.testing.expectEqual(@as(usize, 1), probe.deinits);
     app.deinit();
     try std.testing.expectEqual(@as(usize, 1), probe.deinits);
+}
+
+test "modules: direct shutdown in a start hook does not arm a late wakeup" {
+    var app = try TestApp.init(std.testing.io);
+    var probe = LoopProbe{ .app = &app, .direct_shutdown = true };
+    defer app.deinit();
+    try app.provide(probe.hooks("stop_on_start"));
+    try app.listen("127.0.0.1", 0);
+    try app.run();
+    try std.testing.expect(probe.stop_drained_http);
+    try std.testing.expect(!probe.active);
+    try std.testing.expectEqual(1, probe.starts);
+    try std.testing.expectEqual(1, probe.stops);
 }
 
 test "modules: shutdown reports scheduler failure after the active service drains" {
