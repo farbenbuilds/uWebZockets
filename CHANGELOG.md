@@ -3,6 +3,35 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.10.0] - Unreleased
+
+### Added
+
+- Enable `-Ds3=true` for [S3-compatible storage](docs/s3.md). A worker
+  can stream an object, inspect metadata, list a page, copy or delete an
+  object, and create, upload, complete or abort a multipart upload.
+- Generate expiring SigV4 GET and PUT URLs with a caller-supplied timestamp.
+  The [MinIO route](examples/s3_minio.zig) and
+  [presigned uploader](examples/s3_presigned_upload.zig) work together.
+- S3 metrics and spans report operation, status, bytes, retries and elapsed
+  time without recording object names, credentials or URLs.
+
+### Changed
+
+- The HTTP client supports fixed-length producers, bounded response sinks
+  and a deadline covering the entire request. S3 opens a verified TLS
+  connection per attempt and permits one operation per service.
+
+### Fixed
+
+- The client waits for the canceled deadline timer to drain before reusing
+  a connection slot, including when a callback submits the next request.
+
+### Security
+
+- S3 pins the peer and TLS authority, restricts private destinations, and
+  never follows redirects. It limits retries to replayable operations.
+
 ## [2.9.0] - Unreleased
 
 ### Added
