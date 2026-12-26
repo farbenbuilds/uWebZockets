@@ -32,3 +32,12 @@ const response = @import("response.zig");
 pub const Metadata = response.Metadata;
 pub const Outcome = response.Outcome;
 pub const Result = response.Result;
+
+const service = @import("service.zig");
+pub const S3 = service.S3;
+pub const StartError = service.StartError;
+pub const Callback = service.Callback;
+pub const Completion = service.Completion;
+pub const hooks = service.hooks;
+pub const submit = service.submit;
+pub const cancel = service.cancel;

@@ -8,6 +8,7 @@ comptime {
         _ = @import("s3-test/xml_tests.zig");
         _ = @import("s3-test/request_tests.zig");
         _ = @import("s3-test/response_tests.zig");
+        _ = @import("s3-test/service_tests.zig");
     }
     if (module_options.jwt) _ = @import("app-test/jwt_tests.zig");
     if (module_options.sessions) _ = @import("app-test/sessions_tests.zig");

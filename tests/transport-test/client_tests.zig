@@ -533,7 +533,7 @@ const Reply = union(enum) {
 };
 
 /// The task borrows the listener handle, so cancellation must finish before close.
-const Peer = struct {
+pub const Peer = struct {
     listener: net.Server,
     task: std.Io.Future(void),
 };
