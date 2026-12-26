@@ -515,12 +515,22 @@ const ExpectedPost = struct {
     body: []const u8,
 };
 
+/// Per-connection expectations for a scripted TLS peer. Never print a
+/// mismatched request since a signed head can contain authentication fields.
+pub const ExpectedRequest = struct {
+    line: []const u8,
+    fields: []const []const u8 = &.{},
+    body: []const u8 = "",
+    hold_ms: u32 = 0,
+};
+
 /// The caller owns the context until the peer has stopped.
 const TlsReply = struct {
     context: *c.SSL_CTX,
     responses: []const []const u8,
     expected_host: ?[]const u8 = null,
     expected_post: ?ExpectedPost = null,
+    checks: []const ExpectedRequest = &.{},
     close_notify: bool = false,
 };
 
@@ -539,6 +549,9 @@ pub const Peer = struct {
 };
 
 pub fn start_peer(reply: Reply) !Peer {
+    if (reply == .tls and reply.tls.checks.len != 0 and reply.tls.checks.len != reply.tls.responses.len) {
+        return error.InvalidPeerScript;
+    }
     const io = std.testing.io;
     var listener = try listen_loopback(io);
     errdefer listener.deinit(io);
@@ -557,7 +570,10 @@ fn serve_peer(listener: net.Server, reply: Reply) void {
     var server = listener;
     if (reply == .tls) {
         // Rejected certificates and protocol versions deliberately abort handshakes.
-        for (reply.tls.responses) |wire| serve_tls(&server, reply.tls, wire) catch return;
+        for (reply.tls.responses, 0..) |wire, index| {
+            const check = if (reply.tls.checks.len == 0) null else reply.tls.checks[index];
+            serve_tls(&server, reply.tls, wire, check) catch return;
+        }
         return;
     }
     var stream = server.accept(io) catch return;
@@ -759,8 +775,19 @@ fn check_post(request: []const u8, post: ExpectedPost) !void {
     try std.testing.expectEqualSlices(u8, post.body, request[head.len..]);
 }
 
+fn check_request(request: []const u8, expected: ExpectedRequest) !void {
+    const end = std.mem.find(u8, request, "\r\n\r\n") orelse return error.MissingHead;
+    const head = request[0 .. end + 4];
+    const line_end = std.mem.find(u8, head, "\r\n") orelse return error.MissingHead;
+    if (!std.mem.eql(u8, expected.line, head[0..line_end])) return error.RequestMismatch;
+    for (expected.fields) |field| {
+        if (std.mem.find(u8, head, field) == null) return error.MissingField;
+    }
+    if (!std.mem.eql(u8, expected.body, request[head.len..])) return error.BodyMismatch;
+}
+
 /// Serves one request/response exchange on a blocking memory-BIO session.
-fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
+fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8, check: ?ExpectedRequest) !void {
     const io = std.testing.io;
     var stream = try server.accept(io);
     defer stream.close(io);
@@ -801,7 +828,7 @@ fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
         if (read > 0) {
             request_len += @intCast(read);
             const end = std.mem.indexOf(u8, request[0..request_len], "\r\n\r\n") orelse continue;
-            const required = if (tls.expected_post) |post| post.body.len else 0;
+            const required = if (check) |want| want.body.len else if (tls.expected_post) |post| post.body.len else 0;
             if (request_len - end - 4 >= required) break;
             continue;
         }
@@ -816,6 +843,7 @@ fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
         return error.RequestTooLarge;
     }
     if (tls.expected_post) |post| try check_post(request[0..request_len], post);
+    if (check) |want| try check_request(request[0..request_len], want);
     if (tls.expected_host) |host| {
         const port = server.socket.address.getPort();
         var header: [280]u8 = undefined;
@@ -842,6 +870,9 @@ fn serve_tls(server: *net.Server, tls: TlsReply, response: []const u8) !void {
     }
     if (tls.close_notify and c.SSL_shutdown(ssl) < 0) return error.ShutdownFailed;
     if (!bio_flush(io, handle, network_bio.?)) return error.ResponseWriteFailed;
+    if (check) |want| {
+        if (want.hold_ms != 0) try std.Io.sleep(io, .fromMilliseconds(want.hold_ms), .awake);
+    }
 }
 
 /// Each callback checks progress against a binary fixture across transport splits.

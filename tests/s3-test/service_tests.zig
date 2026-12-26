@@ -16,6 +16,7 @@ const throttled = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-L
 const unavailable = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
 
 const Options = struct {
+    checks: []const peer.ExpectedRequest = &.{},
     authority: []const u8 = "localhost",
     retry: s3.RetryPolicy = .{ .max_attempts = 3, .initial_delay_ms = 5, .max_delay_ms = 20, .deadline_ms = 6000 },
     request_timeout_ms: u32 = 2000,
@@ -42,6 +43,7 @@ fn start(harness: *Harness, responses: []const []const u8, options: Options) !vo
         .context = harness.context,
         .responses = responses,
         .expected_host = "localhost",
+        .checks = options.checks,
     } });
     errdefer peer.stop_peer(&harness.server);
     harness.endpoints[0].port = harness.server.listener.socket.address.getPort();
@@ -139,4 +141,236 @@ test "s3: worker cancels once and stops accepting operations during drain" {
     try testing.expectError(error.NotRunning, s3.submit(&worker.service, head, call));
     try runner.drive(worker, &output);
     try testing.expectEqual(error.Canceled, output.result.outcome.failure);
+}
+
+fn response(comptime status: []const u8, comptime body: []const u8) []const u8 {
+    return std.fmt.comptimePrint("HTTP/1.1 {s}\r\nContent-Length: {d}\r\n\r\n{s}", .{ status, body.len, body });
+}
+
+const auth = "\r\nauthorization: AWS4-HMAC-SHA256 Credential=synthetic-access/";
+const sent_token = "\r\nx-amz-security-token: synthetic-session\r\n";
+const signed = [_][]const u8{ auth, sent_token, "\r\nx-amz-date: ", "\r\nx-amz-content-sha256: " };
+const put_line = "PUT " ++ fixtures.escaped ++ " HTTP/1.1";
+const get_line = "GET " ++ fixtures.escaped ++ " HTTP/1.1";
+const create_line = "POST " ++ fixtures.escaped ++ "?uploads= HTTP/1.1";
+const part_line = "PUT " ++ fixtures.escaped ++ "?partNumber=1&uploadId=a%2Fb%2B%3D12 HTTP/1.1";
+const complete_line = "POST " ++ fixtures.escaped ++ "?uploadId=a%2Fb%2B%3D12 HTTP/1.1";
+const abort_line = "DELETE " ++ fixtures.escaped ++ "?uploadId=a%2Fb%2B%3D12 HTTP/1.1";
+const create_xml = "<InitiateMultipartUploadResult><UploadId>a/b+=12</UploadId></InitiateMultipartUploadResult>";
+const completion_xml = "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>&quot;part&quot;</ETag></Part></CompleteMultipartUpload>";
+const slow_down = response("503 Unavailable", "<Error><Code>SlowDown</Code></Error>");
+const part_success = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nETag: \"part\"\r\n\r\n";
+
+test "s3: worker retries a buffered multipart part, completes, then aborts a separate upload" {
+    var harness: Harness = .{};
+    const part: peer.ExpectedRequest = .{ .line = part_line, .fields = &signed, .body = "part bytes" };
+    const create: peer.ExpectedRequest = .{ .line = create_line, .fields = &signed };
+    const checks = [_]peer.ExpectedRequest{ create, part, part, .{ .line = complete_line, .fields = &signed, .body = completion_xml }, create, .{ .line = abort_line, .fields = &signed } };
+    try start(&harness, &.{
+        response("200 OK", create_xml),                                                                                    slow_down,                      part_success,
+        response("200 OK", " \n<CompleteMultipartUploadResult><ETag>\"result-1\"</ETag></CompleteMultipartUploadResult>"), response("200 OK", create_xml), deleted,
+    }, .{ .checks = &checks });
+    defer stop(&harness);
+    const worker = &harness.worker;
+    var created: runner.Capture = .{};
+    const start_request: s3.Request = .{ .create_multipart_upload = object };
+    const initial = try runner.run(worker, start_request, &created);
+    try testing.expectEqualStrings(fixtures.upload.id, initial.outcome.upload_id);
+    const upload: s3.Upload = .{ .object = object, .id = initial.outcome.upload_id };
+    var output: runner.Capture = .{};
+    const uploaded = try runner.run(worker, .{ .upload_part = .{
+        .upload = upload,
+        .number = 1,
+        .body = .{ .bytes = "part bytes" },
+    } }, &output);
+    try testing.expectEqual(2, uploaded.attempts);
+    try testing.expectEqual(2 * "part bytes".len, uploaded.bytes_sent);
+    try testing.expectEqualStrings("\"part\"", uploaded.outcome.object.etag);
+    var completion: runner.Capture = .{};
+    var buffer: [512]u8 = undefined;
+    const result = try runner.run(worker, .{ .complete_multipart_upload = .{
+        .upload = upload,
+        .parts = &.{.{ .number = 1, .etag = uploaded.outcome.object.etag }},
+        .buffer = &buffer,
+    } }, &completion);
+    try testing.expectEqualStrings("\"result-1\"", result.outcome.object.etag);
+    const next = try runner.run(worker, start_request, &created);
+    const aborted = try runner.run(worker, .{ .abort_multipart_upload = .{ .object = object, .id = next.outcome.upload_id } }, &output);
+    try testing.expect(aborted.outcome == .done);
+}
+
+test "s3: worker signs copy and page requests and rejects an embedded success error" {
+    var harness: Harness = .{};
+    const copied = response("200 OK", "<CopyObjectResult><ETag>copy-etag</ETag></CopyObjectResult>");
+    const conflict = response("200 OK", "<Error><Code>InternalError</Code></Error>");
+    const page1 = response("200 OK", "<ListBucketResult><Contents><Key>a</Key><Size>0</Size></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>+/=</NextContinuationToken></ListBucketResult>");
+    const page2 = response("200 OK", "<ListBucketResult><Contents><Key>b</Key><Size>8</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>");
+    const copy: peer.ExpectedRequest = .{ .line = "PUT /archive/item HTTP/1.1", .fields = &.{ auth, "\r\nx-amz-copy-source: " ++ fixtures.escaped ++ "\r\n" } };
+    try start(&harness, &.{ copied, conflict, page1, page2 }, .{ .checks = &.{
+        copy,                                                                                       copy, .{ .line = "GET /documents?list-type=2&max-keys=1 HTTP/1.1" },
+        .{ .line = "GET /documents?continuation-token=%2B%2F%3D&list-type=2&max-keys=1 HTTP/1.1" },
+    } });
+    defer stop(&harness);
+    const worker = &harness.worker;
+    var output: runner.Capture = .{};
+    const request: s3.Request = .{ .copy_object = .{ .source = object, .destination = .{ .bucket = "archive", .key = "item" } } };
+    try testing.expectEqualStrings("copy-etag", (try runner.run(worker, request, &output)).outcome.object.etag);
+    const embedded = try runner.run(worker, request, &output);
+    try testing.expectEqual(error.InternalError, embedded.outcome.failure);
+    try testing.expectEqual(1, embedded.attempts);
+    var text: [128]u8 = undefined;
+    var second: [128]u8 = undefined;
+    var entries: [1]s3.xml.Entry = undefined;
+    var list: s3.Request = .{ .list_objects_v2 = .{ .bucket = object.bucket, .max_keys = 1, .entries = &entries, .text = &text } };
+    const first = (try runner.run(worker, list, &output)).outcome.page;
+    try testing.expectEqualStrings("a", first.entries[0].key);
+    list.list_objects_v2.continuation_token = first.next_continuation_token;
+    list.list_objects_v2.text = &second;
+    const final = (try runner.run(worker, list, &output)).outcome.page;
+    try testing.expectEqualStrings("b", final.entries[0].key);
+    try testing.expect(!final.is_truncated);
+}
+
+test "s3: worker streams a large upload and download outside the buffered HTTP limit" {
+    var payload: [81921]u8 = undefined;
+    for (&payload, 0..) |*byte, i| byte.* = @truncate(i);
+    var wire: [82500]u8 = undefined;
+    const bytes = try std.fmt.bufPrint(&wire, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{x}\r\n{s}\r\n0\r\n\r\n", .{ payload.len, &payload });
+    var harness: Harness = .{};
+    const put: peer.ExpectedRequest = .{ .line = put_line, .body = &payload, .fields = &.{ auth, "\r\nx-amz-content-sha256: UNSIGNED-PAYLOAD\r\n" } };
+    try start(&harness, &.{ part_success, bytes, empty }, .{ .checks = &.{ put, .{ .line = get_line, .fields = &signed }, .{ .line = put_line, .fields = &signed, .body = "abc" } } });
+    defer stop(&harness);
+    var source: peer.Transfer = .{ .bytes = &payload };
+    var sink: peer.Transfer = .{ .bytes = &payload };
+    var output: runner.Capture = .{};
+    const sent = try runner.run(&harness.worker, .{ .put_object = .{ .object = object, .body = .{ .producer = source.source() } } }, &output);
+    try testing.expect(sent.outcome == .object);
+    try testing.expectEqual(payload.len, sent.bytes_sent);
+    try testing.expect(!source.dirty);
+    try testing.expect(source.calls > 1);
+    const got = try runner.run(&harness.worker, .{ .get_object = .{ .object = object, .destination = .{ .sink = sink.sink() } } }, &output);
+    try testing.expect(got.outcome == .object);
+    try testing.expectEqual(payload.len, got.bytes_received);
+    try testing.expectEqual(payload.len, sink.offset);
+    try testing.expect(sink.calls > 1);
+    const buffered = try runner.run(&harness.worker, .{ .put_object = .{ .object = object, .body = .{ .bytes = "abc" } } }, &output);
+    try testing.expect(buffered.outcome == .object);
+    try testing.expectEqual(3, buffered.bytes_sent);
+}
+
+test "s3: worker maps errors without forwarding redirects, XML or tokens to the GET sink" {
+    const denied = response("403 Forbidden", "<Error><Code>AccessDenied</Code><Message>synthetic-private</Message><RequestId>req-403</RequestId></Error>");
+    const conflict = response("409 Conflict", "<Error><Code>BucketAlreadyExists</Code></Error>");
+    const moved = "HTTP/1.1 307 Redirect\r\nLocation: https://elsewhere.invalid/object\r\nContent-Length: 0\r\n\r\n";
+    const pause = "HTTP/1.1 429 Throttled\r\nRetry-After: 600\r\nContent-Length: 0\r\n\r\n";
+    var harness: Harness = .{};
+    try start(&harness, &.{ denied, conflict, moved, pause, ok ++ "abc" }, .{});
+    defer stop(&harness);
+    var sink: peer.Transfer = .{ .bytes = "abc" };
+    const get: s3.Request = .{ .get_object = .{ .object = object, .destination = .{ .sink = sink.sink() } } };
+    var output: runner.Capture = .{};
+    const reasons = [_]s3.Failure{ error.AccessDenied, error.Conflict, error.Redirect, error.Throttled };
+    for (reasons, [_]u16{ 403, 409, 307, 429 }) |reason, status| {
+        const result = try runner.run(&harness.worker, get, &output);
+        try testing.expectEqual(reason, result.outcome.failure);
+        try testing.expectEqual(status, result.status);
+        if (status == 403) try testing.expectEqualStrings("req-403", result.request_id);
+        try testing.expectEqual(1, result.attempts);
+        try testing.expectEqual(0, sink.calls);
+    }
+    try testing.expect((try runner.run(&harness.worker, get, &output)).outcome == .object);
+    try testing.expectEqual(3, sink.offset);
+}
+
+test "s3: worker distinguishes retry overhead from the successfully delivered body" {
+    var harness: Harness = .{};
+    try start(&harness, &.{ slow_down, ok ++ "abc" }, .{});
+    defer stop(&harness);
+    var bytes: [32]u8 = @splat(0);
+    var output: runner.Capture = .{};
+    const result = try runner.run(&harness.worker, .{ .get_object = .{ .object = object, .destination = .{ .buffer = &bytes } } }, &output);
+    try testing.expectEqual(2, result.attempts);
+    try testing.expect(result.bytes_received > 3);
+    try testing.expectEqual(3, result.delivered_bytes);
+    try testing.expectEqualStrings("abc", bytes[0..@intCast(result.delivered_bytes)]);
+}
+
+test "s3: worker never replays a truncated transfer, failed sink or consumed producer" {
+    var harness: Harness = .{};
+    const check: peer.ExpectedRequest = .{ .line = get_line };
+    const producer: peer.ExpectedRequest = .{ .line = part_line, .body = "abc", .fields = &.{ "\r\nx-amz-content-sha256: UNSIGNED-PAYLOAD\r\n", auth } };
+    try start(&harness, &.{ ok ++ "ab", ok ++ "abc", ok ++ "abc", unavailable }, .{ .checks = &.{ check, check, check, producer } });
+    defer stop(&harness);
+    var output: runner.Capture = .{};
+    var sink: peer.Transfer = .{ .bytes = "abc" };
+    const get: s3.Request = .{ .get_object = .{ .object = object, .destination = .{ .sink = sink.sink() } } };
+    const truncated = try runner.run(&harness.worker, get, &output);
+    try testing.expectEqual(error.Closed, truncated.outcome.failure);
+    try testing.expectEqual(1, truncated.attempts);
+    try testing.expectEqual(2, sink.offset);
+    sink.fail = true;
+    const failed = try runner.run(&harness.worker, get, &output);
+    try testing.expectEqual(error.SinkFailed, failed.outcome.failure);
+    try testing.expectEqual(1, failed.attempts);
+    var small: [2]u8 = @splat(0);
+    const full = try runner.run(&harness.worker, .{ .get_object = .{ .object = object, .destination = .{ .buffer = &small } } }, &output);
+    try testing.expectEqual(error.BufferTooSmall, full.outcome.failure);
+    try testing.expectEqual(0, full.bytes_received);
+    var source: peer.Transfer = .{ .bytes = "abc" };
+    const result = try runner.run(&harness.worker, .{ .upload_part = .{
+        .upload = fixtures.upload,
+        .number = 1,
+        .body = .{ .producer = source.source() },
+    } }, &output);
+    try testing.expectEqual(error.ServiceUnavailable, result.outcome.failure);
+    try testing.expectEqual(1, result.attempts);
+    try testing.expectEqual(1, source.calls);
+}
+
+test "s3: worker reports a failed source exactly once" {
+    var harness: Harness = .{};
+    try start(&harness, &.{empty}, .{ .checks = &.{.{ .line = put_line, .body = "abc" }} });
+    defer stop(&harness);
+    var output: runner.Capture = .{};
+    var source: peer.Transfer = .{ .bytes = "abc", .fail = true };
+    const result = try runner.run(&harness.worker, .{ .put_object = .{ .object = object, .body = .{ .producer = source.source() } } }, &output);
+    try testing.expectEqual(error.SourceFailed, result.outcome.failure);
+    try testing.expectEqual(1, result.attempts);
+    try testing.expectEqual(1, source.calls);
+}
+
+test "s3: worker bounds slow bodies by the attempt timeout and total deadline" {
+    for ([_]bool{ false, true }) |deadline_first| {
+        var harness: Harness = .{};
+        try start(&harness, &.{ok ++ "ab"}, .{
+            .checks = &.{.{ .line = get_line, .hold_ms = 4000 }},
+            .retry = .{ .deadline_ms = if (deadline_first) 500 else 6000 },
+            .request_timeout_ms = if (deadline_first) 5000 else 500,
+        });
+        defer stop(&harness);
+        var sink: peer.Transfer = .{ .bytes = "abc" };
+        var output: runner.Capture = .{};
+        const result = try runner.run(&harness.worker, .{ .get_object = .{ .object = object, .destination = .{ .sink = sink.sink() } } }, &output);
+        const expected: s3.Failure = if (deadline_first) error.DeadlineExceeded else error.Timeout;
+        try testing.expectEqual(expected, result.outcome.failure);
+        try testing.expectEqual(1, result.attempts);
+        try testing.expectEqual(2, sink.offset);
+    }
+}
+
+test "s3: worker cancels a parked retry without opening another socket" {
+    var harness: Harness = .{};
+    try start(&harness, &.{"HTTP/1.1 503 Busy\r\nRetry-After: 4\r\nContent-Length: 0\r\n\r\n"}, .{});
+    defer stop(&harness);
+    const worker = &harness.worker;
+    var output: runner.Capture = .{};
+    try s3.submit(&worker.service, head, .{ .context = &output, .callback = runner.capture });
+    while (worker.service.connection.is_active()) try worker.loop.xev_loop.run(.once);
+    try testing.expectEqual(0, output.calls);
+    worker.modules.stop(&worker.context);
+    try testing.expectEqual(1, output.calls);
+    try testing.expectEqual(error.Canceled, output.result.outcome.failure);
+    try testing.expectEqual(1, output.result.attempts);
+    try testing.expect(!s3.cancel(&worker.service));
+    try testing.expect(worker.scheduler.wheel.next_deadline() == null);
 }

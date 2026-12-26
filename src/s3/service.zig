@@ -330,6 +330,7 @@ fn finish(service: *S3, outcome: response.Result) void {
     result.attempts = pending.attempts;
     result.bytes_sent = pending.sent;
     result.bytes_received = pending.received;
+    result.delivered_bytes = pending.delivered;
     close_activity(service, if (result.outcome == .failure) .failed else .ok, result.status);
     const completion = pending.completion;
     service.pending = null;

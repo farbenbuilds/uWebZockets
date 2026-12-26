@@ -28,8 +28,11 @@ pub const Result = struct {
     status: u16 = 0,
     request_id: []const u8 = "",
     attempts: u8 = 1,
+    /// Body bytes across attempts, including any buffered service errors.
     bytes_sent: u64 = 0,
     bytes_received: u64 = 0,
+    /// GET bytes accepted by the destination. Discard this prefix on failure.
+    delivered_bytes: u64 = 0,
 };
 
 /// The HTTP slot can be released before the application callback runs.
