@@ -156,7 +156,17 @@ pub const WebSocket = struct {
         self.initialized = true;
         self.conn.protocol_state = .websocket;
 
+        if (self.conn.draining) self.freeze_drain();
         if (self.behavior.open) |callback| callback(self);
+        if (self.conn.draining) tcp.drain_connection(self.conn);
+    }
+
+    /// Stop application traffic before the transport has room for GOAWAY.
+    pub fn freeze_drain(self: *WebSocket) void {
+        if (!self.initialized or self.draining or self.close_sent) return;
+        self.draining = true;
+        self.heartbeat_pending = false;
+        self.heartbeat_ping_ms = 0;
     }
 
     /// Starts or resumes a server shutdown handshake (RFC 6455 sections 5.5.1 and 7.4.1).
@@ -164,12 +174,11 @@ pub const WebSocket = struct {
     /// still needs a peer Close before TCP shutdown or RFC 8441 END_STREAM.
     pub fn begin_drain(self: *WebSocket) !void {
         if (!self.initialized or self.failed or self.close_notified or self.conn.closing) return;
-        if (!self.draining) {
-            if (self.close_sent) return;
-            self.draining = true;
-            self.heartbeat_pending = false;
-            self.heartbeat_ping_ms = 0;
-        }
+        self.freeze_drain();
+        if (!self.draining) return;
+        // Inbound control callbacks can also resume the handshake. Keep a
+        // smaller DATA frame from overtaking a parked GOAWAY.
+        if (self.h2_stream_id != null and self.conn.h2.connection.drain_state == .pending) return error.WouldBlock;
         if (!self.close_sent) {
             var code: [2]u8 = undefined;
             std.mem.writeInt(u16, &code, 1001, .big);
@@ -202,7 +211,14 @@ pub const WebSocket = struct {
         const bytes = wire[0 .. header_len + payload.len];
         @memcpy(bytes[header_len..], payload);
         const stream_id = self.h2_stream_id orelse return self.conn.write_data(bytes);
-        self.conn.h2.write_response_data(stream_id, bytes, self.conn.http2_callbacks()) catch |err| {
+        const h2 = &self.conn.h2;
+        const index = h2.connection.streams.find(stream_id) orelse return error.StreamClosed;
+        const retry = &h2.stream_write_retry_required[index];
+        // A pending application write must finish first. WebSocket owns
+        // retries for these atomic controls so it can withdraw an unsent Pong.
+        if (retry.*) return error.WouldBlock;
+        h2.write_response_data(stream_id, bytes, self.conn.http2_callbacks()) catch |err| {
+            retry.* = false;
             if (err == error.SendWindowExhausted) return error.WouldBlock;
             return err;
         };
@@ -569,7 +585,12 @@ pub const WebSocket = struct {
                 }
 
                 self.close_received = true;
-                if (self.draining) return self.resume_drain();
+                if (self.draining) {
+                    // RFC 6455 sections 5.5.1 and 5.5.2 give peer Close
+                    // precedence over a Pong that could not be queued.
+                    self.pending_pong_len = null;
+                    return self.resume_drain();
+                }
                 if (!self.close_sent) {
                     self.send(payload, .close) catch {
                         self.terminate();

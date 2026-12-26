@@ -13,6 +13,8 @@ const peer_ping = "\x89\x81\x01\x02\x03\x04q";
 const tunnel_close = "\x00\x00\x04\x00\x00\x00\x00\x00\x01" ++ going_away;
 const tunnel_ack = "\x00\x00\x08\x00\x01\x00\x00\x00\x01" ++ peer_close;
 const tunnel_end = "\x00\x00\x00\x00\x01\x00\x00\x00\x01";
+const tunnel_ping_close = "\x00\x00\x0f\x00\x01\x00\x00\x00\x01" ++ peer_ping ++ peer_close;
+const goaway = "\x00\x00\x08\x07\x00\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00";
 
 /// Holds the write ring in flight so no socket or event loop is needed.
 const Fixture = struct {
@@ -22,6 +24,16 @@ const Fixture = struct {
     messages: usize = 0,
     drains: usize = 0,
     closes: usize = 0,
+    opens: usize = 0,
+    open_send_blocked: bool = false,
+
+    fn on_open(ws: *WebSocket) void {
+        const fixture: *Fixture = @fieldParentPtr("conn", ws.conn);
+        fixture.opens += 1;
+        ws.send("welcome", .text) catch |err| {
+            fixture.open_send_blocked = err == error.ConnectionClosed;
+        };
+    }
 
     fn on_message(ws: *WebSocket, _: []const u8, _: tachyon.OpCode) void {
         const fixture: *Fixture = @fieldParentPtr("conn", ws.conn);
@@ -141,6 +153,55 @@ test "WebSocket drain retries the latest Ping reply without closing a congested 
     try std.testing.expectEqualStrings("\x8a\x01r", fixture.queue[0..conn.write_len]);
 }
 
+test "WebSocket drain discards a blocked Pong on HTTP/1 peer Close" {
+    var fixture = Fixture{};
+    const ws = try init_socket(&fixture);
+    const conn = &fixture.conn;
+    conn.write_len = fixture.queue.len - going_away.len;
+    try ws.begin_drain();
+    var frames = (peer_ping ++ peer_close).*;
+    ws.on_data(&frames);
+    try std.testing.expect(conn.close_when_drained and !conn.closing);
+    try std.testing.expectEqual(fixture.queue.len, conn.write_len);
+    try std.testing.expectEqual(1, fixture.closes);
+}
+
+test "WebSocket drain freezes a late HTTP/1 upgrade before open and immediately queues 1001" {
+    var fixture = Fixture{};
+    const conn = &fixture.conn;
+    var ring: [512]u8 = undefined;
+    conn.write_queue = &ring;
+    conn.ws_message_buffer = &fixture.message;
+    conn.draining = true;
+    conn.protocol_state = .http;
+    conn.ws = .{ .conn = conn };
+    conn.req.method = "GET";
+    conn.req.header_count = 5;
+    @memcpy(conn.req.header_names[0..5], &[_][]const u8{
+        "Host", "Connection", "Upgrade", "Sec-WebSocket-Version", "Sec-WebSocket-Key",
+    });
+    @memcpy(conn.req.header_values[0..5], &[_][]const u8{
+        "example.test", "Upgrade", "websocket", "13", "dGhlIHNhbXBsZSBub25jZQ==",
+    });
+    var res = support.http_response.Response{ .target = .{ .tcp = conn } };
+    conn.ws.upgrade(&conn.req, &res, .{
+        .max_frame_size = fixture.message.len,
+        .max_message_size = fixture.message.len,
+        .open = Fixture.on_open,
+        .message = Fixture.on_message,
+        .close = Fixture.on_close,
+    });
+    try std.testing.expectEqual(1, fixture.opens);
+    try std.testing.expect(fixture.open_send_blocked);
+    try std.testing.expect(conn.ws.close_sent and !conn.close_when_drained);
+    try std.testing.expect(std.mem.endsWith(u8, ring[0..conn.write_len], "\r\n\r\n" ++ going_away));
+    var frames = ("\x81\x81\x01\x02\x03\x04y" ++ peer_close).*;
+    conn.ws.on_data(&frames);
+    try std.testing.expectEqual(0, fixture.messages);
+    try std.testing.expectEqual(1, fixture.closes);
+    try std.testing.expect(conn.close_when_drained);
+}
+
 test "WebSocket drain blocks publication in both directions before a blocked Close can be sent" {
     var engine = support.ws_pubsub.PubSubEngine{};
     var first = Fixture{};
@@ -195,6 +256,8 @@ fn init_tunnel(fixture: *Fixture, storage: *Http2Storage) !u16 {
     const streams = &conn.h2.connection.streams;
     const index = try streams.acquire(1, 65_535, 3);
     _ = try streams.acquire(3, 65_535, 65_535);
+    conn.h2.connection.highest_peer_stream_id = 3;
+    conn.h2.connection.last_admitted_stream_id = 3;
     conn.h2.requests[index] = .{ .method = "CONNECT", .protocol = "websocket", .path = "/chat" };
     conn.h2.headers_ready[index] = true;
     conn.h2.dispatched[index] = true;
@@ -202,6 +265,81 @@ fn init_tunnel(fixture: *Fixture, storage: *Http2Storage) !u16 {
     ws.h2_stream_id = 1;
     conn.write_len = 0;
     return index;
+}
+
+test "WebSocket drain finishes an RFC 8441 tunnel when Ping and Close arrive without Pong credit" {
+    var fixture = Fixture{};
+    var storage = Http2Storage{};
+    const index = try init_tunnel(&fixture, &storage);
+    const conn = &fixture.conn;
+    const streams = &conn.h2.connection.streams;
+    streams.send_windows[index] = 4;
+    support.tcp.drain_connection(conn);
+    try std.testing.expectEqualStrings(goaway ++ tunnel_close, fixture.queue[0..conn.write_len]);
+    try std.testing.expectEqual(0, streams.send_windows[index]);
+    conn.write_len = 0;
+    try conn.h2.receive(tunnel_ping_close, conn.http2_callbacks());
+    try std.testing.expect(std.mem.endsWith(u8, fixture.queue[0..conn.write_len], tunnel_end));
+    try std.testing.expect(!conn.ws.initialized and !conn.closing);
+    try std.testing.expect(streams.find(1) == null and streams.find(3) != null);
+    try std.testing.expectEqual(1, fixture.closes);
+}
+
+test "WebSocket drain leaves an earlier HTTP/2 application retry with its producer" {
+    var fixture = Fixture{};
+    var storage = Http2Storage{};
+    const index = try init_tunnel(&fixture, &storage);
+    const conn = &fixture.conn;
+    const callbacks = conn.http2_callbacks();
+    const streams = &conn.h2.connection.streams;
+    const application_frame = "\x81\x02ok";
+    try std.testing.expectError(error.SendWindowExhausted, conn.h2.write_response_data(1, application_frame, callbacks));
+    streams.send_windows[index] = application_frame.len + going_away.len;
+    try std.testing.expectError(error.WouldBlock, conn.ws.begin_drain());
+    try std.testing.expect(conn.h2.stream_write_retry_required[index]);
+    try std.testing.expectEqual(0, conn.write_len);
+    try conn.h2.write_response_data(1, application_frame, callbacks);
+    try conn.ws.begin_drain();
+    try std.testing.expect(std.mem.endsWith(u8, fixture.queue[0..conn.write_len], tunnel_close));
+    try conn.h2.receive(tunnel_ack, callbacks);
+    try std.testing.expect(std.mem.endsWith(u8, fixture.queue[0..conn.write_len], tunnel_end));
+    try std.testing.expectEqual(1, fixture.closes);
+}
+
+test "WebSocket drain freezes application traffic while RFC 8441 GOAWAY is blocked" {
+    var fixture = Fixture{};
+    var storage = Http2Storage{};
+    const index = try init_tunnel(&fixture, &storage);
+    const conn = &fixture.conn;
+    const ws = &conn.ws;
+    var engine = support.ws_pubsub.PubSubEngine{};
+    ws.pubsub = &engine;
+    var active_fixture = Fixture{};
+    const active = try init_socket(&active_fixture);
+    try engine.subscribe(active, "topic");
+    conn.h2.connection.streams.send_windows[index] = 4;
+    ws.heartbeat_pending = true;
+    ws.heartbeat_ping_ms = 1;
+    // GOAWAY needs 17 bytes. A WebSocket Close DATA frame fits in 13.
+    conn.write_len = fixture.queue.len - 14;
+    support.tcp.drain_connection(conn);
+    try std.testing.expectEqual(.pending, conn.h2.connection.drain_state);
+    ws.notify_drain();
+    try std.testing.expectEqual(0, fixture.drains);
+    try std.testing.expect(!ws.heartbeat_pending);
+    try std.testing.expectError(error.ConnectionClosed, ws.send("x", .text));
+    try std.testing.expectEqual(0, ws.publish("topic", "x", true));
+    var frames = ("\x81\x81\x01\x02\x03\x04y" ++ peer_ping).*;
+    ws.on_data(&frames);
+    try std.testing.expectEqual(0, fixture.messages);
+    try std.testing.expectEqual(fixture.queue.len - 14, conn.write_len);
+    try std.testing.expect(!ws.close_sent);
+    conn.write_len = 0;
+    support.tcp.drain_connection(conn);
+    try std.testing.expectEqualStrings(goaway ++ tunnel_close, fixture.queue[0..conn.write_len]);
+    try conn.h2.receive(tunnel_ack, conn.http2_callbacks());
+    try std.testing.expect(std.mem.endsWith(u8, fixture.queue[0..conn.write_len], tunnel_end));
+    try std.testing.expectEqual(1, fixture.closes);
 }
 
 test "WebSocket drain commits a complete RFC 8441 Close before END_STREAM without resetting peers" {

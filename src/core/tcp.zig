@@ -1041,7 +1041,9 @@ pub const TcpConnection = struct {
                     // failed commit cannot fire close without a preceding open.
                     self.ws.initialized = true;
                     self.log_request(request.method, request.path, 200);
+                    if (self.draining) self.ws.freeze_drain();
                     if (self.ws.behavior.open) |callback| callback(&self.ws);
+                    if (self.draining) drain_connection(self);
                     return;
                 }
                 try response.end("501 Not Implemented", "HTTP/2 WebSocket dispatch is unavailable");
@@ -3098,9 +3100,12 @@ pub fn drain_connection(conn: *TcpConnection) void {
             close_after_flush(conn);
             return;
         },
-        .http2 => conn.h2.begin_drain(conn.http2_callbacks()) catch |err| {
-            if (err != error.WouldBlock) close_connection(conn);
-            return;
+        .http2 => {
+            if (conn.ws.initialized) conn.ws.freeze_drain();
+            conn.h2.begin_drain(conn.http2_callbacks()) catch |err| {
+                if (err != error.WouldBlock) close_connection(conn);
+                return;
+            };
         },
         .websocket => {},
     }
