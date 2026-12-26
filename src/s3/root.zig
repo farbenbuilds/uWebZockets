@@ -27,3 +27,8 @@ pub const Complete = request.Complete;
 pub const Request = request.Request;
 pub const Presign = request.Presign;
 pub const presign = request.presign;
+
+const response = @import("response.zig");
+pub const Metadata = response.Metadata;
+pub const Outcome = response.Outcome;
+pub const Result = response.Result;
