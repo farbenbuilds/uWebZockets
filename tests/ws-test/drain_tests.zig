@@ -285,6 +285,58 @@ test "WebSocket drain finishes an RFC 8441 tunnel when Ping and Close arrive wit
     try std.testing.expectEqual(1, fixture.closes);
 }
 
+fn expect_close_after_blocked_send(queue_full: bool) !void {
+    var fixture = Fixture{};
+    var storage = Http2Storage{};
+    const index = try init_tunnel(&fixture, &storage);
+    const conn = &fixture.conn;
+    const streams = &conn.h2.connection.streams;
+    const occupied = if (queue_full) fixture.queue.len else @as(usize, 0);
+    const credit: i64 = if (queue_full) 4 else 0;
+    streams.send_windows[index] = credit;
+    conn.write_len = occupied;
+    const blocked = if (queue_full) error.WouldBlock else error.SendWindowExhausted;
+    try std.testing.expectError(blocked, conn.ws.send("x", .text));
+    try std.testing.expectEqual(occupied, conn.write_len);
+    try std.testing.expectEqual(credit, streams.send_windows[index]);
+    try std.testing.expect(conn.ws.initialized and !conn.ws.close_sent);
+
+    streams.send_windows[index] = 4;
+    conn.write_len = 0;
+    support.tcp.drain_connection(conn);
+    try std.testing.expectEqualStrings(goaway ++ tunnel_close, fixture.queue[0..conn.write_len]);
+    try conn.h2.receive(tunnel_ack, conn.http2_callbacks());
+    try std.testing.expect(std.mem.endsWith(u8, fixture.queue[0..conn.write_len], tunnel_end));
+    try std.testing.expect(!conn.ws.initialized and !conn.closing);
+    try std.testing.expect(streams.find(1) == null and streams.find(3) != null);
+    try std.testing.expectEqual(1, fixture.closes);
+}
+
+test "WebSocket drain replaces an unsent RFC 8441 header after stream credit recovers" {
+    try expect_close_after_blocked_send(false);
+}
+
+test "WebSocket drain replaces an unsent RFC 8441 header after the write queue empties" {
+    try expect_close_after_blocked_send(true);
+}
+
+test "WebSocket drain cannot append a Close to a partially written RFC 8441 frame" {
+    var fixture = Fixture{};
+    var storage = Http2Storage{};
+    const index = try init_tunnel(&fixture, &storage);
+    const conn = &fixture.conn;
+    const streams = &conn.h2.connection.streams;
+    streams.send_windows[index] = 2;
+    try std.testing.expectError(error.SendWindowExhausted, conn.ws.send("x", .text));
+    try std.testing.expect(!conn.ws.initialized and !conn.closing);
+    try std.testing.expect(streams.find(1) == null and streams.find(3) != null);
+    support.tcp.drain_connection(conn);
+    const text_header = "\x00\x00\x02\x00\x00\x00\x00\x00\x01\x81\x01";
+    const cancel = "\x00\x00\x04\x03\x00\x00\x00\x00\x01\x00\x00\x00\x08";
+    try std.testing.expectEqualStrings(text_header ++ cancel ++ goaway, fixture.queue[0..conn.write_len]);
+    try std.testing.expectEqual(1, fixture.closes);
+}
+
 test "WebSocket drain leaves an earlier HTTP/2 application retry with its producer" {
     var fixture = Fixture{};
     var storage = Http2Storage{};
@@ -295,6 +347,7 @@ test "WebSocket drain leaves an earlier HTTP/2 application retry with its produc
     const application_frame = "\x81\x02ok";
     try std.testing.expectError(error.SendWindowExhausted, conn.h2.write_response_data(1, application_frame, callbacks));
     streams.send_windows[index] = application_frame.len + going_away.len;
+    try std.testing.expectError(error.WouldBlock, conn.ws.send("x", .text));
     try std.testing.expectError(error.WouldBlock, conn.ws.begin_drain());
     try std.testing.expect(conn.h2.stream_write_retry_required[index]);
     try std.testing.expectEqual(0, conn.write_len);

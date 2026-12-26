@@ -4,6 +4,7 @@ const tcp_file = @import("../core/tcp_file.zig");
 const TcpConnection = tcp.TcpConnection;
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
+const Http2Callbacks = @import("../http2/server.zig").Callbacks;
 const radix = @import("../router/radix.zig");
 const WsBehavior = radix.WsBehavior;
 const tachyon = @import("tachyon");
@@ -211,17 +212,27 @@ pub const WebSocket = struct {
         const bytes = wire[0 .. header_len + payload.len];
         @memcpy(bytes[header_len..], payload);
         const stream_id = self.h2_stream_id orelse return self.conn.write_data(bytes);
-        const h2 = &self.conn.h2;
-        const index = h2.connection.streams.find(stream_id) orelse return error.StreamClosed;
-        const retry = &h2.stream_write_retry_required[index];
-        // A pending application write must finish first. WebSocket owns
-        // retries for these atomic controls so it can withdraw an unsent Pong.
-        if (retry.*) return error.WouldBlock;
-        h2.write_response_data(stream_id, bytes, self.conn.http2_callbacks()) catch |err| {
-            retry.* = false;
+        self.write_h2_frame_start(stream_id, bytes, self.conn.http2_callbacks()) catch |err| {
             if (err == error.SendWindowExhausted) return error.WouldBlock;
             return err;
         };
+    }
+
+    /// An atomic first DATA write either starts the WebSocket frame or leaves
+    /// it entirely with the caller, who may abandon it during shutdown.
+    fn write_h2_frame_start(
+        self: *WebSocket,
+        stream_id: u32,
+        bytes: []const u8,
+        callbacks: Http2Callbacks,
+    ) !void {
+        const h2 = &self.conn.h2;
+        const index = h2.connection.streams.find(stream_id) orelse return error.StreamClosed;
+        const retry = &h2.stream_write_retry_required[index];
+        // An earlier producer still owns its retry. Undo only our own marker.
+        if (retry.*) return error.WouldBlock;
+        errdefer retry.* = false;
+        try h2.write_response_data(stream_id, bytes, callbacks);
     }
 
     /// Read callbacks leave a congested handshake parked for the next sweep.
@@ -297,14 +308,7 @@ pub const WebSocket = struct {
         const head_len = try frame.fmt_head(&head);
         if (self.h2_stream_id) |stream_id| {
             const callbacks = self.conn.http2_callbacks();
-            self.conn.h2.write_response_data(
-                stream_id,
-                head[0..head_len],
-                callbacks,
-            ) catch |err| {
-                // Nothing was committed, so the caller may retry this send.
-                return err;
-            };
+            try self.write_h2_frame_start(stream_id, head[0..head_len], callbacks);
             // Split the payload across DATA frames so a bounded frame capacity
             // cannot commit a frame header with a truncated payload behind it.
             var remaining = payload;
