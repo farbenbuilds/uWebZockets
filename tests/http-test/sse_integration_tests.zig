@@ -163,7 +163,9 @@ const Worker = struct {
     fn stale(ctx: *anyopaque, _: *uz.Request, res: *uz.Response) void {
         const worker: *Worker = @ptrCast(@alignCast(ctx));
         const active = if (worker.session) |session| session.is_active() else false;
-        res.end("200 OK", if (active) "0" else "1") catch |err| {
+        // The TCP slot can outlive the SSE handle until the close completes.
+        const retired = !active and worker.app.pool.count_active() == 1;
+        res.end("200 OK", if (retired) "1" else "0") catch |err| {
             worker.failure = err;
         };
     }
