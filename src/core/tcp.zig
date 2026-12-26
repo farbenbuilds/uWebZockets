@@ -210,6 +210,8 @@ pub const TcpConnection = struct {
     close_complete: bool = false,
     was_backpressured: bool = false,
     close_when_drained: bool = false,
+    /// Stop after the current request or protocol close handshake.
+    draining: bool = false,
     closing: bool = false,
     expect_continue_sent: bool = false,
     suppress_response_body: bool = false,
@@ -279,6 +281,7 @@ pub const TcpConnection = struct {
     /// Resets protocol detection and bounded HTTP/2 state after pool acquire.
     pub fn reset_protocol(self: *TcpConnection) !void {
         self.abort_controller.reset();
+        self.draining = false;
         self.protocol_state = .detect;
         self.protocol_probe_len = 0;
         self.abort_streaming(.shutdown);
@@ -317,7 +320,7 @@ pub const TcpConnection = struct {
     /// parking timer and suppresses the idle deadline.
     pub fn touch_activity(self: *TcpConnection) void {
         const scheduler = self.timer_scheduler orelse return;
-        if (self.closing or self.dispatch_suspended or self.parked_sleeps != 0) {
+        if (self.closing or self.draining or self.dispatch_suspended or self.parked_sleeps != 0) {
             _ = scheduler.cancel(&self.idle_timer);
             return;
         }
@@ -1579,7 +1582,7 @@ pub const TcpConnection = struct {
                 return;
             }
 
-            if (close_requested) {
+            if (self.draining or close_requested) {
                 close_after_flush(self);
                 return;
             }
@@ -1922,7 +1925,7 @@ pub const TcpConnection = struct {
         self.expect_continue_sent = false;
         self.suppress_response_body = false;
         self.dispatch_suspended = false;
-        if (remaining != 0) self.route_http_data(&.{});
+        if (remaining != 0 and !self.draining and !self.close_when_drained) self.route_http_data(&.{});
     }
 
     fn fail_streaming(self: *TcpConnection, reason: request_body.BodyCancelReason) void {
@@ -2384,7 +2387,7 @@ pub const TcpConnection = struct {
             close_connection(self);
             return;
         }
-        if (self.pending_close_requested) {
+        if (self.draining or self.pending_close_requested) {
             self.pending_close_requested = false;
             close_after_flush(self);
             return;
@@ -2702,7 +2705,7 @@ pub const TcpConnection = struct {
 
         // HEAD keeps the transfer length but never streams body bytes.
         if (length == 0 or self.suppress_response_body) {
-            try tcp_file.write_data_parts(self, &.{ framing, pending, headers, "\r\n" });
+            try http_response.write_http1_parts(self, framing, pending, headers, "");
             file.close(self.io);
             observe.finish(&self.req, code, self.peer_ip());
             if (close_after) close_after_flush(self);
@@ -2719,7 +2722,7 @@ pub const TcpConnection = struct {
         // HTTP/1 responses are ordered: hold pipelined dispatch until the body
         // drains so no later response can interleave with the file bytes.
         self.dispatch_suspended = true;
-        tcp_file.write_data_parts(self, &.{ framing, pending, headers, "\r\n" }) catch |err| {
+        http_response.write_http1_parts(self, framing, pending, headers, "") catch |err| {
             // The transfer never started, so the caller still owns `file`.
             self.file_body = null;
             self.file_remaining = 0;
@@ -2755,7 +2758,7 @@ pub const TcpConnection = struct {
         const code = http_response.status_code(status) orelse return error.InvalidStatus;
         self.begin_write_batch();
         defer self.end_write_batch();
-        try tcp_file.write_data_parts(self, &.{ framing, pending, headers, "\r\n" });
+        try http_response.write_http1_parts(self, framing, pending, headers, "");
         if (source.length == 0 or self.suppress_response_body) {
             source.file.close(source.io);
             observe.finish(&self.req, code, self.peer_ip());
@@ -3075,6 +3078,40 @@ pub fn advance_write_head(
     return (current_head + written) % capacity;
 }
 
+/// Stop admission without interrupting borrowed request data, parked callbacks,
+/// or a protocol handshake that still needs reads. A blocked control frame
+/// stays pending until the next worker poll or the shared grace deadline.
+pub fn drain_connection(conn: *TcpConnection) void {
+    if (conn.closing or conn.close_when_drained) return;
+    if (!conn.draining) {
+        conn.draining = true;
+        conn.touch_activity();
+    }
+    switch (conn.protocol_state) {
+        // An accept may already have won cancellation. Preserve the first
+        // request, including protocol detection and the TLS handshake.
+        .detect => return,
+        .http => {
+            if (conn.request_len != 0 or conn.dispatch_suspended or conn.streaming_active) return;
+            if (conn.stream_producer != null or conn.file_body != null) return;
+            close_after_flush(conn);
+            return;
+        },
+        .http2 => conn.h2.begin_drain(conn.http2_callbacks()) catch |err| {
+            if (err != error.WouldBlock) close_connection(conn);
+            return;
+        },
+        .websocket => {},
+    }
+    if (conn.ws.initialized) {
+        conn.ws.begin_drain() catch |err| {
+            if (err != error.WouldBlock) close_connection(conn);
+            return;
+        };
+    }
+    if (conn.protocol_state == .http2 and conn.h2.drain_complete()) close_after_flush(conn);
+}
+
 /// Closes plaintext or gracefully shuts down TLS after queued bytes drain.
 pub fn close_after_flush(conn: *TcpConnection) void {
     if (conn.closing) return;
@@ -3343,6 +3380,8 @@ pub const TcpServer = struct {
     user_data: ?*anyopaque,
     /// Consecutive accept failures since the last successful accept.
     accept_fail_streak: u8 = 0,
+    /// Hand an accept that beat cancellation to the worker for a last request.
+    finish_accepted: bool = false,
     closing: bool = false,
     close_complete: bool = false,
     accept_retry_active: bool = false,
@@ -3705,7 +3744,7 @@ fn on_accept_complete(
 
     server.accept_fail_streak = 0;
 
-    if (server.closing) {
+    if (server.closing and !server.finish_accepted) {
         // AcceptEx can win cancellation and transfer a live socket.
         close_unregistered_socket(accepted_socket);
         if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
@@ -3715,7 +3754,10 @@ fn on_accept_complete(
     request_quickack(xev.tcp_fd(accepted_socket));
     set_nodelay(xev.tcp_fd(accepted_socket));
     server.on_connection(accepted_socket, server.user_data);
-    if (builtin.os.tag == .windows and server.closing) return .disarm;
+    if (server.closing) {
+        if (builtin.os.tag == .windows) finish_iocp_listener_close(server);
+        return .disarm;
+    }
     return .rearm;
 }
 

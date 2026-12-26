@@ -1,5 +1,6 @@
 const std = @import("std");
 const core_loop = @import("../core/loop.zig");
+const drain = @import("../core/drain.zig");
 const core_tcp = @import("../core/tcp.zig");
 const core_pool = @import("../core/pool.zig");
 const core_timer = @import("../core/timer.zig");
@@ -340,6 +341,7 @@ pub fn configured_app_with_route_params(
         http3_enabled: bool = false,
         routes_locked: bool = false,
         shutting_down: bool = false,
+        drain_window: ?drain.Window = null,
         running: bool = false,
         deinitialized: bool = false,
 
@@ -762,8 +764,8 @@ pub fn configured_app_with_route_params(
             self.deinitialized = true;
         }
 
-        /// Stops recurring work and drains completions that borrow application
-        /// slabs.
+        /// Stops listeners and allows active requests and protocol close
+        /// handshakes up to `ServerConfig.drain_grace_ms` on a running worker.
         ///
         /// A failed scheduler keeps reporting ShutdownIncomplete even after drain.
         /// Loop-thread only: from a callback it begins shutdown and lets the
@@ -773,8 +775,8 @@ pub fn configured_app_with_route_params(
         pub fn shutdown(self: *Self) !void {
             if (self.deinitialized) return error.ApplicationDeinitialized;
 
+            if (self.running) return self.begin_drain();
             self.begin_shutdown();
-            if (self.running) return;
 
             try self.drive_shutdown();
             try self.verify_shutdown();
@@ -783,7 +785,7 @@ pub fn configured_app_with_route_params(
         /// Requests shutdown from any thread without touching loop state.
         ///
         /// Stores the cross-thread stop flag and wakes the run's async
-        /// completion; the owning loop then runs `begin_shutdown` and drains.
+        /// completion. The owning loop begins graceful shutdown.
         pub fn request_shutdown(self: *Self) void {
             self.cluster_stop_requested.store(true, .release);
             // Best effort: a stopping loop still observes the stop flag on
@@ -882,11 +884,17 @@ pub fn configured_app_with_route_params(
 
         fn arm_service_poll(self: *Self) void {
             if (self.service_timer_active or self.service_timer == null) return;
+            // Keep retries off the normal I/O path. Never schedule beyond the
+            // deadline, even when the configured grace is shorter than a poll.
+            const delay_ms = if (self.drain_window) |window|
+                @min(10, window.deadline_ms -| self.now_ms())
+            else
+                1;
             self.service_timer_active = true;
             self.service_timer.?.run(
                 self.loop.get_xev_loop(),
                 &self.service_completion,
-                1,
+                delay_ms,
                 Self,
                 self,
                 on_service_poll,
@@ -905,8 +913,11 @@ pub fn configured_app_with_route_params(
                 if (err != error.Canceled) log.err("module lifecycle poll failed: {s}", .{@errorName(err)});
                 self.begin_shutdown();
             };
-            if (!self.shutting_down and self.services.check_failure() != null) self.begin_shutdown();
+            if (!self.shutting_down or self.drain_window != null) {
+                if (self.services.check_failure() != null) self.begin_shutdown();
+            }
             if (self.shutting_down) {
+                if (self.drain_window) |window| self.poll_drain(window);
                 self.verify_core_shutdown() catch {
                     self.arm_service_poll();
                     return .disarm;
@@ -923,28 +934,73 @@ pub fn configured_app_with_route_params(
             return .disarm;
         }
 
-        fn begin_shutdown(self: *Self) void {
-            if (self.shutting_down) return;
+        fn now_ms(self: *const Self) u64 {
+            const ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
+            return @intCast(@divTrunc(@max(ns, 0), std.time.ns_per_ms));
+        }
 
+        fn listeners_closing(self: *const Self) bool {
+            for (self.listeners[0..self.listener_count]) |*server| {
+                if (!server.close_complete) return true;
+            }
+            return false;
+        }
+
+        fn drain_connections(self: *Self) void {
+            var active = self.pool.active.iterator(.{});
+            while (active.next()) |index| core_tcp.drain_connection(&self.pool.storage[index]);
+            self.sse_pool.drain();
+        }
+
+        fn poll_drain(self: *Self, window: drain.Window) void {
+            const pending = self.pool.count_active() != 0 or self.listeners_closing();
+            switch (window.step(self.now_ms(), pending)) {
+                .wait => self.drain_connections(),
+                .finish => self.end_drain(false),
+                .abort => self.end_drain(true),
+            }
+        }
+
+        fn begin_drain(self: *Self) void {
+            if (self.shutting_down) return;
+            const grace = self.worker_config.drain_grace_ms;
+            if (grace == 0 or self.listener_count == 0 or self.service_timer == null) return self.begin_shutdown();
+            self.drain_window = drain.Window.start(self.now_ms(), grace);
+            self.stop_accepting();
+            self.drain_connections();
+            self.arm_service_poll();
+        }
+
+        // Startup rollback, a failed service and deinit cannot depend on a
+        // running worker or a healthy timer wheel.
+        fn begin_shutdown(self: *Self) void {
+            if (self.shutting_down and self.drain_window == null) return;
+            if (!self.shutting_down) self.stop_accepting();
+            self.end_drain(true);
+            if (self.services.started != 0) self.arm_service_poll();
+        }
+
+        fn stop_accepting(self: *Self) void {
             self.shutting_down = true;
             self.cluster_stop_requested.store(true, .release);
             // Shutdown continues even if the cross-thread wakeup is already closed.
             if (self.cluster_wakeup) |*wakeup| wakeup.notify() catch {};
             if (self.cluster_signal_watcher) |watcher| watcher.stop();
-            if (self.scheduler) |*scheduler| scheduler.stop(&self.loop);
             if (self.watcher) |*watch| watch.stop(self.loop.get_xev_loop());
             if (self.signal_watcher) |*watcher| watcher.stop();
             for (self.listeners[0..self.listener_count]) |*server| {
+                server.finish_accepted = self.drain_window != null;
                 core_tcp.close_server(server, &self.loop);
             }
             if (self.quic_transport) |*transport| transport.shutdown();
+        }
 
-            for (self.pool.storage, 0..) |*conn, index| {
-                if (!self.pool.is_active(index)) continue;
-                core_tcp.close_connection(conn);
-            }
-            // SQL sockets may keep the loop live; stop them after HTTP drains.
-            if (self.services.started != 0) self.arm_service_poll();
+        fn end_drain(self: *Self, abort: bool) void {
+            self.drain_window = null;
+            if (self.scheduler) |*scheduler| scheduler.stop(&self.loop);
+            if (!abort) return;
+            var active = self.pool.active.iterator(.{});
+            while (active.next()) |index| core_tcp.close_connection(&self.pool.storage[index]);
         }
 
         fn drive_shutdown(self: *Self) !void {
@@ -967,6 +1023,7 @@ pub fn configured_app_with_route_params(
         }
 
         fn verify_core_shutdown(self: *const Self) !void {
+            if (self.drain_window != null) return error.ShutdownIncomplete;
             if (self.pool.count_active() != 0 or self.sse_pool.active_count() != 0) return error.ShutdownIncomplete;
             if (self.scheduler) |*scheduler| {
                 if (scheduler.active) return error.ShutdownIncomplete;
@@ -977,9 +1034,7 @@ pub fn configured_app_with_route_params(
             if (self.signal_watcher) |*watcher| {
                 if (!watcher.is_drained()) return error.ShutdownIncomplete;
             }
-            for (self.listeners[0..self.listener_count]) |*server| {
-                if (!server.close_complete) return error.ShutdownIncomplete;
-            }
+            if (self.listeners_closing()) return error.ShutdownIncomplete;
             if (self.quic_transport) |*transport| if (!transport.is_drained()) {
                 return error.ShutdownIncomplete;
             };
@@ -1617,11 +1672,10 @@ pub fn configured_app_with_route_params(
         fn on_heartbeat_tick(ctx: *anyopaque) void {
             const self: *Self = @ptrCast(@alignCast(ctx));
             if (self.shutting_down) return;
-            const now = std.Io.Clock.now(.awake, self.io);
-            const now_ms: i64 = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
+            const heartbeat_ms: i64 = @intCast(self.now_ms());
             for (self.pool.storage, 0..) |*conn, index| {
                 if (!self.pool.is_active(index) or conn.closing) continue;
-                conn.ws.heartbeat_tick(now_ms);
+                conn.ws.heartbeat_tick(heartbeat_ms);
             }
             if (self.shutting_down) return;
             if (self.scheduler) |*scheduler| {
@@ -1632,7 +1686,7 @@ pub fn configured_app_with_route_params(
         fn on_new_connection(socket: xev.TCP, user_data: ?*anyopaque) void {
             const binding: *const ListenerBinding = @ptrCast(@alignCast(user_data.?));
             const self = binding.app;
-            if (self.shutting_down) {
+            if (self.shutting_down and self.drain_window == null) {
                 close_socket_now(socket);
                 return;
             }
@@ -1702,6 +1756,7 @@ pub fn configured_app_with_route_params(
             conn.close_complete = false;
             conn.was_backpressured = false;
             conn.close_when_drained = false;
+            conn.draining = self.drain_window != null;
             conn.closing = false;
             conn.expect_continue_sent = false;
             conn.suppress_response_body = false;
@@ -1711,8 +1766,7 @@ pub fn configured_app_with_route_params(
             conn.write_batch_depth = 0;
             conn.async_response_state.cancel();
 
-            const now = std.Io.Clock.now(.awake, self.io);
-            conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
+            conn.last_active_ms = @intCast(self.now_ms());
 
             conn.socket = socket;
             conn.loop = &self.loop.xev_loop;
@@ -1989,8 +2043,10 @@ pub fn configured_app_with_route_params(
                     log.err("application startup cleanup failed: {s}", .{@errorName(err)});
                 };
             }
-            if (self.services.count != 0) {
+            if (self.services.count != 0 or (self.listener_count != 0 and self.worker_config.drain_grace_ms != 0)) {
                 self.service_timer = try xev.Timer.init();
+            }
+            if (self.services.count != 0) {
                 if (self.scheduler == null) {
                     self.scheduler = try core_timer.Scheduler.init(self.io);
                     self.scheduler.?.start(&self.loop);
@@ -2009,7 +2065,7 @@ pub fn configured_app_with_route_params(
             }
             self.arm_cluster_wakeup();
             // A request that raced the arm must not block the loop forever.
-            if (self.cluster_stop_requested.load(.acquire)) self.begin_shutdown();
+            if (self.cluster_stop_requested.load(.acquire)) self.begin_drain();
             try core_loop.run(&self.loop);
             self.flush_dev_log();
             if (self.shutting_down) try self.verify_shutdown();
@@ -2044,7 +2100,7 @@ pub fn configured_app_with_route_params(
         /// Call before `run`; a received signal requests the same shutdown as
         /// `App.shutdown`. Calling after shutdown starts or after `deinit`
         /// returns `error.ApplicationUnavailable`; a second call returns
-        /// `error.SignalWatcherAlreadyInstalled`. `begin_shutdown` stops the
+        /// `error.SignalWatcherAlreadyInstalled`. `stop_accepting` stops the
         /// watcher, and `deinit` releases it after the loop has drained.
         pub fn catch_shutdown_signals(self: *Self) !void {
             if (self.shutting_down or self.deinitialized) {
@@ -2062,7 +2118,7 @@ pub fn configured_app_with_route_params(
         /// Bridges a coalesced signal wakeup into the shared shutdown path.
         fn on_shutdown_signal(context: *anyopaque) void {
             const self: *Self = @ptrCast(@alignCast(context));
-            self.begin_shutdown();
+            self.begin_drain();
         }
 
         /// Arms the recursive file watcher configured for the dev log.
@@ -2220,7 +2276,7 @@ pub fn configured_app_with_route_params(
             };
             if (self.cluster_stop_requested.load(.acquire)) {
                 self.cluster_wakeup_active = false;
-                self.begin_shutdown();
+                self.begin_drain();
                 return .disarm;
             }
 

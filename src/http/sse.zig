@@ -239,6 +239,17 @@ pub const Pool = struct {
     pub fn active_count(self: *const Pool) usize {
         return self.active;
     }
+
+    /// Detach live feeds and let the transport flush each bounded queue before
+    /// its terminal chunk or END_STREAM. A wake can release the slot inline.
+    pub fn drain(self: *Pool) void {
+        if (self.active == 0) return;
+        for (self.slots) |*slot| {
+            if (slot.binding == null or slot.closing) continue;
+            const session = Session{ .slot = slot, .generation = slot.generation };
+            session.close();
+        }
+    }
 };
 
 /// A copyable handle valid on its owning worker until session or worker shutdown.

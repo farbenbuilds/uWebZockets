@@ -1,6 +1,134 @@
 const std = @import("std");
 const support = @import("test_support");
 const testing = std.testing;
+const TcpConnection = support.tcp.TcpConnection;
+const TestApp = support.app.configured_app_with_timeout(2, 1024, 4096, 0);
+
+const ShutdownProbe = struct {
+    app: *TestApp,
+    calls: u32 = 0,
+    delay_ms: u64 = 20,
+    failure: ?anyerror = null,
+
+    fn delayed(context: *anyopaque, _: *support.Request, token: support.AsyncResponse) void {
+        const self: *ShutdownProbe = @ptrCast(@alignCast(context));
+        self.calls += 1;
+        token.sleep_complete(self.delay_ms, "200 OK", "Connection: keep-alive\r\nX-Test: true\r\n", "ready") catch |err| {
+            self.failure = err;
+        };
+        self.app.shutdown() catch |err| {
+            self.failure = err;
+        };
+        self.app.request_shutdown();
+    }
+
+    fn subscribe(context: *anyopaque, request: *support.Request, response: *support.Response) void {
+        const self: *ShutdownProbe = @ptrCast(@alignCast(context));
+        self.calls += 1;
+        defer self.app.request_shutdown();
+        const session = response.begin_sse(request, .{}) catch |err| {
+            self.failure = err;
+            return;
+        };
+        _ = session.send_comment("active") catch |err| {
+            self.failure = err;
+        };
+    }
+};
+
+fn exchange(probe: *ShutdownProbe, request: []const u8, response: []u8) ![]const u8 {
+    const server = probe.app;
+    try server.listen("127.0.0.1", 0);
+    const port = try support.tcp.listener_port(&server.listeners[0]);
+    const addr = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const client = try addr.connect(testing.io, .{ .mode = .stream });
+    defer client.close(testing.io);
+    var bytes: [256]u8 = undefined;
+    var writer = client.writer(testing.io, &bytes);
+    try writer.interface.writeAll(request);
+    try writer.interface.flush();
+    try server.run();
+    if (probe.failure) |err| return err;
+    try testing.expectEqual(1, probe.calls);
+    try testing.expectEqual(0, server.pool.count_active());
+    try testing.expectEqual(0, server.sse_pool.active_count());
+    try testing.expect(server.listeners[0].close_complete);
+    var reader = client.reader(testing.io, &bytes);
+    const n = try reader.interface.readSliceShort(response);
+    return response[0..n];
+}
+
+const delayed_request = "GET /delay HTTP/1.1\r\nHost: test\r\n\r\n";
+
+test "drain: a loop callback preserves parked work and retires a pipelined socket once" {
+    var server = try TestApp.init(testing.io);
+    defer server.deinit();
+    var probe = ShutdownProbe{ .app = &server };
+    _ = try server.get_async_context("/delay", &probe, ShutdownProbe.delayed);
+    var response: [512]u8 = undefined;
+    try testing.expectEqualStrings(
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Test: true\r\nConnection: close\r\n\r\nready",
+        try exchange(&probe, delayed_request ++ delayed_request, &response),
+    );
+}
+
+const builder = support.Server.builder(testing.io).with_max_clients(2)
+    .with_max_ws_message_size(1024).with_write_queue_size(4096).with_idle_timeout_ms(0);
+
+test "drain: the grace deadline cancels an outstanding sleep even without services" {
+    inline for (.{ 0, 20 }) |grace| {
+        var server = try builder.with_drain_grace_ms(grace).build(testing.allocator);
+        defer server.deinit();
+        var probe = ShutdownProbe{ .app = &server, .delay_ms = 30_000 };
+        _ = try server.get_async_context("/delay", &probe, ShutdownProbe.delayed);
+        var response: [128]u8 = undefined;
+        try testing.expectEqualStrings("", try exchange(&probe, delayed_request, &response));
+        try testing.expect(server.drain_window == null);
+    }
+}
+
+test "drain: an SSE subscription sends its queued data and final chunk before release" {
+    var server = try builder.with_sse_sessions(1, 512).with_drain_grace_ms(200).build(testing.allocator);
+    defer server.deinit();
+    var probe = ShutdownProbe{ .app = &server };
+    _ = try server.get_context("/events", &probe, ShutdownProbe.subscribe);
+    var response: [512]u8 = undefined;
+    const bytes = try exchange(&probe, "GET /events HTTP/1.1\r\nHost: test\r\n\r\n", &response);
+    try testing.expect(std.mem.indexOf(u8, bytes, ": active\n\n") != null);
+    try testing.expect(std.mem.endsWith(u8, bytes, "0\r\n\r\n"));
+}
+
+fn render(_: *anyopaque, writer: *std.Io.Writer) !void {
+    try writer.writeAll("body");
+}
+
+test "drain: fixed, chunked and direct responses commit one close field" {
+    const headers = "a: 1\r\nCoNnEcTion: keep-alive\r\nb: 2\r\nKeep-Alive: timeout=10\r\n";
+    const fields = "a: 1\r\nb: 2\r\nConnection: close\r\n\r\n";
+    var queue: [256]u8 = undefined;
+    var conn = TcpConnection{ .socket = undefined, .write_queue = &queue, .write_batch_depth = 1, .draining = true };
+    var response = support.Response{ .target = .{ .tcp = &conn } };
+    try response.append_header("Connection", "close");
+    try response.append_header("X-First", "yes");
+    try response.end_with_headers("200 OK", headers, "body");
+    try testing.expectEqualStrings("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nX-First: yes\r\n" ++ fields ++ "body", queue[0..conn.write_len]);
+    try testing.expect(conn.close_when_drained);
+
+    conn.set_write_len(0);
+    conn.close_when_drained = false;
+    response = .{ .target = .{ .tcp = &conn } };
+    try response.begin_chunked("200 OK", headers);
+    try testing.expect(!conn.close_when_drained);
+    try response.end_chunks();
+    try testing.expect(conn.close_when_drained);
+    try testing.expectEqualStrings("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" ++ fields ++ "0\r\n\r\n", queue[0..conn.write_len]);
+
+    conn.set_write_len(0);
+    conn.close_when_drained = false;
+    try support.http_response.write_http1_rendered(&conn, "200 OK", headers, &response, render);
+    try testing.expectEqualStrings("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n" ++ fields ++ "body", queue[conn.write_head..][0..conn.write_len]);
+    try testing.expect(conn.close_when_drained);
+}
 
 test "drain: finish when quiet or force outstanding work at the deadline" {
     const window = support.drain.Window.start(100, 50);
@@ -22,7 +150,6 @@ test "drain: zero disables grace and large deadlines saturate" {
 }
 
 test "drain: grace is independent of keep-alive and request timeouts" {
-    const builder = support.Server.builder(testing.io).with_max_clients(1);
     try testing.expectEqual(5000, builder.configuration().drain_grace_ms);
     const configured = builder.with_drain_grace_ms(17).with_idle_timeout_ms(0).with_header_read_timeout_ms(0);
     var server = try configured.build(testing.allocator);

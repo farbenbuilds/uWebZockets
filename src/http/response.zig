@@ -180,6 +180,20 @@ fn log_http_request(conn: *TcpConnection, status: u16) void {
     });
 }
 
+/// Commit the complete head atomically, including the shutdown directive on
+/// fixed, chunked and file responses that have yet to send their fields.
+pub fn write_http1_parts(
+    conn: *TcpConnection,
+    framing: []const u8,
+    pending: []const u8,
+    headers: []const u8,
+    body: []const u8,
+) !void {
+    if (!conn.draining) return tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n", body });
+    var head = response_fields.ClosingHead{};
+    try tcp_file.write_data_parts(conn, try head.collect(framing, pending, headers, body));
+}
+
 /// Renders a prevalidated async response directly into an empty plaintext ring.
 pub fn write_http1_rendered(
     conn: *TcpConnection,
@@ -198,9 +212,15 @@ pub fn write_http1_rendered(
     // against the first body byte so the rendered body never moves.
     var framing_buffer: [128]u8 = undefined;
     const largest_head = try http_status.format_http1_framing(&framing_buffer, status, std.math.maxInt(usize));
-    const framing_space = largest_head.len + "\r\n".len;
-    if (framing_space > conn.write_queue.len or headers.len > conn.write_queue.len - framing_space) return error.WouldBlock;
-    const body_start = framing_space + headers.len;
+    var head = response_fields.ClosingHead{};
+    const fields = if (conn.draining)
+        try head.collect("", "", headers, "")
+    else
+        &[_][]const u8{ headers, "\r\n" };
+    var fields_len: usize = 0;
+    for (fields) |part| fields_len += part.len;
+    if (fields_len > conn.write_queue.len or largest_head.len > conn.write_queue.len - fields_len) return error.WouldBlock;
+    const body_start = largest_head.len + fields_len;
     const body_length = length: {
         if (conn.suppress_response_body) {
             var discard_buffer: [64]u8 = undefined;
@@ -214,11 +234,14 @@ pub fn write_http1_rendered(
     };
 
     const framing = try http_status.format_http1_framing(&framing_buffer, status, body_length);
-    const header_start = body_start - (framing.len + headers.len + "\r\n".len);
+    const header_start = body_start - (framing.len + fields_len);
     const head_length = body_start - header_start;
     @memcpy(conn.write_queue[header_start..][0..framing.len], framing);
-    @memcpy(conn.write_queue[header_start + framing.len ..][0..headers.len], headers);
-    @memcpy(conn.write_queue[body_start - "\r\n".len .. body_start], "\r\n");
+    var offset = header_start + framing.len;
+    for (fields) |part| {
+        @memcpy(conn.write_queue[offset..][0..part.len], part);
+        offset += part.len;
+    }
     conn.write_head = header_start;
     const sent_length = if (conn.suppress_response_body) 0 else body_length;
     conn.set_write_len(head_length + sent_length);
@@ -227,7 +250,7 @@ pub fn write_http1_rendered(
     if (conn.write_batch_depth == 0) tcp_file.flush_batched(conn);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     log_http_request(conn, code);
-    if (headers_have_token(headers, "Connection", "close")) tcp.close_after_flush(conn);
+    if (conn.draining or headers_have_token(headers, "Connection", "close")) tcp.close_after_flush(conn);
 }
 
 /// Transport-neutral synchronous response writer.
@@ -313,15 +336,12 @@ pub const Response = struct {
 
                 // Write the head as scatter parts so header size is bounded by
                 // the write ring, not by a fixed concatenation buffer.
-                if (conn.suppress_response_body or status_forbids_body(code)) {
-                    try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n" });
-                } else {
-                    try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n", body });
-                    observe.sent(&conn.req, body.len);
-                }
+                const payload = if (conn.suppress_response_body or status_forbids_body(code)) "" else body;
+                try write_http1_parts(conn, framing, pending, headers, payload);
+                if (payload.len != 0) observe.sent(&conn.req, payload.len);
                 observe.finish(&conn.req, code, conn.peer_ip());
                 log_http_request(conn, code);
-                if (close_requested) tcp.close_after_flush(conn);
+                if (conn.draining or close_requested) tcp.close_after_flush(conn);
             },
             .http3 => |target| {
                 var combined_buffer: [pending_header_capacity * 2]u8 = undefined;
@@ -406,7 +426,7 @@ pub const Response = struct {
                     file,
                     offset,
                     length,
-                    close_requested,
+                    conn.draining or close_requested,
                 );
                 log_http_request(conn, code);
             },
@@ -436,7 +456,7 @@ pub const Response = struct {
                 const pending = self.pending_headers[0..self.pending_header_length];
                 const close_requested = headers_have_token(pending, "Connection", "close") or
                     headers_have_token(headers, "Connection", "close");
-                try conn.begin_buffered_file_response(status, pending, headers, source, close_requested);
+                try conn.begin_buffered_file_response(status, pending, headers, source, conn.draining or close_requested);
                 log_http_request(conn, code);
             },
             .http2 => |target| {
@@ -470,13 +490,13 @@ pub const Response = struct {
         switch (self.target) {
             .tcp => |conn| {
                 const pending = self.pending_headers[0..self.pending_header_length];
-                self.close_after_end = headers_have_token(pending, "Connection", "close") or
+                self.close_after_end = conn.draining or headers_have_token(pending, "Connection", "close") or
                     headers_have_token(headers, "Connection", "close");
                 if (conn.suppress_response_body) return error.BodyNotAllowed;
 
                 var framing_buffer: [128]u8 = undefined;
                 const framing = try http_status.format_http1_chunked_framing(&framing_buffer, status);
-                try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n" });
+                try write_http1_parts(conn, framing, pending, headers, "");
                 conn.req.observation.status = code;
                 log_http_request(conn, code);
             },
