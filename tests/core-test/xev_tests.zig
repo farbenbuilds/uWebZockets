@@ -156,7 +156,18 @@ test "xev: every loop in one process uses the same backend" {
     try std.testing.expect(cycle.woke);
 }
 
-const EpollCase = enum { accept, ready_accept, read, ready_read, ready_write, watch, client_connect, client_io };
+const EpollCase = enum {
+    accept,
+    ready_accept,
+    read,
+    ready_read,
+    ready_write,
+    retire,
+    linger,
+    watch,
+    client_connect,
+    client_io,
+};
 
 fn check_epoll_cancel(scenario: EpollCase) !void {
     if (comptime !xev.dynamic or !@hasField(xev.Backend, "epoll")) return error.SkipZigTest;
@@ -187,6 +198,7 @@ fn run_epoll_case(scenario: EpollCase) !void {
         switch (scenario) {
             .accept, .ready_accept => port = try close_listener(&loop, port, arm, scenario == .ready_accept),
             .read, .ready_read, .ready_write => try close_io(&loop, arm, scenario),
+            .retire, .linger => try check_slot_retirement(&loop.xev_loop, scenario == .linger, arm),
             .watch => try close_watch(&loop.xev_loop),
             .client_connect, .client_io => try close_client(&loop.xev_loop, scenario == .client_io),
         }
@@ -337,6 +349,75 @@ test "xev: epoll cancel retires a ready write in the closing tick" {
 
 test "xev: epoll cancel delivers an accept that won the closing tick" {
     try check_epoll_cancel(.ready_accept);
+}
+
+const Retirement = struct {
+    const Pool = support.pool.freelist_pool(tcp.TcpConnection, 1);
+
+    pool: Pool,
+    releases: usize = 0,
+    reusable: ?bool = null,
+
+    fn release(userdata: *anyopaque, conn: *tcp.TcpConnection) void {
+        const self: *Retirement = @ptrCast(@alignCast(userdata));
+        if (!conn.close_complete or !self.pool.release(conn)) @panic("premature or duplicate release");
+        self.releases += 1;
+    }
+
+    fn probe(
+        userdata: ?*Retirement,
+        _: *xev.Loop,
+        _: *xev.Completion,
+        result: xev.Timer.RunError!void,
+    ) xev.CallbackAction {
+        result catch @panic("retirement timer failed");
+        const self = userdata.?;
+        const slot = self.pool.acquire();
+        self.reusable = slot != null;
+        if (slot) |conn| {
+            if (!self.pool.release(conn)) @panic("probe lost its slot");
+        }
+        return .disarm;
+    }
+};
+
+fn check_slot_retirement(loop: *xev.Loop, blocking: bool, abortive: bool) !void {
+    const linux = std.os.linux;
+    var trace = Retirement{ .pool = try Retirement.Pool.init() };
+    defer trace.pool.deinit();
+    var timer = try xev.Timer.init();
+    defer timer.deinit();
+    var tick: xev.Completion = .{};
+    const socket = try xev.TCP.init(try std.Io.net.IpAddress.parse("127.0.0.1", 0));
+    const fd = xev.tcp_fd(socket);
+    if (blocking or abortive) {
+        const linger = linux.linger{ .onoff = 1, .linger = @intFromBool(blocking) };
+        const bytes = std.mem.asBytes(&linger);
+        if (linux.errno(linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.LINGER, bytes, bytes.len)) != .SUCCESS) {
+            tcp.close_socket(fd);
+            return error.SetLingerFailed;
+        }
+    }
+    const conn = trace.pool.acquire().?;
+    conn.* = .{ .loop = loop, .socket = socket, .pool_ptr = &trace, .on_close_cb = Retirement.release };
+    tcp.close_connection(conn);
+    const deferred = trace.pool.count_active() == 1 and std.c.fcntl(fd, std.posix.F.GETFD) >= 0;
+    // The pinned backend runs timers after submissions, before polling new
+    // accepts or collecting thread-pool completions. No wall-clock race.
+    timer.run(loop, &tick, 0, Retirement, &trace, Retirement.probe);
+    try loop.run(.until_done);
+    try std.testing.expect(deferred);
+    try std.testing.expectEqual(@as(usize, 1), trace.releases);
+    try std.testing.expectEqual(@as(?bool, !blocking), trace.reusable);
+    try std.testing.expect(std.c.fcntl(fd, std.posix.F.GETFD) < 0);
+}
+
+test "xev: epoll TCP close retires the slot before the next accept poll" {
+    try check_epoll_cancel(.retire);
+}
+
+test "xev: epoll TCP close keeps positive SO_LINGER on the thread pool" {
+    try check_epoll_cancel(.linger);
 }
 
 const Watcher = support.file_watch.Watcher;

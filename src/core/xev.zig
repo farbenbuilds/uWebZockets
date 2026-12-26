@@ -74,6 +74,28 @@ pub inline fn linux_listener_needs_nonblocking() bool {
     return api.backend == .epoll;
 }
 
+/// Run a nonblocking TCP close on the owning loop. Otherwise a peer can
+/// observe FIN and reconnect before epoll collects the thread-pool result.
+pub fn order_tcp_close(completion: *Completion) void {
+    if (comptime !api.dynamic or !@hasField(Backend, "epoll")) return;
+    if (api.backend != .epoll) return;
+
+    // The pinned epoll backend queues close behind the socket's cancels.
+    // Submission runs both close and its callback before polling accepts.
+    const pending = &completion.value.epoll;
+    std.debug.assert(pending.flags.state == .adding);
+    const linux = std.os.linux;
+    var linger: linux.linger = undefined;
+    var size: linux.socklen_t = @sizeOf(linux.linger);
+    const fd = pending.op.close.fd;
+    const result = linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.LINGER, @ptrCast(&linger), &size);
+    // Inherited sockets may have a blocking linger policy. If the query
+    // fails, keep the backend's worker-thread default.
+    if (linux.errno(result) != .SUCCESS or size != @sizeOf(linux.linger)) return;
+    if (linger.onoff != 0 and linger.linger != 0) return;
+    pending.flags.threadpool = false;
+}
+
 /// Reports whether canceling an armed fd completion abandons that completion's
 /// callback. epoll removes the registration without invoking it; the close
 /// callback must clear the flags such a completion would otherwise clear.

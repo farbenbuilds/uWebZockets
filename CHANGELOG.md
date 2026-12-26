@@ -24,6 +24,8 @@ uses Semantic Versioning.
 
 - Epoll shutdown releases duplicated descriptors and retires ready operations
   exactly once when a cancellation races a callback.
+- Epoll returns a nonblocking TCP connection's slot before polling for new
+  accepts, so a client can reconnect immediately after a clean close.
 - TLS shutdown flushes pending ciphertext before closing. A blocked
   WebSocket subscriber no longer stalls the publish loop.
 

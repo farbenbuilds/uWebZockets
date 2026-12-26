@@ -3283,6 +3283,7 @@ fn submit_socket_close(conn: *TcpConnection) void {
             }
         }).cb,
     );
+    xev.order_tcp_close(&conn.close_completion);
 }
 
 fn on_read_cancel_complete(
