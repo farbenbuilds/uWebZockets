@@ -3,6 +3,30 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.9.0] - Unreleased
+
+### Added
+
+- Running workers drain active TCP connections on shutdown. The default
+  grace period is five seconds. `with_drain_grace_ms(0)` closes immediately.
+- Linux workers can adopt up to four listening sockets with
+  `App.listen_systemd` or overlap a dedicated pair with `App.listen_rolling`.
+  The [example](examples/rolling_server.zig) and [ADR 0027](docs/adr/0027-graceful-drain.md)
+  cover handoff and startup limits.
+
+### Changed
+
+- HTTP/1.1 finishes the current request, HTTP/2 sends GOAWAY and drains
+  admitted streams, and WebSockets wait for a peer Close after sending 1001.
+  The default connection slab grows by 48 bytes per slot on 64-bit targets.
+
+### Fixed
+
+- Epoll shutdown releases duplicated descriptors and retires ready operations
+  exactly once when a cancellation races a callback.
+- TLS shutdown flushes pending ciphertext before closing. A blocked
+  WebSocket subscriber no longer stalls the publish loop.
+
 ## [2.8.0] - Unreleased
 
 ### Added
