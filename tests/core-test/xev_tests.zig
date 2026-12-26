@@ -232,6 +232,11 @@ fn close_listener(loop: *core_loop.Loop, port: u16, arm: bool, ready: bool) !u16
     const bound = try tcp.listener_port(&server);
     tcp.accept_start(&server, loop);
     if (arm or ready) try loop.xev_loop.run(.no_wait);
+    // A kernel close completion may arrive before a queued accept retires.
+    server.close_complete = true;
+    const finished_early = server.is_drained();
+    server.close_complete = false;
+    try std.testing.expect(!finished_early);
     if (ready) {
         server.finish_accepted = true;
         const address = try std.Io.net.IpAddress.parse("127.0.0.1", bound);
@@ -252,6 +257,7 @@ fn close_listener(loop: *core_loop.Loop, port: u16, arm: bool, ready: bool) !u16
     }
     try core_loop.run(loop);
     try std.testing.expectEqual(@as(usize, @intFromBool(ready)), probe.count);
+    try std.testing.expect(server.is_drained());
     try std.testing.expect(server.close_complete);
     try std.testing.expectEqual(.dead, server.accept_completion.state());
     try std.testing.expectEqual(.dead, server.accept_cancel_completion.state());

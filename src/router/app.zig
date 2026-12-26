@@ -961,9 +961,9 @@ pub fn configured_app_with_route_params(
             return @intCast(@divTrunc(@max(ns, 0), std.time.ns_per_ms));
         }
 
-        fn listeners_closing(self: *const Self) bool {
+        fn listeners_closing(self: *Self) bool {
             for (self.listeners[0..self.listener_count]) |*server| {
-                if (!server.close_complete) return true;
+                if (!server.is_drained()) return true;
             }
             return false;
         }
@@ -1032,19 +1032,19 @@ pub fn configured_app_with_route_params(
             try core_loop.run(&self.loop);
         }
 
-        fn verify_shutdown(self: *const Self) !void {
+        fn verify_shutdown(self: *Self) !void {
             try self.verify_drain();
             if (self.scheduler) |*scheduler| {
                 if (scheduler.failed) return error.ShutdownIncomplete;
             }
         }
 
-        fn verify_drain(self: *const Self) !void {
+        fn verify_drain(self: *Self) !void {
             try self.verify_core_shutdown();
             if (self.services.started != 0 or self.service_timer_active) return error.ShutdownIncomplete;
         }
 
-        fn verify_core_shutdown(self: *const Self) !void {
+        fn verify_core_shutdown(self: *Self) !void {
             if (self.drain_window != null) return error.ShutdownIncomplete;
             if (self.pool.count_active() != 0 or self.sse_pool.active_count() != 0) return error.ShutdownIncomplete;
             if (self.scheduler) |*scheduler| {

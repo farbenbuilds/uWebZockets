@@ -3406,6 +3406,13 @@ pub const TcpServer = struct {
     close_complete: bool = false,
     accept_retry_active: bool = false,
     accept_retry_cancel_active: bool = false,
+
+    /// Closing a listener does not retire a concurrent accept or its cancel.
+    /// A winning accept can still hand a connection to a draining worker.
+    pub fn is_drained(self: *TcpServer) bool {
+        if (!self.close_complete or self.accept_retry_active or self.accept_retry_cancel_active) return false;
+        return self.accept_completion.state() == .dead and self.accept_cancel_completion.state() == .dead;
+    }
 };
 
 /// Binds a non-blocking TCP listener without starting accept completions.
