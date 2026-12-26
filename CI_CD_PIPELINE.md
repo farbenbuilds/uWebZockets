@@ -156,7 +156,7 @@ out of the rejection and server logs.
 ### Observability gates
 
 Both tracing builds run the centralized tests with metrics enabled and
-disabled. The sanitizer leg enables tracing, sessions and JWT. SQL CI runs
+disabled. The sanitizer leg enables tracing, sessions, JWT and S3. SQL CI runs
 the [seven-span trace](tests/observability-test/chain_tests.zig) with a
 TLS PostgreSQL service, a loopback PutObject fixture and a one-slot job queue.
 The exporter tests use a certificate-verified local OTLP receiver.
@@ -175,6 +175,38 @@ nix develop "path:.#observability" -c python3 -B scripts/check_observability.py 
 
 The extra development shell supplies the independent Python parser.
 The native build and consumer packages require only the Zig toolchain.
+
+### S3 gates
+
+The test and publish workflows exercise [S3](docs/s3.md) with a verified
+loopback TLS server. The suite checks SigV4 and presigning vectors, streaming
+limits, retries, cancellation, multipart responses and redaction. It runs
+with tracing and with metrics disabled. The sanitizer suite also enables S3.
+Windows and both macOS jobs run the S3 tests with tracing on their native
+event loops after the default suite.
+
+```sh
+zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3 --summary all
+zig build test-unit -Ds3=true -Dmetrics=false -Dtest-filter=s3 --summary all
+zig build s3-allocations s3-examples -Ds3=true --summary all
+sh scripts/check_s3_feature_gates.sh
+sh scripts/check_package_paths.sh -Ds3=true
+sh scripts/test_minio.sh
+```
+
+The allocation check inspects the isolated codec object's symbols and
+external calls. The worker test exhausts caller storage before submitting
+four chained requests. BoringSSL allocates TLS state for each connection,
+outside the codec check. The consumer gate inspects enabled, disabled and
+enabled-but-unused binaries. A separate build uses the manifest-filtered
+package to exercise the public module from a clean checkout.
+
+The optional MinIO script reports a skip when no local `minio` binary
+is installed. Set `UWZ_MINIO_BIN` to require a particular binary. With
+MinIO, curl and OpenSSL available, it creates a disposable HTTPS store,
+checks all ten operations and both presigned methods, runs both examples,
+and checks that credentials and signatures stayed out of their output.
+It needs no cloud account.
 
 ### Protobuf and gRPC gates
 
@@ -261,21 +293,24 @@ incremental frame inputs. The WebSocket receive target drives Tachyon's
 transitive `tachyon.zslay.Conn` parser through staged reads.
 `zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1` runs separate bounded
 Smith campaigns for JWT and session envelopes.
+`zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1` gives S3 canonical
+targets and XML decoding independent budgets.
 `zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1`
 gives W3C context and span attribute encoding a separate iteration budget
 from OTLP response decoding.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
-It separately compiles the thirteen sanitizer-coverage libFuzzer objects used by
+It separately compiles the fifteen sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
 parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, gRPC,
-JWT compact tokens, session envelopes, W3C trace context, and OTLP traces.
+JWT compact tokens, session envelopes, W3C trace context, OTLP traces,
+S3 canonicalization and S3 XML.
 
 ## OSS-Fuzz compatibility
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
 Docker build copies the exact revision under test, verifies the Zig 0.17.1
-archive checksum, builds all thirteen `LLVMFuzzerTestOneInput` entrypoints, links
+archive checksum, builds all fifteen `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
@@ -491,7 +526,7 @@ Existing releases need no retagging. Downstream verification tags skip this job.
 - Run formatting, convention, and documentation link checks.
 - Run Debug tests and safe/fast build checks.
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
-- Run the ClusterFuzzLite bad-build check and bounded batch for all thirteen
+- Run the ClusterFuzzLite bad-build check and bounded batch for all fifteen
   OSS-Fuzz targets.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the

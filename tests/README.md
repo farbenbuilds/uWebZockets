@@ -15,6 +15,7 @@ directories. Production code under `src/` never imports anything from here.
 | `ws-test/` | RFC 6455 framing and bleeding-edge WebSocket integration. |
 | `quic-test/` | QUIC, UDP, HTTP/3, and WebTransport suites. |
 | `sql-test/` | PostgreSQL, SQLite, session revocation, wire codecs, migrations, runtime, and metrics. |
+| `s3-test/` | SigV4, presigned URLs, XML, worker HTTPS transfers, retries, multipart and MinIO. |
 | `observability-test/` | Prometheus metrics, terminal dev log, file watchers. |
 | `app-test/` | Framework, router, RPC, configuration, module services, sealed sessions, JWTs and authentication routes. |
 | `transport-test/` | Client, TLS, HTTPS key rotation and TLS echo. |
@@ -73,6 +74,12 @@ Fixtures stay outside the category tree: `autobahn/`, `h1spec/`, `c_api/`,
   check needs OpenSSL, curl and loopback access.
   `zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1`
   exercises the compact JWT and session envelope parsers.
+- `zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3` exercises
+  S3 vectors and the verified TLS peer. `zig build s3-allocations -Ds3=true`
+  inspects the isolated codec object. `zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1`
+  runs the canonicalization and XML campaigns. See the
+  [S3 gates](../CI_CD_PIPELINE.md#s3-gates) for downstream builds and the
+  disposable `sh scripts/test_minio.sh` fixture.
 - Other optional features include `-Dproto=true`, `-Dgrpc=true`, `-Dsql=true`
   and `-Dsqlite=true`.
 
