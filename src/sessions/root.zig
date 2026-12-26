@@ -116,6 +116,12 @@ pub const Issued = struct {
     set_cookie: []const u8,
 };
 
+/// A payload change must rotate the session identity and CSRF secret.
+pub const Renewal = union(enum) {
+    refresh,
+    rotate: []const u8,
+};
+
 /// Stable-address state owned by one event-loop worker. Do not copy after start.
 pub const Worker = struct {
     keys: keyring.Keyring = .{},
@@ -147,6 +153,18 @@ pub const Worker = struct {
         const now = try self.clock_now();
         _ = try self.deadline(identity, now);
         return now;
+    }
+
+    /// Recheck the original session on this worker, even after asynchronous
+    /// admission. The caller must retain its OpenStorage through renewal.
+    pub fn renew(self: *Worker, previous: Session, renewal: Renewal, out: *CookieBuffer) Error!Issued {
+        const now = try self.check_expiry(previous.identity);
+        var identity = previous.identity;
+        identity.last_seen = now;
+        if (renewal == .rotate) return self.issue_new(&identity, now, renewal.rotate, out);
+        if (previous.payload.len > max_payload_bytes) return error.PayloadTooLarge;
+        const nonce = try self.keys.next_nonce();
+        return self.issue(identity, now, previous.csrf, previous.payload, &nonce, out);
     }
 
     /// Atomically replaces the prepared ring on its owning worker.
@@ -273,22 +291,12 @@ pub const Handle = struct {
 
     /// A privilege change replaces the identity and CSRF secret within its original lifetime.
     pub fn rotate(self: Handle, previous: Session, payload: []const u8, out: *CookieBuffer) Error!Issued {
-        const now = try self.worker.clock_now();
-        _ = try self.worker.deadline(previous.identity, now);
-        var identity = previous.identity;
-        identity.last_seen = now;
-        return self.worker.issue_new(&identity, now, payload, out);
+        return self.worker.renew(previous, .{ .rotate = payload }, out);
     }
 
     /// Reissues an authenticated session with a fresh idle deadline and the same identity.
     pub fn refresh(self: Handle, previous: Session, out: *CookieBuffer) Error!Issued {
-        const now = try self.worker.clock_now();
-        _ = try self.worker.deadline(previous.identity, now);
-        if (previous.payload.len > max_payload_bytes) return error.PayloadTooLarge;
-        var identity = previous.identity;
-        identity.last_seen = now;
-        const nonce = try self.worker.keys.next_nonce();
-        return self.worker.issue(identity, now, previous.csrf, previous.payload, &nonce, out);
+        return self.worker.renew(previous, .refresh, out);
     }
 
     /// Clears the browser cookie. Stateless copies remain valid until expiry or key retirement.

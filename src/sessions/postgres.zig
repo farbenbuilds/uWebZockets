@@ -96,15 +96,17 @@ pub const Admission = struct { context: *anyopaque, callback: AdmittedCallback }
 /// New privileges vetted by the application and bound to the current session.
 pub const PrivilegeChange = struct { payload: []const u8, csrf_token: []const u8 };
 /// Login assumes the application has already authenticated the caller and
-/// validated login CSRF policy. Logout and replacement check session CSRF.
+/// validated login CSRF policy. Refresh, logout and replacement check session CSRF.
 pub const RouteAction = union(enum) {
     admit: Admission,
     login: []const u8,
+    /// Supply the CSRF token to renew idle time after authoritative admission.
+    refresh: []const u8,
     logout: []const u8,
     replace: PrivilegeChange,
 };
 
-const RouteCompletion = union(enum) { admit: Admitted, issue: sessions.Issued, clear: []const u8 };
+const RouteCompletion = union(enum) { admit: Admitted, refresh: sessions.Session, issue: sessions.Issued, clear: []const u8 };
 const Admitted = struct { continuation: Admission, session: sessions.Session };
 const PreparedRoute = struct { action: Action, completion: RouteCompletion };
 const RouteError = sessions.Error || error{InvalidCsrf};
@@ -144,23 +146,30 @@ pub const RouteOperation = struct {
     }
 
     fn prepare(self: *RouteOperation, handle: sessions.Handle, action: RouteAction) RouteError!PreparedRoute {
-        if (action == .login) return self.prepare_login(handle, action.login);
-
+        const csrf = switch (action) {
+            .login => |payload| return self.prepare_login(handle, payload),
+            .admit => null,
+            .refresh, .logout => |token| token,
+            .replace => |change| change.csrf_token,
+        };
         const session = try handle.open(&self.plaintext);
+        if (csrf) |token| {
+            if (!session.verify_csrf(token)) return error.InvalidCsrf;
+        }
         const now_s = try handle.worker.check_expiry(session.identity);
         const lookup: Lookup = .{ .id = session.identity.id, .now_s = now_s };
         if (action == .admit) return .{
             .action = .{ .admit = lookup },
             .completion = .{ .admit = .{ .continuation = action.admit, .session = session } },
         };
-        if (action == .logout) {
-            if (!session.verify_csrf(action.logout)) return error.InvalidCsrf;
-            return .{
-                .action = .{ .revoke = lookup },
-                .completion = .{ .clear = try handle.logout(&self.cookie_buffer) },
-            };
-        }
-        if (!session.verify_csrf(action.replace.csrf_token)) return error.InvalidCsrf;
+        if (action == .refresh) return .{
+            .action = .{ .admit = lookup },
+            .completion = .{ .refresh = session },
+        };
+        if (action == .logout) return .{
+            .action = .{ .revoke = lookup },
+            .completion = .{ .clear = try handle.logout(&self.cookie_buffer) },
+        };
         const issued = try handle.rotate(session, action.replace.payload, &self.cookie_buffer);
         return .{
             .action = .{ .replace = .{ .old = lookup, .new = identity_record(issued.identity) } },
@@ -199,6 +208,12 @@ pub const RouteOperation = struct {
                 };
                 admitted.continuation.callback(admitted.continuation.context, admitted.session, response);
             },
+            .refresh => |session| {
+                const issued = self.worker.renew(session, .refresh, &self.cookie_buffer) catch |err| {
+                    return reply(response, route_status(err), private_headers);
+                };
+                reply_cookie(response, issued.set_cookie);
+            },
             .issue => |issued| {
                 _ = self.worker.check_expiry(issued.identity) catch |err| {
                     return reply(response, route_status(err), private_headers);
@@ -212,6 +227,7 @@ pub const RouteOperation = struct {
     fn clear(self: *RouteOperation) void {
         self.plaintext.clear();
         std.crypto.secureZero(u8, &self.cookie_buffer);
+        std.crypto.secureZero(u8, std.mem.asBytes(&self.completion));
         self.busy = false;
     }
 };

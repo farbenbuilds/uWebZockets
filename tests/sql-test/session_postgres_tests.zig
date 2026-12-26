@@ -23,14 +23,15 @@ const Pending = struct {
 };
 
 const CookieClock = struct {
-    now_s: i64 = 100,
+    now_s: std.atomic.Value(i64) = .init(100),
+    after_submit: std.atomic.Value(i64) = .init(0),
     next_epoch: std.atomic.Value(u64) = .init(1),
 
     const key: sessions.Key = .{ .id = 7, .material = @splat(7) };
 
     fn now(context: *anyopaque) i64 {
         const self: *CookieClock = @ptrCast(@alignCast(context));
-        return self.now_s;
+        return self.now_s.load(.acquire);
     }
 
     fn reserve(context: *anyopaque, _: usize, _: [32]u8) error{NonceUnavailable}!u64 {
@@ -65,7 +66,44 @@ test "session PostgreSQL rejects work when the store is unavailable" {
     try std.testing.expectError(error.InvalidTimeout, pending.submit(invalid, .{ .admit = .{ .id = @splat(1), .now_s = 1 } }));
     try std.testing.expectError(error.StoreUnavailable, pending.submit(store, .{ .admit = .{ .id = @splat(1), .now_s = 1 } }));
     try std.testing.expectEqual(@as(?postgres.Outcome, null), pending.outcome);
+
+    var clock: CookieClock = .{};
+    var worker: sessions.Worker = .{};
+    try worker.start(clock.config(), 0);
+    defer worker.deinit();
+    var request: support.Request = .{};
+    const handle: sessions.Handle = .{ .worker = &worker, .request = &request };
+    var cookie: sessions.CookieBuffer = undefined;
+    const login = try handle.login("user", &cookie);
+    const end = std.mem.indexOfScalar(u8, login.set_cookie, ';') orelse return error.InvalidSessionFixture;
+    try request.add_header("cookie", login.set_cookie[0..end]);
+    var plaintext: sessions.OpenStorage = .{};
+    defer plaintext.clear();
+    const opened = try handle.open(&plaintext);
+    var csrf: sessions.CsrfBuffer = undefined;
+    var capture: UnavailableResponse = .{};
+    var state: support.public_api.AsyncResponseState = .{};
+    const response = state.arm(.{ .context = &capture, .complete_fn = UnavailableResponse.complete, .wake_fn = UnavailableResponse.wake });
+    var route: postgres.RouteOperation = .{};
+    route.submit(store, handle, response, .{ .refresh = opened.csrf_token(&csrf) });
+    try std.testing.expect(capture.refused);
+    try std.testing.expect(!route.busy);
+    try std.testing.expect(std.mem.allEqual(u8, &route.plaintext.bytes, 0));
+    try std.testing.expect(std.mem.allEqual(u8, &route.cookie_buffer, 0));
+    try std.testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&route.completion), 0));
 }
+
+const UnavailableResponse = struct {
+    refused: bool = false,
+
+    fn complete(context: *anyopaque, status: []const u8, headers: []const u8, body: []const u8) !void {
+        const self: *UnavailableResponse = @ptrCast(@alignCast(context));
+        self.refused = std.mem.eql(u8, status, "503 Service Unavailable") and
+            std.mem.eql(u8, headers, "Cache-Control: no-store\r\n") and body.len == 0;
+    }
+
+    fn wake(_: *anyopaque) void {}
+};
 
 fn run_statement(live: *fixture.LiveDb, statement: []const u8) !void {
     var capture: fixture.QueryCapture = .{};
@@ -115,7 +153,7 @@ test "session PostgreSQL enforces revocation across workers and restart" {
     const issued = try (sessions.Handle{ .worker = &issuer, .request = &request }).login("subject=1", &cookie_buffer);
     const end = std.mem.indexOfScalar(u8, issued.set_cookie, ';') orelse return error.InvalidSessionFixture;
     try request.add_header("Cookie", issued.set_cookie[0..end]);
-    const original: postgres.Lookup = .{ .id = issued.identity.id, .now_s = clock.now_s };
+    const original: postgres.Lookup = .{ .id = issued.identity.id, .now_s = CookieClock.now(&clock) };
     try std.testing.expectEqual(.applied, try run(&first, .{ .insert = .{ .id = original.id, .expires_at_s = issued.identity.expires_at } }));
     try std.testing.expectEqual(.denied, try run(&first, .{ .insert = .{ .id = original.id, .expires_at_s = 300 } }));
 
@@ -130,11 +168,11 @@ test "session PostgreSQL enforces revocation across workers and restart" {
         defer storage.clear();
         const handle: sessions.Handle = .{ .worker = &verifier, .request = &request };
         const opened = try handle.open(&storage);
-        try std.testing.expectEqual(.applied, try run(&second, .{ .admit = .{ .id = opened.identity.id, .now_s = clock.now_s } }));
+        try std.testing.expectEqual(.applied, try run(&second, .{ .admit = .{ .id = opened.identity.id, .now_s = CookieClock.now(&clock) } }));
         try std.testing.expectEqual(.denied, try run(&second, .{ .admit = .{ .id = opened.identity.id, .now_s = opened.identity.expires_at } }));
         try std.testing.expectEqual(.applied, try run(&first, .{ .revoke = original }));
         const copied = try handle.open(&storage);
-        try std.testing.expectEqual(.denied, try run(&second, .{ .admit = .{ .id = copied.identity.id, .now_s = clock.now_s } }));
+        try std.testing.expectEqual(.denied, try run(&second, .{ .admit = .{ .id = copied.identity.id, .now_s = CookieClock.now(&clock) } }));
     }
 
     var restarted = try fixture.LiveDb.init();
@@ -146,7 +184,7 @@ test "session PostgreSQL enforces revocation across workers and restart" {
     var storage: sessions.OpenStorage = .{};
     defer storage.clear();
     const copied = try (sessions.Handle{ .worker = &verifier, .request = &request }).open(&storage);
-    try std.testing.expectEqual(.denied, try run(&restarted, .{ .admit = .{ .id = copied.identity.id, .now_s = clock.now_s } }));
+    try std.testing.expectEqual(.denied, try run(&restarted, .{ .admit = .{ .id = copied.identity.id, .now_s = CookieClock.now(&clock) } }));
 }
 
 test "session PostgreSQL permits a single committed mutation of an active identity" {
@@ -190,6 +228,7 @@ const HttpApp = support.ConfiguredAppWithTimeout(4, 1024, 4096, 5000);
 
 const HttpWorker = struct {
     app: HttpApp = undefined,
+    clock: *CookieClock = undefined,
     sql_owner: sql.Sql = undefined,
     operation: postgres.RouteOperation = .{},
     run_failure: ?anyerror = null,
@@ -210,9 +249,14 @@ const HttpWorker = struct {
             self.sql_owner.db.deinit();
             return err;
         };
-        _ = try self.app.sessions(clock.config());
+        self.clock = clock;
+        var config = clock.config();
+        config.idle_timeout = 10;
+        config.absolute_timeout = 20;
+        _ = try self.app.sessions(config);
         _ = try self.app.get_context("/ready", self, ready);
         _ = try self.app.route_async_context(.post, "/login", self, route);
+        _ = try self.app.route_async_context(.post, "/refresh", self, route);
         _ = try self.app.route_async_context(.get, "/protected", self, route);
         _ = try self.app.route_async_context(.post, "/rotate", self, route);
         _ = try self.app.route_async_context(.post, "/logout", self, route);
@@ -246,6 +290,8 @@ const HttpWorker = struct {
         const csrf = request.get_unique_header("x-csrf-token") orelse "";
         const action: postgres.RouteAction = if (std.mem.eql(u8, request.path, "/login"))
             .{ .login = "fixture subject" }
+        else if (std.mem.eql(u8, request.path, "/refresh"))
+            .{ .refresh = csrf }
         else if (std.mem.eql(u8, request.path, "/rotate"))
             .{ .replace = .{ .payload = "fixture administrator", .csrf_token = csrf } }
         else if (std.mem.eql(u8, request.path, "/logout"))
@@ -253,6 +299,11 @@ const HttpWorker = struct {
         else
             .{ .admit = .{ .context = self, .callback = protected } };
         self.operation.submit(.{ .db = &self.sql_owner.db }, handle, response, action);
+        // Advance the clock on the worker between SQL submission and its callback.
+        if (self.operation.busy) {
+            const next = self.clock.after_submit.swap(0, .acq_rel);
+            if (next != 0) self.clock.now_s.store(next, .release);
+        }
     }
 
     fn protected(_: *anyopaque, session: sessions.Session, response: support.AsyncResponse) void {
@@ -295,6 +346,60 @@ fn cookie_header(view: client.ResponseView, output: *sessions.CookieBuffer) !cli
     if (end > output.len) return error.InvalidSessionFixture;
     @memcpy(output[0..end], issued[0..end]);
     return .{ .name = "Cookie", .value = output[0..end] };
+}
+
+fn expect_refresh_denied(port: u16, headers: []const client.Header, status: u16, storage: *client.FetchStorage) !void {
+    const denied = try get(port, .post, "/refresh", headers, storage);
+    try std.testing.expectEqual(status, denied.status);
+    try std.testing.expect(header_value(denied, "set-cookie") == null);
+    try std.testing.expectEqualStrings("no-store", header_value(denied, "cache-control") orelse "");
+}
+
+fn check_idle_refresh(clock: *CookieClock, first: u16, second: u16) !void {
+    var storage: client.FetchStorage = .{};
+    var original: sessions.CookieBuffer = undefined;
+    var refreshed: sessions.CookieBuffer = undefined;
+    const login = try get(first, .post, "/login", &.{}, &storage);
+    const cookie = try cookie_header(login, &original);
+    const admitted = try get(second, .get, "/protected", &.{cookie}, &storage);
+    try std.testing.expectEqual(200, admitted.status);
+    var csrf: sessions.CsrfBuffer = undefined;
+    try std.testing.expectEqual(csrf.len, admitted.body.len);
+    @memcpy(&csrf, admitted.body);
+    const header: client.Header = .{ .name = "X-CSRF-Token", .value = &csrf };
+    try expect_refresh_denied(first, &.{cookie}, 403, &storage);
+    try expect_refresh_denied(first, &.{ cookie, .{ .name = "X-CSRF-Token", .value = "wrong" } }, 403, &storage);
+
+    clock.now_s.store(108, .release);
+    clock.after_submit.store(109, .release);
+    const renewal = try get(second, .post, "/refresh", &.{ cookie, header }, &storage);
+    try std.testing.expectEqual(204, renewal.status);
+    const renewed = try cookie_header(renewal, &refreshed);
+    try std.testing.expect(!std.mem.eql(u8, cookie.value, renewed.value));
+    clock.now_s.store(110, .release);
+    try expect_refresh_denied(first, &.{ cookie, header }, 401, &storage);
+    const active = try get(first, .get, "/protected", &.{renewed}, &storage);
+    try std.testing.expectEqual(200, active.status);
+    try std.testing.expectEqualStrings(&csrf, active.body);
+
+    // Measured from SQL completion, the renewed cookie is live until 119.
+    clock.now_s.store(118, .release);
+    const capped = try get(first, .post, "/refresh", &.{ renewed, header }, &storage);
+    try std.testing.expectEqual(204, capped.status);
+    try std.testing.expect(std.mem.indexOf(u8, header_value(capped, "set-cookie") orelse "", "Max-Age=2;") != null);
+    const last = try cookie_header(capped, &original);
+    clock.now_s.store(120, .release);
+    try expect_refresh_denied(second, &.{ last, header }, 401, &storage);
+
+    const fresh = try get(first, .post, "/login", &.{}, &storage);
+    const pending = try cookie_header(fresh, &original);
+    const read = try get(first, .get, "/protected", &.{pending}, &storage);
+    try std.testing.expectEqual(csrf.len, read.body.len);
+    @memcpy(&csrf, read.body);
+    clock.now_s.store(129, .release);
+    clock.after_submit.store(130, .release);
+    try expect_refresh_denied(second, &.{ pending, header }, 401, &storage);
+    try std.testing.expectEqual(130, CookieClock.now(clock));
 }
 
 test "session PostgreSQL routes commit logout before rejecting a copied cookie on another worker" {
@@ -352,6 +457,7 @@ test "session PostgreSQL routes commit logout before rejecting a copied cookie o
     try std.testing.expectEqual(@as(u16, 204), logout.status);
     try std.testing.expect(std.mem.indexOf(u8, header_value(logout, "set-cookie") orelse return error.MissingSessionCookie, "Max-Age=0") != null);
     try std.testing.expectEqual(@as(u16, 401), (try get(second_port, .get, "/protected", headers[0..1], &storage)).status);
+    try expect_refresh_denied(second_port, &headers, 401, &storage);
 
     const reauthenticated = try get(second_port, .post, "/login", headers[0..1], &storage);
     try std.testing.expectEqual(@as(u16, 204), reauthenticated.status);
@@ -367,4 +473,5 @@ test "session PostgreSQL routes commit logout before rejecting a copied cookie o
     defer restarted.stop(restarted_thread);
     try wait_ready(restarted_port);
     try std.testing.expectEqual(@as(u16, 401), (try get(restarted_port, .get, "/protected", headers[0..1], &storage)).status);
+    try check_idle_refresh(&clock, first_port, restarted_port);
 }
