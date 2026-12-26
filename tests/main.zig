@@ -4,6 +4,7 @@ comptime {
     if (module_options.s3) {
         _ = @import("s3-test/endpoint_tests.zig");
         _ = @import("s3-test/policy_tests.zig");
+        _ = @import("s3-test/signing_tests.zig");
     }
     if (module_options.jwt) _ = @import("app-test/jwt_tests.zig");
     if (module_options.sessions) _ = @import("app-test/sessions_tests.zig");
