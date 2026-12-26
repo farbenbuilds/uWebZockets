@@ -5,6 +5,8 @@ const support = @import("test_support");
 const fixture = @import("http2_server_tests.zig");
 const Session = fixture.TestSession;
 const receive = fixture.profile_receive_frame;
+const ping_ack = "\x00\x00\x08\x06\x01\x00\x00\x00\x00";
+const settings_ack = "\x00\x00\x00\x04\x01\x00\x00\x00\x00";
 
 fn expect_goaway(output: []const u8, last_id: u32, code: support.http2_server.ErrorCode) !void {
     try testing.expect(output.len >= 17);
@@ -15,6 +17,121 @@ fn expect_goaway(output: []const u8, last_id: u32, code: support.http2_server.Er
     try testing.expectEqual(8, header.payload_length);
     try testing.expectEqual(last_id, std.mem.readInt(u32, output[9..13], .big));
     try testing.expectEqual(@backingInt(code), std.mem.readInt(u32, output[13..17], .big));
+}
+
+test "http2 graceful drain ACK order survives blocked GOAWAY and split transport capacity" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{});
+    const callbacks = flow.callbacks();
+    try receive(&session, callbacks, .headers, 4, 1, "\x83\x86\x84");
+    flow.write_capacity = 0;
+    try testing.expectError(error.WouldBlock, session.begin_drain(callbacks));
+    try receive(&session, callbacks, .ping, 0, 0, "first123");
+    flow.write_capacity = 13;
+    try receive(&session, callbacks, .settings, 0, 0, "\x00\x04\x00\x00\xff\xfe");
+    try receive(&session, callbacks, .ping, 0, 0, "\xff\x00second");
+    try receive(&session, callbacks, .settings, 0, 0, "");
+    try receive(&session, callbacks, .ping, 1, 0, "ignoreme");
+    try receive(&session, callbacks, .data, 0, 1, "abc");
+    try testing.expectEqual(0, flow.output_length);
+    try testing.expectEqual(65_532, session.connection.connection_receive_window);
+    try testing.expectEqual(65_534, session.connection.streams.send_windows[0]);
+    try testing.expect(!session.is_closed());
+
+    // Nine bytes remain after GOAWAY. A later SETTINGS ACK must not jump
+    // ahead of the blocked 17-byte PING ACK.
+    flow.write_capacity = 26;
+    try session.flush_pending(callbacks);
+    try testing.expectEqual(17, flow.output_length);
+    try expect_goaway(flow.output[0..flow.output_length], 1, .no_error);
+    flow.write_capacity = 43;
+    try session.flush_pending(callbacks);
+    try testing.expectEqualStrings(ping_ack ++ "first123" ++ settings_ack, flow.output[17..flow.output_length]);
+    flow.write_capacity = 4096;
+    try session.flush_pending(callbacks);
+    try session.flush_pending(callbacks);
+    const replies = ping_ack ++ "first123" ++ settings_ack ++ ping_ack ++ "\xff\x00second" ++ settings_ack;
+    try testing.expectEqualStrings(replies, flow.output[17..][0..replies.len]);
+    const updates = flow.output[17 + replies.len .. flow.output_length];
+    try testing.expectEqual(26, updates.len);
+    try testing.expectEqual(1, try fixture.frame_count(updates, .window_update, 0));
+    try testing.expectEqual(1, try fixture.frame_count(updates, .window_update, 1));
+    try testing.expectEqual(65_535, session.connection.connection_receive_window);
+    try receive(&session, callbacks, .data, 1, 1, "");
+    try testing.expectEqual(1, flow.dispatch_count);
+    try testing.expectEqualStrings("abc", session.requests[0].body);
+    try session.send_response(1, "200 OK", "", "done", callbacks);
+    try testing.expect(session.drain_complete());
+}
+
+test "http2 graceful drain ACK for SETTINGS keeps an otherwise empty session alive" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{});
+    const callbacks = flow.callbacks();
+    try receive(&session, callbacks, .headers, 4, 1, "\x83\x86\x84");
+    flow.write_capacity = 0;
+    try testing.expectError(error.WouldBlock, session.begin_drain(callbacks));
+    try receive(&session, callbacks, .settings, 0, 0, "");
+    try receive(&session, callbacks, .rst_stream, 0, 1, "\x00\x00\x00\x08");
+    flow.write_capacity = 17;
+    try session.flush_pending(callbacks);
+    try expect_goaway(flow.output[0..flow.output_length], 1, .no_error);
+    try testing.expect(!session.drain_complete());
+    flow.write_capacity = 26;
+    try session.begin_drain(callbacks);
+    try session.flush_pending(callbacks);
+    try testing.expectEqualStrings(settings_ack, flow.output[17..flow.output_length]);
+    try testing.expect(session.drain_complete());
+}
+
+test "http2 graceful drain ACK backlog blocks smaller tunnel controls without spending credit" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{});
+    const callbacks = flow.callbacks();
+    var scratch: [128]u8 = undefined;
+    const block = try fixture.connect_ws_header_block(&scratch, &.{"13"}, &.{});
+    try receive(&session, callbacks, .headers, 4, 1, block);
+    try session.begin_response(1, "200 OK", "", callbacks);
+    try session.begin_drain(callbacks);
+    const offset = flow.output_length;
+    flow.write_capacity = offset + 13;
+    try receive(&session, callbacks, .ping, 0, 0, "abcdefgh");
+    const close = "\x88\x02\x03\xe9";
+    try testing.expectError(error.WouldBlock, session.write_response_data(1, close, callbacks));
+    try testing.expectEqual(65_535, session.connection.connection_send_window);
+    try testing.expectEqual(65_535, session.connection.streams.send_windows[0]);
+    try testing.expectEqual(offset, flow.output_length);
+    flow.write_capacity = 4096;
+    try session.flush_pending(callbacks);
+    try session.write_response_data(1, close, callbacks);
+    const data = "\x00\x00\x04\x00\x00\x00\x00\x00\x01" ++ close;
+    try testing.expectEqualStrings(ping_ack ++ "abcdefgh" ++ data, flow.output[offset..flow.output_length]);
+}
+
+test "http2 graceful drain ACK saturation is explicit and session reuse drops pending controls" {
+    var bundle: fixture.TestBundle = .{};
+    var session = try Session.init(bundle.storage());
+    var flow: fixture.FlowState = .{};
+    try fixture.prime_flow_streams(&session, &flow, &.{1});
+    const callbacks = flow.callbacks();
+    try session.begin_drain(callbacks);
+    flow.write_capacity = 0;
+    for (0..8) |_| try receive(&session, callbacks, .ping, 0, 0, "abcdefgh");
+    try testing.expectError(error.PendingAckCapacityReached, receive(&session, callbacks, .settings, 0, 0, ""));
+    flow.write_capacity = 4096;
+    try session.reset();
+    try fixture.prime_flow_streams(&session, &flow, &.{});
+    try session.begin_drain(callbacks);
+    try session.flush_pending(callbacks);
+    try expect_goaway(flow.output[0..flow.output_length], 0, .no_error);
+    try testing.expectEqual(17, flow.output_length);
+    try testing.expect(session.drain_complete());
 }
 
 test "http2 graceful drain freezes admission before GOAWAY can be written" {

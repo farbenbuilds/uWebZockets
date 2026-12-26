@@ -27,6 +27,12 @@ const PendingReset = struct {
     code: ErrorCode,
 };
 
+/// A draining session retains each PING payload beyond the receive buffer.
+const PendingAck = union(enum) {
+    settings,
+    ping: [8]u8,
+};
+
 /// Retains stream identity until its last profile callback has unwound.
 const ProfileSlot = struct {
     id: u32 = 0,
@@ -60,7 +66,9 @@ pub const BodyChunkResult = struct { consumed: usize, paused: bool, closed: bool
 /// response state. RST_STREAM intents use a FIFO bounded by `max_streams`;
 /// exhaustion returns `PendingResetCapacityReached` before closing a new stream.
 /// Graceful GOAWAY retries through `begin_drain` or `flush_pending`.
-/// SETTINGS/PING acknowledgements and fatal GOAWAY remain unbuffered.
+/// During drain up to eight SETTINGS/PING acknowledgements may wait behind
+/// GOAWAY. Exhaustion returns `PendingAckCapacityReached`. Outside drain
+/// acknowledgements are unbuffered, as is a fatal GOAWAY.
 /// `request_fn` receives a session-owned request that stays valid until the
 /// corresponding stream slot is released.
 pub const Callbacks = struct {
@@ -196,6 +204,9 @@ pub fn server_session(comptime max_streams: usize) type {
         pending_resets: [max_streams]PendingReset = undefined,
         pending_reset_head: usize = 0,
         pending_reset_count: usize = 0,
+        pending_acks: [8]PendingAck = undefined,
+        pending_ack_head: u8 = 0,
+        pending_ack_count: u8 = 0,
         // Unreturned connection credit bounds this sum until WINDOW_UPDATE
         // is accepted, including discarded and padded DATA.
         pending_connection_credit: u32 = 0,
@@ -349,6 +360,8 @@ pub fn server_session(comptime max_streams: usize) type {
             self.closed = false;
             self.pending_reset_head = 0;
             self.pending_reset_count = 0;
+            self.pending_ack_head = 0;
+            self.pending_ack_count = 0;
             self.pending_connection_credit = 0;
             @memset(&self.request_storage_lengths, 0);
             @memset(&self.body_lengths, 0);
@@ -493,7 +506,7 @@ pub fn server_session(comptime max_streams: usize) type {
 
         /// Retries pending control frames and responses after transport capacity returns.
         pub fn flush_pending(self: *Self, callbacks: Callbacks) !void {
-            if (self.connection.drain_state == .pending) {
+            if (self.connection.drain_state == .pending or self.pending_ack_count != 0) {
                 self.begin_drain(callbacks) catch |err| {
                     if (err == error.WouldBlock) return;
                     return err;
@@ -655,14 +668,21 @@ pub fn server_session(comptime max_streams: usize) type {
         /// Stops admission immediately and queues one graceful GOAWAY (RFC 9113
         /// section 6.8). On WouldBlock the same boundary survives the retry.
         pub fn begin_drain(self: *Self, callbacks: Callbacks) !void {
-            if (self.closed or self.connection.drain_state == .sent) return;
+            if (self.closed) return;
             if (self.dynamic_table == null) return error.SessionNotInitialized;
-            self.connection.drain_state = .pending;
-            // A drain can race the client preface. SETTINGS must still be our
-            // first frame (RFC 9113 section 3.4).
-            try self.send_settings(callbacks);
-            try self.write_goaway(.no_error, callbacks);
-            self.connection.drain_state = .sent;
+            if (self.connection.drain_state != .sent) {
+                self.connection.drain_state = .pending;
+                // A drain can race the client preface. SETTINGS must still be
+                // our first frame (RFC 9113 section 3.4).
+                try self.send_settings(callbacks);
+                try self.write_goaway(.no_error, callbacks);
+                self.connection.drain_state = .sent;
+            }
+            while (self.pending_ack_count != 0) {
+                try self.write_ack(self.pending_acks[self.pending_ack_head], callbacks);
+                self.pending_ack_head = @intCast((self.pending_ack_head + 1) % self.pending_acks.len);
+                self.pending_ack_count -= 1;
+            }
         }
 
         /// The transport may close once it flushes all bytes already accepted.
@@ -670,7 +690,33 @@ pub fn server_session(comptime max_streams: usize) type {
             if (self.closed) return true;
             return self.connection.drain_state == .sent and
                 self.connection.streams.active_count == 0 and
+                self.pending_ack_count == 0 and
                 self.pending_reset_count == 0 and self.pending_connection_credit == 0;
+        }
+
+        /// RFC 9113 sections 6.5.3 and 6.7 require one ACK for every non-ACK
+        /// SETTINGS or PING. Never replace an earlier PING's opaque payload.
+        fn acknowledge(self: *Self, ack: PendingAck, callbacks: Callbacks) !void {
+            if (self.connection.drain_state == .idle) return self.write_ack(ack, callbacks);
+            if (self.pending_ack_count == self.pending_acks.len) {
+                self.begin_drain(callbacks) catch |err| {
+                    if (err != error.WouldBlock) return err;
+                };
+                if (self.pending_ack_count == self.pending_acks.len) return error.PendingAckCapacityReached;
+            }
+            const tail = (self.pending_ack_head + self.pending_ack_count) % self.pending_acks.len;
+            self.pending_acks[tail] = ack;
+            self.pending_ack_count += 1;
+            self.begin_drain(callbacks) catch |err| {
+                if (err != error.WouldBlock) return err;
+            };
+        }
+
+        fn write_ack(self: *Self, ack: PendingAck, callbacks: Callbacks) !void {
+            switch (ack) {
+                .settings => try self.send_empty_frame(.settings, 0x1, 0, callbacks),
+                .ping => |payload| try self.send_frame(.ping, 0x1, 0, &payload, callbacks),
+            }
         }
 
         /// Terminates one active stream and invalidates its retained callback state.
@@ -717,7 +763,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     };
                 },
                 .settings => {
-                    try self.send_empty_frame(.settings, 0x1, 0, callbacks);
+                    try self.acknowledge(.settings, callbacks);
                     try self.flush_pending(callbacks);
                 },
                 .window_update => |update| {
@@ -727,7 +773,7 @@ pub fn server_session(comptime max_streams: usize) type {
                         try self.flush_pending(callbacks);
                     }
                 },
-                .ping => |ping_data| try self.send_frame(.ping, 0x1, 0, &ping_data, callbacks),
+                .ping => |payload| try self.acknowledge(.{ .ping = payload }, callbacks),
                 .stream_reset => |reset_event| {
                     observe.abort(&self.requests[reset_event.stream_index], callbacks.peer_ip);
                     self.close_profile(reset_event.stream_index, .reset);
@@ -1817,6 +1863,13 @@ pub fn server_session(comptime max_streams: usize) type {
             payload: []const u8,
             callbacks: Callbacks,
         ) !void {
+            // A shorter DATA, reset or credit update cannot overtake a
+            // parked GOAWAY or ACK, even when it fits the remaining ring.
+            if ((self.connection.drain_state == .pending or self.pending_ack_count != 0) and
+                frame_type != .goaway and frame_type != .settings and frame_type != .ping)
+            {
+                return error.WouldBlock;
+            }
             if ((frame_type == .headers or frame_type == .data) and
                 !try self.flush_pending_resets(callbacks)) return error.WouldBlock;
             var frame_header: [9]u8 = undefined;
