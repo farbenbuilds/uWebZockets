@@ -12,6 +12,7 @@ pub const Response = public_api.Response;
 pub const App = public_api.App;
 pub const sessions = public_api.sessions;
 pub const jwt = public_api.jwt;
+pub const s3_policy = if (@import("module_options").s3) @import("s3/policy.zig") else struct {};
 pub const AsyncResponse = public_api.AsyncResponse;
 pub const Server = public_api.Server;
 pub const ServerConfig = public_api.ServerConfig;

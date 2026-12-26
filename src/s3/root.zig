@@ -4,6 +4,9 @@ pub const Credentials = @import("credentials.zig").Credentials;
 
 pub const Endpoint = @import("endpoint.zig").Endpoint;
 pub const validate_endpoint = @import("endpoint.zig").validate_endpoint;
+pub const Operation = @import("policy.zig").Operation;
+pub const Failure = @import("policy.zig").Failure;
+pub const RetryPolicy = @import("policy.zig").RetryPolicy;
 
 /// All slices must remain immutable through worker shutdown.
 pub const Config = struct {
@@ -12,4 +15,5 @@ pub const Config = struct {
     region: []const u8,
     credentials: Credentials,
     allowlist: []const Endpoint = &.{},
+    retry: RetryPolicy = .{},
 };
