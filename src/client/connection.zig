@@ -881,8 +881,9 @@ pub const ClientConnection = struct {
         result: xev.CancelError!void,
     ) xev.CallbackAction {
         const self = user_data.?;
-        // IOCP delivers the submitted timer's own cancellation callback.
-        if (builtin.os.tag != .windows) self.timer_active = false;
+        // io_uring can acknowledge removal before delivering the timer itself.
+        // Only a dead target (including a discarded queued timer) can be reused.
+        if (self.timer_completion.state() == .dead) self.timer_active = false;
         self.timer_cancel_active = false;
         _ = result catch |err| {
             if (err != error.NotFound) log.debug("client timer cancel failed: {}", .{err});

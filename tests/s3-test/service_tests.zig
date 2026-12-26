@@ -374,3 +374,46 @@ test "s3: worker cancels a parked retry without opening another socket" {
     try testing.expect(!s3.cancel(&worker.service));
     try testing.expect(worker.scheduler.wheel.next_deadline() == null);
 }
+
+const Chain = struct {
+    service: *s3.S3,
+    received: u8 = 0,
+    accepted: bool = true,
+    clean: bool = true,
+    drained: bool = true,
+};
+
+fn on_head(context: *anyopaque, result: s3.Result) void {
+    const chain: *Chain = @ptrCast(@alignCast(context));
+    const service = chain.service;
+    chain.received += 1;
+    if (result.outcome != .object or result.attempts != 1) chain.accepted = false;
+    if (service.connection.timer_completion.state() != .dead) chain.drained = false;
+    if (!std.mem.allEqual(u8, std.mem.asBytes(&service.signed), 0)) chain.clean = false;
+    if (!std.mem.allEqual(u8, &service.connection.request_head, 0)) chain.clean = false;
+    if (chain.received == 4 or !chain.accepted or !chain.drained) return;
+    s3.submit(service, head, .{ .context = chain, .callback = on_head }) catch {
+        chain.accepted = false;
+    };
+}
+
+test "s3: worker reuses exhausted caller storage and clears signatures before chaining callbacks" {
+    try testing.expect(@sizeOf(s3.S3) < 160 * 1024);
+    var slab: [@sizeOf(Harness)]u8 align(@alignOf(Harness)) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&slab);
+    const harness = try fixed.allocator().create(Harness);
+    harness.* = .{};
+    try testing.expectError(error.OutOfMemory, fixed.allocator().alloc(u8, 1));
+    try start(harness, &.{ ok, ok, ok, ok }, .{});
+    defer stop(harness);
+    var chain: Chain = .{ .service = &harness.worker.service };
+    try s3.submit(chain.service, head, .{ .context = &chain, .callback = on_head });
+    while (chain.received < 4 and chain.accepted and chain.drained) try harness.worker.loop.xev_loop.run(.once);
+    try testing.expect(chain.drained);
+    try testing.expectEqual(4, chain.received);
+    try testing.expect(chain.accepted);
+    try testing.expect(chain.clean);
+    try testing.expect(!chain.service.connection.is_active());
+    try testing.expect(!s3.cancel(chain.service));
+    try testing.expectEqual(slab.len, fixed.end_index);
+}
