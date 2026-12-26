@@ -231,10 +231,13 @@ test "SSE loopback a flow-controlled HTTP/2 event leaves its sibling gRPC call w
         thread.join();
     };
     {
+        // IOCP must finish the loopback connect before the selector can cancel I/O.
+        const client = try address.connect(std.testing.io, .{ .mode = .stream });
+        defer client.close(std.testing.io);
         var pending: [2]ExchangeResult = undefined;
         var race = std.Io.Select(ExchangeResult).init(std.testing.io, &pending);
         defer race.cancelDiscard();
-        try race.concurrent(.reply, exchange_sse_and_grpc, .{address});
+        try race.concurrent(.reply, exchange_sse_and_grpc, .{client});
         try race.concurrent(.deadline, std.Io.sleep, .{ std.testing.io, .fromSeconds(5), .awake });
         switch (try race.await()) {
             .reply => |result| try result,
@@ -266,9 +269,7 @@ fn start_sse(context: *anyopaque, req: *uz.Request, res: *uz.Response) void {
     };
 }
 
-fn exchange_sse_and_grpc(address: std.Io.net.IpAddress) anyerror!void {
-    const client = try address.connect(std.testing.io, .{ .mode = .stream });
-    defer client.close(std.testing.io);
+fn exchange_sse_and_grpc(client: std.Io.net.Stream) anyerror!void {
     var write_buffer: [128]u8 = undefined;
     var writer = client.writer(std.testing.io, &write_buffer);
     try writer.interface.writeAll(uz.http2.client_preface);
