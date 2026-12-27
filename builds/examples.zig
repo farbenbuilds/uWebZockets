@@ -68,6 +68,7 @@ pub fn inject(
     sanitizer: sanitizers.Config,
     sql_config: sql.Config,
     xev: *std.Build.Module,
+    recipes: *std.Build.Step,
     features: Features,
 ) void {
     for (examples) |example| {
@@ -75,6 +76,7 @@ pub fn inject(
     }
     if (features.s3) {
         const compile = b.step("s3-examples", "Install MinIO and presigned upload examples");
+        recipes.dependOn(compile);
         const storage_examples = [_]Example{
             .{ .name = "s3_minio", .source = "examples/s3_minio.zig", .description = "Read a MinIO object from a worker route" },
             .{ .name = "s3_presigned_upload", .source = "examples/s3_presigned_upload.zig", .description = "Upload an example object with a presigned URL" },
@@ -91,10 +93,12 @@ pub fn inject(
             .description = "Run the metrics, JSON access log and tracing example",
         });
         const compile = b.step("observability-example", "Install the observability example without starting it");
+        recipes.dependOn(compile);
         compile.dependOn(&b.addInstallArtifact(server, .{}).step);
     }
     if (features.cache) {
         const compile = b.step("cache-examples", "Install the enabled worker cache examples");
+        recipes.dependOn(compile);
         const fragments = add_example(b, target, optimize, module, sanitizer, .{
             .name = "cache_fragments",
             .source = "examples/cache_fragments.zig",
@@ -118,6 +122,7 @@ pub fn inject(
             .passthru_args = true,
         });
         const compile = b.step("auth-example", "Install the HTTPS authentication example without starting it");
+        recipes.dependOn(compile);
         compile.dependOn(&b.addInstallArtifact(auth, .{}).step);
     }
     if (target.result.os.tag == .linux) {
@@ -141,6 +146,7 @@ pub fn inject(
     if (!sql_config.enabled) return;
     if (sql_config.jobs_enabled) {
         const compile = b.step("jobs-examples", "Install the enabled SQL-backed job examples");
+        recipes.dependOn(compile);
         for (jobs_examples) |example| {
             if (example.requires_sqlite and !sql_config.sqlite_enabled) continue;
             const executable = add_example(b, target, optimize, module, sanitizer, example);
@@ -151,6 +157,7 @@ pub fn inject(
     for (sql_examples) |example| {
         const executable = add_example(b, target, optimize, module, sanitizer, example);
         sql_compile.dependOn(&executable.step);
+        recipes.dependOn(&b.addInstallArtifact(executable, .{}).step);
     }
     if (!sql_config.sqlite_enabled) return;
     const sqlite_example = add_example(b, target, optimize, module, sanitizer, .{
@@ -159,6 +166,7 @@ pub fn inject(
         .description = "Run the startup-prepared SQLite local CRUD example",
     });
     sql_compile.dependOn(&sqlite_example.step);
+    recipes.dependOn(&b.addInstallArtifact(sqlite_example, .{}).step);
 }
 
 fn add_example(

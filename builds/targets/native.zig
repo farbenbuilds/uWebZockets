@@ -133,14 +133,15 @@ pub fn inject(
     install_vendor_libraries(b, dependencies, library_step);
 
     if (has_path(b, "examples")) {
-        examples.inject(b, target, optimize, module, sanitizer, sql_config, xev, .{
+        const recipes = b.step("module-examples", "Install all enabled module recipes without starting servers");
+        examples.inject(b, target, optimize, module, sanitizer, sql_config, xev, recipes, .{
             .sessions = sessions_enabled,
             .jwt = jwt_enabled,
             .cache = cache_enabled,
             .observability = metrics_enabled and trace_enabled,
             .s3 = s3_enabled,
         });
-        protocol_modules.add_examples(b, target, optimize, module, features, protocol_packages);
+        protocol_modules.add_examples(b, target, optimize, module, features, protocol_packages, recipes);
     }
     if (has_path(b, "benchmarks/sql_query_probe.zig") and has_path(b, "benchmarks/sql_cluster_server.zig")) {
         sql_bench.inject(b, target, optimize, module, xev, sanitizer, sql_config.enabled);

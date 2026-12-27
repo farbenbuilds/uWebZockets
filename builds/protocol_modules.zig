@@ -59,6 +59,7 @@ pub fn add_examples(
     core: *std.Build.Module,
     features: Features,
     modules: Modules,
+    recipes: *std.Build.Step,
 ) void {
     if (features.proto) {
         const codec = b.addExecutable(.{
@@ -71,6 +72,7 @@ pub fn add_examples(
         });
         codec.root_module.addImport("uz.proto", modules.proto);
         const install = b.addInstallArtifact(codec, .{});
+        recipes.dependOn(&install.step);
         b.step("grpc-codec-bench", "Install the standalone Protobuf codec benchmark").dependOn(&install.step);
     }
     if (!features.grpc) return;
@@ -86,6 +88,7 @@ pub fn add_examples(
     arena.root_module.addImport("uz.proto", modules.proto);
     arena.root_module.addImport("uz.grpc", modules.grpc);
     const install = b.addInstallArtifact(arena, .{});
+    recipes.dependOn(&install.step);
     b.step("grpc-httparena", "Install the native gRPC benchmark and interop server").dependOn(&install.step);
 }
 
