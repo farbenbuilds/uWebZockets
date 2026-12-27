@@ -2,7 +2,7 @@
 
 ## Scope
 
-µWebZockets 2.10.0 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
+µWebZockets 2.11.0 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
 server library with bounded HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
@@ -138,6 +138,7 @@ uWebZockets/
 │   ├── router/               # slab-carved radix router, App API, config, builder, worker group
 │   ├── rpc/                  # bounded JSON-RPC registry and dispatcher
 │   ├── s3/                   # optional SigV4, XML and worker-owned object storage
+│   ├── jobs/                 # optional SQL-backed queues, leases and intervals
 │   ├── sql/                  # optional worker-local PostgreSQL/SQLite codecs, pool, and migrations
 │   ├── template/             # compile-time HTML validation and allocation-free escaping
 │   ├── ws/                   # streams, pure backpressure, framing, pub/sub
@@ -157,6 +158,7 @@ uWebZockets/
 │   ├── quic-test/            # QUIC, UDP, HTTP/3, and WebTransport suites
 │   ├── sql-test/             # PostgreSQL, SQLite, wire codecs, migrations
 │   ├── s3-test/              # SigV4, XML, HTTPS peer and MinIO fixtures
+│   ├── jobs-test/            # durable worker, migration, lease and recovery fixtures
 │   ├── observability-test/   # scrapes, access logs, trace chains, OTLP, dev log
 │   ├── app-test/             # framework, router, RPC, config, module services
 │   ├── transport-test/       # client, TLS, and TLS echo suites
@@ -322,6 +324,18 @@ and multipart completion. Configuration, endpoint policy and retry
 eligibility are checked independently of I/O. Each attempt opens a
 verified TLS connection. [ADR 0020](docs/adr/0020-s3-worker-storage.md)
 records ownership and BoringSSL allocations.
+
+## Durable jobs
+
+`-Djobs=true -Dsql=true` exposes [`uz.jobs`](docs/jobs.md). PostgreSQL
+and the optional SQLite store each own their embedded schema and atomic
+transitions. `src/jobs/types.zig` bounds the borrowed inputs and owned
+rows. `policy.zig` resolves retry delays and missed intervals.
+`control.zig` rotates maintenance work and `execution.zig` owns each
+handler's completion and cancellation lifetime. `service.zig` schedules
+the worker on one timer and uses the optional service drain hooks to
+release leases before SQL stops. [ADR 0021](docs/adr/0021-durable-jobs.md)
+records the at-least-once contract.
 
 ## Shutdown signals and listener takeover
 

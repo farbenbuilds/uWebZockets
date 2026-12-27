@@ -1,4 +1,4 @@
-# µWebZockets 2.10.0 Examples
+# µWebZockets 2.11.0 Examples
 
 Build the supported examples with Zig 0.17.1:
 
@@ -246,6 +246,23 @@ configured key and accepts at most 8 KiB per download. Set `UWZ_HTTP_PORT`
 to change its loopback port. The inbound example is plain HTTP. The
 [S3 connection](../docs/s3.md) always verifies TLS.
 
+## Durable jobs
+
+```sh
+zig build jobs-examples -Dsql=true -Djobs=true -Dsqlite=true
+zig build jobs_sqlite -Dsql=true -Djobs=true -Dsqlite=true
+zig build jobs_scheduled -Dsql=true -Djobs=true -Dsqlite=true
+sh scripts/test_sql.sh -Djobs=true -Dtrace=true -Dtest-filter=jobs
+```
+
+The [transaction example](jobs_sqlite.zig) verifies a committed order
+and receipt. The [interval worker](jobs_scheduled.zig) stops after two
+refreshes. Both use in-memory SQLite. The last command uses Docker and
+OpenSSL to run the [PostgreSQL worker](jobs_postgres.zig) against a
+temporary database over TLS and checks the completed row. See the
+[jobs contract](../docs/jobs.md) for direct PostgreSQL configuration,
+handler lifetimes and duplicate delivery.
+
 ## Terminal development log
 
 Examples with the development log enabled show it by default in a terminal.
@@ -260,7 +277,7 @@ curl -i http://127.0.0.1:3000/
 ```
 
 The server prints the `µWEBZOCKETS` wordmark and a Vite-style ready summary
-(`µWebZockets v2.10.0  ready in 0.6 ms`, then the `→ Local:` line, with the
+(`µWebZockets v2.11.0  ready in 0.6 ms`, then the `→ Local:` line, with the
 elapsed time scaled from nanoseconds up) before the first accepting listener;
 a one-line `µWebZockets` mark fits narrow terminals. Each request then logs
 Vite-style as `HH:MM:SS | [METHOD] /path : STATUS` with a dim clock, cyan

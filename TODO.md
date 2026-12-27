@@ -2,7 +2,7 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Section 17.5 tracks the 2.10.0 implementation. See Section 19 for the
+> Section 17.6 tracks the 2.11.0 implementation. See Section 19 for the
 > release checklist and Section 16 for the next reliability program.
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
@@ -236,7 +236,7 @@ timeline
         v2.8.0 : uz.metrics, uz.trace, Diagnostics and OTLP
         v2.9.0 : Zero-Downtime Hot Reload, Graceful Drain and Multi-OS CI
         v2.10.0 : uz.s3 Object Storage
-        v2.11.0 : uz.jobs Durable Queue and Scheduler (provisional slot)
+        v2.11.0 : uz.jobs Durable Queue and Scheduler
         v2.12.0 : uz.memory_cache In-Process Cache (provisional slot)
         v2.13.0 : Module Integration, Recipes and Docs
         v2.14.0 : MCP Server Integration over Streamable HTTP (provisional)
@@ -269,7 +269,7 @@ timeline
 | **v2.8.0** | **Metrics and Tracing** | Expanded `uz.metrics`, lock-free counters/histograms, `/metrics`, `uz.trace`, W3C context, OTLP/HTTP export | Zero overhead on request hot paths; OTLP golden tests pass |
 | **v2.9.0** | **Reliability & Multi-OS** | Graceful drain, socket takeover, multi-OS CI | Clean multi-OS test matrix, zero-downtime reload |
 | **v2.10.0** | **Object Storage** | `uz.s3` with SigV4, presigned URLs, streaming GET/PUT, multipart and bounded retries | Mock S3, optional MinIO and the TLS allocation decision |
-| **v2.11.0** | **Durable Jobs** (provisional) | `uz.jobs`: SQL-backed queue, enqueue-in-transaction, leases, retries, schedules | At-least-once claim, retry, and shutdown tests pass |
+| **v2.11.0** | **Durable Jobs** | `uz.jobs` with transactional enqueue, leases, retries and interval schedules | PostgreSQL and SQLite claim, retry, recovery and shutdown tests |
 | **v2.12.0** | **In-Process Cache** (provisional) | `uz.memory_cache`: fixed-capacity typed keyspace, TTL, eviction, stats | No allocation after init; hit/miss/eviction tests pass |
 | **v2.13.0** | **Module Integration** | Service lifecycle, feature flags, recipes, docs, C ABI boundary statement | Every module has a runnable example and a gate |
 | **v2.14.0** | **MCP Server** (provisional) | `uz.mcp`: tool metadata from OpenAPI, `tools/list`, `tools/call`, Streamable HTTP, SSE, sessions, auth, tracing | MCP Inspector/tools-only conformance passes; no tool-call secret leakage |
@@ -3899,7 +3899,7 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This inventory reflects the 2.10.0 implementation. Extend the existing module where
+This inventory reflects the 2.11.0 implementation. Extend the existing module where
 it already owns the behavior.
 
 | Capability | Current state | Public name today | New module or change |
@@ -3915,7 +3915,7 @@ it already owns the behavior.
 | Web Crypto subset | AES-GCM/HMAC/SHA in `src/crypto/subtle.zig` | `uz.crypto_subtle` | Sessions/JWT use it |
 | SQL | Worker-local PostgreSQL and SQLite in `src/sql/` | `uz.sql` (`-Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
 | S3 | [Worker-local HTTPS storage](docs/s3.md) | `uz.s3` (`-Ds3=true`) | One connection per attempt until client pooling |
-| Jobs | Not present | none | `uz.jobs` |
+| Jobs | [Durable SQL queue and interval schedules](docs/jobs.md) | `uz.jobs` (`-Djobs=true -Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
 | In-process cache | Not present | none | `uz.memory_cache` |
 | Sessions | Sealed cookies and CSRF | `uz.sessions` (`-Dsessions=true`) | See section 13 |
 | JWT | Claims, signatures and JWKS | `uz.jwt` (`-Djwt=true`) | JWKS call and error metrics |
@@ -4075,59 +4075,56 @@ optional. The XML codec has no Protobuf dependency.
 
 ### 17.6 FS-3: Jobs (`uz.jobs`)
 
-**Release:** provisional v2.11.0, after `uz.sql`.
+Implemented in the 2.11.0 candidate. [The jobs guide](docs/jobs.md) and
+[ADR 0021](docs/adr/0021-durable-jobs.md) describe the worker lifecycle,
+SQL migrations and at-least-once delivery. The [jobs gates](CI_CD_PIPELINE.md#jobs-gates)
+exercise both stores, the examples and downstream package consumers.
 
-**Problem:** background work is a core framework capability. Nilo's jobs are a
-database-backed queue with retries and schedules. µWebZockets needs the same
-without adding a broker or a hidden global thread.
-
-**Tasks:**
-
-- [ ] Define `src/jobs/` with `Jobs`, `JobContext`, `JobHandler`, `Enqueue`,
+- [x] Define `src/jobs/` with `Jobs`, `JobContext`, `JobHandler`, `Enqueue`,
       `Schedule`, and `RetryPolicy`.
-- [ ] Storage schema:
+- [x] Storage schema:
       - `id`, `kind`, `payload`, `state`, `attempts`, `max_attempts`,
         `run_at`, `leased_until`, `lease_owner`, `last_error`,
         `created_at`, `updated_at`, `idempotency_key` (optional).
       - Indexes for claim order and lease expiry.
       - Migration owned by `uz.sql` migrations.
-- [ ] Enqueue:
-      - `enqueue(tx, job)` commits with the caller's transaction.
-      - `enqueueDetached` is explicit and documented; no hidden transaction.
+- [x] Enqueue:
+      - `enqueue` commits with the caller's transaction.
+      - `enqueue_detached` explicitly submits outside that transaction.
       - Payload size and kind length are bounded.
-- [ ] Claim:
+- [x] Claim:
       - PostgreSQL: `SELECT ... FOR UPDATE SKIP LOCKED` with a bounded batch.
       - SQLite: single-writer `BEGIN IMMEDIATE` or documented single worker.
       - Lease duration, heartbeat, and expired-lease recovery.
       - At-least-once delivery is the contract; idempotency is the caller's
         responsibility and is documented.
-- [ ] Execution:
-      - Per-worker worker pool with a fixed concurrency.
+- [x] Execution:
+      - Fixed concurrency per worker.
       - `JobContext` exposes `io`, attempt, deadline, and cancellation.
       - Retry with backoff, max attempts, and dead-letter state.
-      - A handler error is recorded with a bounded message; no secret leakage.
-- [ ] Schedules:
-      - Cron or interval schedules with an explicit overlap policy
+      - Handler failures use a bounded reason code without user data.
+- [x] Schedules:
+      - Interval schedules with an explicit overlap policy
         (`skip`, `queue`, `replace`) and missed-tick policy.
       - Use the timing wheel or a bounded poll; no per-job thread.
       - A schedule must declare its policy at compile time or startup; no
         silent default.
-- [ ] Shutdown:
+- [x] Shutdown:
       - Stop claiming, let in-flight jobs finish within a deadline, release
         leases, and stop before the SQL service.
-- [ ] Metrics/tracing: enqueued, claimed, completed, failed, retried, dead,
+- [x] Metrics/tracing: enqueued, claimed, completed, failed, retried, dead,
       queue depth, oldest age, lease expiry; a span per job execution.
-- [ ] Tests:
+- [x] Tests:
       - Enqueue in a committed and rolled-back transaction.
       - Exactly one claim under concurrent workers (where the backend supports
         it); at-least-once semantics under lease expiry.
       - Retry/backoff, max attempts, dead letter, schedule overlap, missed
         tick, shutdown drain, SQLite behavior.
       - No unbounded payload or result storage.
-- [ ] Docs: `docs/jobs.md`, a Postgres example, a SQLite example, a scheduled
+- [x] Docs: `docs/jobs.md`, a Postgres example, a SQLite example, a scheduled
       job example, and the at-least-once/idempotency contract.
 
-**Depends on:** FS-0, FS-1 SQL, timing wheel, metrics/trace optional.
+Depends on FS-0, FS-1 SQL and the timing wheel. Metrics and tracing are optional.
 
 ### 17.7 FS-4: In-process cache (`uz.memory_cache`)
 
@@ -4312,7 +4309,7 @@ modules are green.
 | v2.7.0 | `uz.sessions`, `uz.jwt` | FS-0, cookie, crypto, client (JWKS) | Tamper/replay + alg confusion |
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
 | v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
-| v2.11.0 (prov.) | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
+| v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
 | v2.14.0 (prov.) | MCP server tools-only | JSON-RPC, OpenAPI, SSE, auth/sessions, trace | MCP conformance + security |
@@ -4377,7 +4374,7 @@ change that lands the module.
 - [ ] `uz.sql` supports PostgreSQL and SQLite with typed rows and migrations.
 - [x] `uz.s3` supports SigV4, get/put/head/delete/list, multipart, and
       presigned URLs with mock/live gates.
-- [ ] `uz.jobs` supports enqueue-in-transaction, leases, retries, and
+- [x] `uz.jobs` supports enqueue-in-transaction, leases, retries, and
       schedules with at-least-once documentation.
 - [ ] `uz.memory_cache` is fixed-capacity, evicting, TTL-aware, and
       allocation-free after init.
@@ -6242,7 +6239,7 @@ rename the HTTP helper to `uz.http_cache` and give `uz.cache` to the store.
 | --- | --- | --- | --- |
 | SQL | `uz.sql` | Worker-local PostgreSQL and optional SQLite | Pool metrics and statement spans |
 | S3 | `uz.s3` | none | SigV4, CRUD, list, multipart, presigned URLs |
-| Jobs | `uz.jobs` | none | SQL-backed queue, leases, retries, schedules |
+| Jobs | `uz.jobs` | SQL-backed queue, leases, retries and interval schedules | See Section 17.6 |
 | Cache | `uz.memory_cache` | `uz.cache` is HTTP ETag | Fixed-capacity typed cache |
 | Sessions | `uz.sessions` | Sealed cookies, keyring and CSRF | See Section 13 |
 | JWT | `uz.jwt` | Signature verification, claims and JWKS | JWKS call and error metrics |
@@ -6339,13 +6336,13 @@ lands.
 
 ### P15.8 FS-3: Jobs (`uz.jobs`)
 
-Design summary:
+Section 17.6 tracks the implementation. See [the jobs guide](docs/jobs.md)
+for transaction ownership, recovery and scheduling policies.
 
 - SQL-backed queue using the database the application already has.
 - Schema: id, kind, payload, state, attempts/max, run_at, leased_until,
   lease_owner, last_error, timestamps, optional idempotency key.
-- `enqueue(tx, job)` commits with the caller's transaction; detached enqueue is
-  explicit.
+- `enqueue` commits with the caller's transaction. `enqueue_detached` is explicit.
 - Claim: PostgreSQL `FOR UPDATE SKIP LOCKED`; SQLite single-writer path or
   documented single worker. Bounded batch, lease, heartbeat, expired-lease
   recovery.
@@ -6495,7 +6492,7 @@ Design summary:
 | v2.7.0 | `uz.sessions`, `uz.jwt` | FS-0, cookie, crypto, client (JWKS) | Tamper/replay + alg confusion |
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
 | v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
-| v2.11.0 (prov.) | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
+| v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
 
@@ -7015,7 +7012,7 @@ Create these as decisions land. Keep them short and link the evidence.
 | 0018 | Optional module lifecycle, feature gates, and C ABI boundary | WS-11 / FS-0 |
 | 0019 | SQL module: PostgreSQL wire, SQLite, pools, migrations, typed rows | FS-1 |
 | [0020](docs/adr/0020-s3-worker-storage.md) | S3 ownership, SigV4, streaming, multipart, presigned URLs and endpoint policy | FS-2 |
-| 0021 | Jobs module: SQL queue, leases, retries, schedules, at-least-once | FS-3 |
+| [0021](docs/adr/0021-durable-jobs.md) | Durable SQL jobs, leases, retries, interval schedules and at-least-once delivery | FS-3 |
 | 0022 | In-process cache: fixed capacity, eviction, TTL, per-worker isolation | FS-4 |
 | [0023](docs/adr/0023-sealed-sessions.md) | Sealed cookies, key rotation, fixation and revocation | FS-5 |
 | [0024](docs/adr/0024-jwt-verification.md) | JWT algorithm allowlist, claims, JWKS and key zeroization | FS-6 |
@@ -7497,15 +7494,15 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [ ] Maintainer decision on the BoringSSL allocation exception in
       [ADR 0020](docs/adr/0020-s3-worker-storage.md).
 
-### v2.11.0 provisional checklist (`uz.jobs`)
+### v2.11.0 checklist (`uz.jobs`)
 
-- [ ] Enqueue-in-transaction commits and rolls back with the caller.
-- [ ] Claim uses `FOR UPDATE SKIP LOCKED` or the documented SQLite path.
-- [ ] Lease expiry, heartbeat, retry, max attempts, and dead letter pass.
-- [ ] Schedules declare overlap and missed-tick policy.
-- [ ] Shutdown drains in-flight jobs and releases leases.
-- [ ] At-least-once semantics and idempotency are documented.
-- [ ] `docs/jobs.md` and examples compile.
+- [x] Enqueue-in-transaction commits and rolls back with the caller.
+- [x] Claim uses `FOR UPDATE SKIP LOCKED` or the documented SQLite path.
+- [x] Lease expiry, heartbeat, retry, max attempts, and dead letter pass.
+- [x] Schedules declare overlap and missed-tick policy.
+- [x] Shutdown drains in-flight jobs and releases leases.
+- [x] At-least-once semantics and idempotency are documented.
+- [x] `docs/jobs.md` and examples compile.
 
 ### v2.12.0 provisional checklist (`uz.memory_cache`)
 

@@ -3,6 +3,28 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.11.0] - Unreleased
+
+### Added
+
+- Enable `-Dsql=true -Djobs=true` for [durable jobs](docs/jobs.md) on
+  PostgreSQL. Add `-Dsqlite=true` for SQLite. Enqueue in an application
+  transaction or submit an independent job explicitly.
+- Worker-local handlers support asynchronous completion, heartbeats,
+  bounded retries, dead letters and interval schedules. Queue metrics and
+  execution spans use fixed labels and omit application data.
+
+### Changed
+
+- Services can quiesce and drain before their dependencies stop. Jobs stop
+  claiming and reserve part of the existing shutdown grace for releasing
+  leases. Services without these callbacks retain their previous behavior.
+
+### Fixed
+
+- Live SQL tests run against each new fixture even when the same binary
+  previously skipped PostgreSQL tests offline.
+
 ## [2.10.0] - Unreleased
 
 ### Added

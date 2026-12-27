@@ -390,7 +390,7 @@ See the [rolling example](examples/rolling_server.zig),
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.10.0  ready in
+summary before the first accepting listener: `µWebZockets v2.11.0  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
@@ -521,6 +521,19 @@ and BoringSSL allocations until client pooling is available. The
 Run `sh scripts/test_minio.sh` with a local `minio` executable to try both
 examples against a disposable HTTPS store. No cloud credentials are needed.
 
+## Durable jobs
+
+Enable `-Dsql=true -Djobs=true` for [`uz.jobs`](docs/jobs.md) on PostgreSQL.
+Add `-Dsqlite=true` for SQLite. Enqueue a job in the same transaction as
+the application change, or use `enqueue_detached` for independent work.
+Each worker has a fixed concurrency limit and uses the existing timer
+wheel for heartbeats, retries and interval schedules.
+
+Delivery is at least once. A unique enqueue key prevents duplicate rows.
+Make the handler safe to repeat after a lost acknowledgement.
+Run `zig build jobs_sqlite -Dsql=true -Djobs=true -Dsqlite=true` to try
+an order and its idempotent receipt handler in memory.
+
 ## Examples
 
 | Step | Shows |
@@ -535,6 +548,7 @@ examples against a disposable HTTPS store. No cloud credentials are needed.
 | `zig build rpc_server` | Typed JSON-RPC procedures |
 | `zig build http3_server` | HTTP/3 over QUIC with an in-memory certificate |
 | `zig build s3-examples -Ds3=true` | Local MinIO route and presigned PUT uploader |
+| `zig build jobs-examples -Dsql=true -Djobs=true -Dsqlite=true` | PostgreSQL, transactional SQLite and interval job workers |
 
 Every step appends `-Doptimize=safe` for production builds. Sources live
 in [`examples/`](examples/), with walkthroughs in
@@ -563,6 +577,7 @@ executing them.
 | [TLS](https://github.com/farbenbuilds/uWebZockets/wiki/tls) | Ephemeral and production credentials, worker-group TLS, ALPN, 0-RTT, mTLS |
 | [Client](https://github.com/farbenbuilds/uWebZockets/wiki/client) | Outbound HTTP/1.1 client over TCP and TLS |
 | [S3](docs/s3.md) | Worker-owned object storage, multipart uploads, presigning and retries |
+| [Jobs](docs/jobs.md) | Transactional enqueue, leases, retries, intervals and graceful shutdown |
 | [Deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) | Credentials, capacity sizing, hardening, shutdown, platforms |
 | [Roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) | What 1.7.0 closed and which boundaries are deliberate |
 | [Troubleshooting](https://github.com/farbenbuilds/uWebZockets/wiki/troubleshooting) | Rejections, TLS and client failures, cluster and signal issues |
