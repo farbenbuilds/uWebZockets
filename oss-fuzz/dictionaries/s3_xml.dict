@@ -30,3 +30,12 @@
 "&quot;"
 "&#x41;"
 "xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\""
+
+"HTTP/1.1 200 OK\x0d\x0a"
+"HTTP/1.1 429 Busy\x0d\x0a"
+"HTTP/1.1 503 Busy\x0d\x0a"
+"Retry-After: "
+"Content-Length: "
+"Transfer-Encoding: chunked\x0d\x0a"
+"\x0d\x0a\x0d\x0a"
+"0\x0d\x0a\x0d\x0a"

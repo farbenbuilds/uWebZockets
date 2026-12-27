@@ -18,7 +18,9 @@ The integration builds fifteen independent libFuzzer entrypoints.
 - `otlp_trace` compares span attributes to their Protobuf wire fields and
   checks collector rejection counts against the submitted batch size.
 - `s3_canonical` checks path escaping and canonical query ordering.
-- `s3_xml` checks bounded error, list, copy and multipart response parsing.
+- `s3_xml` checks bounded error, list, copy and multipart XML. It also compares
+  fragmented HTTP response bodies with buffered decoding and checks
+  `Retry-After` values. The corpus includes both XML and raw HTTP responses.
 
 Compile the sanitizer-coverage objects and run deterministic smoke inputs
 inside the repository Nix environment:

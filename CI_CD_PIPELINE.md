@@ -293,8 +293,12 @@ incremental frame inputs. The WebSocket receive target drives Tachyon's
 transitive `tachyon.zslay.Conn` parser through staged reads.
 `zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1` runs separate bounded
 Smith campaigns for JWT and session envelopes.
-`zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1` gives S3 canonical
-targets and XML decoding independent budgets.
+`zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1` gives S3 request
+canonicalization and response parsing independent budgets. The second
+target exercises bounded XML, compares fragmented HTTP responses up to
+4,096 bytes with buffered decoding and checks `Retry-After`. Parser tests
+cover split delimiters at the 1,024-byte chunk extension and 8 KiB trailer
+limits.
 `zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1`
 gives W3C context and span attribute encoding a separate iteration budget
 from OTLP response decoding.
@@ -303,7 +307,7 @@ It separately compiles the fifteen sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
 parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, gRPC,
 JWT compact tokens, session envelopes, W3C trace context, OTLP traces,
-S3 canonicalization and S3 XML.
+S3 canonicalization and S3 response parsing.
 
 ## OSS-Fuzz compatibility
 
