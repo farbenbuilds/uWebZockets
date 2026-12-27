@@ -145,3 +145,26 @@ test "memory cache: all removal paths wipe retired keys, payloads and shortened 
     try expect_wiped(std.mem.asBytes(&typed.payloads));
     try expect_wiped(std.mem.asBytes(&typed.keys));
 }
+
+test "memory cache: failed registration on the same loop preserves the running owner" {
+    var marker: u8 = 0;
+    const worker = context(&marker);
+    var store: Bytes = undefined;
+    try store.init(.{});
+    var owner = service.Registry{};
+    var duplicate = service.Registry{};
+    try owner.provide(store.hooks());
+    try duplicate.provide(store.hooks());
+    defer owner.deinit();
+    try owner.start(&worker);
+    try store.put(private_key, payload, .forever, 0);
+
+    try testing.expectError(error.ServiceAlreadyStarted, duplicate.start(&worker));
+    duplicate.deinit();
+    const ready = owner.readiness();
+    const present = store.contains(private_key, 1);
+    owner.stop(&worker);
+    try testing.expectEqual(null, ready);
+    try testing.expect(try present);
+    try expect_empty(&store);
+}

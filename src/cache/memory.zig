@@ -128,6 +128,7 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
         sweep_cursor: usize,
         totals: Stats,
         owner_loop: ?*anyopaque,
+        rejecting_start: bool,
         stopped: bool,
 
         pub fn init(self: *Self, config: Config) Error!void {
@@ -147,6 +148,7 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
             self.sweep_cursor = 0;
             self.totals = .{};
             self.owner_loop = null;
+            self.rejecting_start = false;
             self.stopped = false;
         }
 
@@ -173,6 +175,8 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
 
         fn on_start(context: *anyopaque, worker: *const service.WorkerContext) service.ServiceError!void {
             const self: *Self = @ptrCast(@alignCast(context));
+            // Registry.start immediately stops a rejected hook, even on the same loop.
+            if (self.owner_loop == worker.loop) self.rejecting_start = true;
             if (self.owner_loop != null or self.stopped) return error.ServiceAlreadyStarted;
             self.owner_loop = worker.loop;
         }
@@ -184,8 +188,12 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
 
         fn on_stop(context: *anyopaque, worker: *const service.WorkerContext) void {
             const self: *Self = @ptrCast(@alignCast(context));
-            // Rollback also visits a hook whose start was rejected.
-            if (self.owner_loop == worker.loop) self.deinit();
+            if (self.owner_loop != worker.loop) return;
+            if (self.rejecting_start) {
+                self.rejecting_start = false;
+                return;
+            }
+            self.deinit();
         }
 
         fn on_deinit(context: *anyopaque) void {
