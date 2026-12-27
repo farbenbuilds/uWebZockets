@@ -4502,8 +4502,9 @@ Not in scope for the first release:
   - `undefined`/empty => empty content
   - text => text content plus structured content
   - JSON value => text content plus `structuredContent`
-  - binary/image/audio => embedded resource content with MIME type
-  - stream => SSE progress/events; the final event is the result
+  - image and audio => typed content blocks with MIME type and base64 data
+  - octet stream => embedded resource with MIME type, local URN and base64 blob
+  - stream => optional SSE progress followed by the final result
 - Errors:
   - Defined application errors return `isError: true` with a bounded public
     reason. When a tool declares a success schema, only successes include

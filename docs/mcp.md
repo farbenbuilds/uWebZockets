@@ -147,7 +147,8 @@ result. Omit it for text, binary, empty or variably shaped responses.
 | Empty successful response | Empty content list |
 | Text | Text content and `{"text":...}` as `structuredContent` |
 | JSON | JSON text plus the object as `structuredContent`. Other JSON values use `{"value":...}`. |
-| Image, audio or octet stream | Base64 image, audio or embedded resource with a MIME type and a local URN for opaque bytes |
+| Image or audio | An `image` or `audio` content block with `mimeType` and base64 `data` |
+| `application/octet-stream` | An embedded `resource` with `mimeType`, the local URI `urn:mcp:tool-result` and a base64 `blob` |
 | Known rejection | `isError: true` with a bounded public reason. A declared success schema suppresses unrelated error fields in `structuredContent`. |
 | Unexpected or invalid output | Generic internal error without response headers, diagnostics or the failed payload |
 
