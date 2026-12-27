@@ -56,6 +56,8 @@ const Payload = struct {
     body: []const u8,
 };
 const Wake = union(enum) { callback: Callback, payload: Payload };
+// A terminal result still owns the slot through audit and token completion.
+const Phase = enum { idle, running, finishing };
 
 pub const Call = struct {
     owner: *Server = undefined,
@@ -79,7 +81,7 @@ pub const Call = struct {
     deadline_ms: u64 = 0,
     wake_ms: u64 = 0,
     wake: ?Wake = null,
-    active: bool = false,
+    phase: Phase = .idle,
 
     pub fn run(
         self: *Call,
@@ -92,7 +94,7 @@ pub const Call = struct {
         msg: wire.Message,
         now: u64,
     ) void {
-        std.debug.assert(!self.active);
+        std.debug.assert(self.phase == .idle);
         self.controller.reset();
         self.owner = server;
         self.key = key;
@@ -107,7 +109,8 @@ pub const Call = struct {
         self.start_ms = now;
         const slot = &server.table.slots[key.index];
         self.deadline_ms = @min(now +| server.config.timeout_ms, slot.expires_ms);
-        self.active = true;
+        self.phase = .running;
+        const serial = self.serial;
         if (msg.arguments.len > server.config.limits.argument_bytes) return self.invalid(res);
         const body = tool.arguments(msg.arguments) catch return self.invalid(res);
         var envelope: [transport.max_request_bytes]u8 = undefined;
@@ -126,7 +129,9 @@ pub const Call = struct {
         const handler = route.handler orelse return self.invalid(res);
         if (tool.destructive()) {
             const confirm = server.config.confirm orelse return self.denied(res);
-            if (!confirm(server.config.context, user, outer, tool.name(), msg.arguments)) return self.denied(res);
+            const approved = confirm(server.config.context, user, outer, tool.name(), msg.arguments);
+            if (!self.current(serial)) return reply.empty(res, "503 Service Unavailable");
+            if (!approved) return self.denied(res);
         }
         const asynchronous = handler == .asynchronous or handler == .contextual_async;
         if (asynchronous) self.retained.retain(req) catch return self.invalid(res);
@@ -146,7 +151,9 @@ pub const Call = struct {
         req.observation.span = self.child.span;
         var sink = capture.Capture{ .limit = server.config.limits.result_bytes, .progress = null };
         var response = sink.response();
-        if (router.run_middleware(req, &response) == .stop) {
+        const result = router.run_middleware(req, &response);
+        if (!self.current(serial)) return reply.empty(res, "503 Service Unavailable");
+        if (result == .stop) {
             return self.respond(res, if (sink.code >= 400) sink.result(tool) else .{ .defined_error = "Access denied" });
         }
         if (asynchronous or msg.progress_token != null) {
@@ -163,7 +170,12 @@ pub const Call = struct {
             .contextual_async => |entry| return entry.callback(entry.context, req, self.arm()),
             .streaming => return self.invalid(res),
         }
-        if (self.active) self.respond(res, sink.result(tool));
+        if (self.current(serial)) return self.respond(res, sink.result(tool));
+        if (!res.is_started()) reply.empty(res, "503 Service Unavailable");
+    }
+
+    fn current(self: *const Call, serial: u64) bool {
+        return self.phase == .running and self.serial == serial;
     }
 
     fn arm(self: *Call) deferred.AsyncResponse {
@@ -198,7 +210,7 @@ pub const Call = struct {
 
     fn complete(ctx: *anyopaque, status: []const u8, headers: []const u8, body: []const u8) !void {
         const self: *Call = @ptrCast(@alignCast(ctx));
-        if (!self.active) return error.AsyncResponseExpired;
+        if (self.phase != .running) return error.AsyncResponseExpired;
         if (self.owner.scheduler.?.current_time_ms() >= self.deadline_ms) {
             self.cancel(.timeout);
             return error.AsyncResponseExpired;
@@ -214,7 +226,7 @@ pub const Call = struct {
     }
 
     pub fn matches(self: *const Call, id: []const u8) bool {
-        return self.active and std.mem.eql(u8, id, self.canonical.get());
+        return self.phase == .running and std.mem.eql(u8, id, self.canonical.get());
     }
 
     pub fn next_deadline(self: *const Call) u64 {
@@ -225,7 +237,7 @@ pub const Call = struct {
 
     /// Recheck on admission too. A disconnect can precede the next wheel tick.
     pub fn reap(self: *Call, now: u64) void {
-        if (!self.active) return;
+        if (self.phase != .running) return;
         if (now >= self.deadline_ms) return self.cancel(.timeout);
         if (self.stream) |stream| {
             if (!stream.is_active()) return self.cancel(.connection_closed);
@@ -234,7 +246,7 @@ pub const Call = struct {
 
     pub fn poll(self: *Call, now: u64) void {
         self.reap(now);
-        if (!self.active) return;
+        if (self.phase != .running) return;
         const wake = self.wake orelse return;
         if (now < self.wake_ms) return;
         self.wake = null;
@@ -252,7 +264,7 @@ pub const Call = struct {
 
     fn publish(ctx: *anyopaque, generation: u64, amount: u32, total: ?u32) context.ProgressError!void {
         const self: *Call = @ptrCast(@alignCast(ctx));
-        if (!self.active or self.serial != generation) return error.Closed;
+        if (!self.current(generation)) return error.Closed;
         const stream = self.stream orelse return error.Closed;
         if (self.last_progress) |last| {
             if (amount <= last or self.total != total) return error.InvalidProgress;
@@ -291,6 +303,7 @@ pub const Call = struct {
     }
 
     fn respond(self: *Call, response: ?*Response, value: results.Value) void {
+        self.phase = .finishing;
         var status: Outcome = switch (value) {
             .defined_error => .rejected,
             .internal_error => .internal_error,
@@ -319,7 +332,8 @@ pub const Call = struct {
     }
 
     pub fn cancel(self: *Call, reason: abort.AbortReason) void {
-        if (!self.active) return;
+        if (self.phase != .running) return;
+        self.phase = .finishing;
         _ = self.controller.abort(reason);
         if (self.token.state != .completing) self.token.cancel();
         var status: Outcome = if (reason == .timeout) .timeout else .cancelled;
@@ -336,12 +350,13 @@ pub const Call = struct {
         const stream = self.stream;
         self.stream = null;
         self.retained.clear();
-        self.active = false;
+        self.phase = .idle;
         // A pipelined HTTP/1 request may reuse this entire slot inside close.
         if (stream) |session| session.close();
     }
 
     fn finish(self: *Call, status: Outcome) void {
+        self.phase = .finishing;
         observation.finish(self.child, status != .ok);
         self.retire(status);
     }
@@ -354,7 +369,8 @@ pub const Call = struct {
         if (status != .ok) observation.record(self.worker, .failed);
         if (status == .cancelled or status == .timeout) observation.record(self.worker, .cancelled);
         if (status == .dropped) observation.record(self.worker, .dropped);
-        const principal = &self.owner.table.slots[self.key.index].principal;
+        // The audit callback can synchronously clear the session during shutdown.
+        const principal = self.owner.table.slots[self.key.index].principal;
         const audit = Audit{
             .tool = self.tool.name(),
             .principal = principal.bytes[0..principal.len],

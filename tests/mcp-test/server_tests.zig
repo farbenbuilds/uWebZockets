@@ -86,6 +86,10 @@ const Fixture = struct {
     reject_output: bool = false,
     observation: ?*const support.observe_http.Worker = null,
     dropped: bool = false,
+    stop_in_middleware: bool = false,
+    stop_in_handler: bool = false,
+    audits: usize = 0,
+    principal_stable: bool = false,
 
     fn audit(ctx: ?*anyopaque, entry: mcp.Audit) void {
         const self: *Fixture = @ptrCast(@alignCast(ctx.?));
@@ -132,6 +136,7 @@ const Fixture = struct {
         const self: *Fixture = @ptrCast(@alignCast(context));
         if (req.mcp == null) return .continue_dispatch;
         self.middleware_calls += 1;
+        if (self.stop_in_middleware) self.app.services.quiesce(0);
         if (!self.block) return .continue_dispatch;
         res.end_best_effort("403 Forbidden", "secret SQL /internal");
         return .stop;
@@ -140,6 +145,7 @@ const Fixture = struct {
     fn planet(context: *anyopaque, req: *api.Request, res: *api.Response) void {
         const self: *Fixture = @ptrCast(@alignCast(context));
         self.calls += 1;
+        if (self.stop_in_handler) self.app.services.quiesce(0);
         const meta = req.mcp orelse return;
         if (!std.mem.eql(u8, meta.principal, "test") or !std.mem.eql(u8, meta.session_id, &self.sid)) return;
         if (!std.mem.eql(u8, meta.request_id, "2") or !std.mem.eql(u8, meta.tool_name, "planet_lookup")) return;
@@ -469,7 +475,7 @@ const CloseProbe = struct {
     fn delete_on_close(ctx: *anyopaque, _: u32) void {
         const self: *CloseProbe = @ptrCast(@alignCast(ctx));
         const f = self.fixture;
-        if (f.server.channels[0].pending.active or self.woke) return;
+        if (f.server.channels[0].pending.phase != .idle or self.woke) return;
         self.woke = true;
         f.send(.delete, "") catch return;
         self.admitted = std.mem.eql(u8, "204 No Content", f.reply.status);
@@ -495,14 +501,14 @@ test "MCP server rechecks session ownership after a timeout wakes a buffered DEL
     };
     // Place the prior call exactly at its deadline, ahead of the wheel tick.
     const pending = &f.server.channels[0].pending;
-    pending.active = true;
+    pending.phase = .running;
     pending.deadline_ms = 0;
     pending.stream = sub;
     try f.send(.post, call);
     try expect(probe.woke and probe.admitted);
     try equal(1, f.calls);
     try strings("404 Not Found", f.reply.status);
-    try expect(!pending.active);
+    try expect(pending.phase == .idle);
 }
 
 test "MCP server retires a session before its GET close wakes a buffered request" {
@@ -587,6 +593,103 @@ test "MCP server advertises GET notifications only on transports supporting SSE"
     try f.send(.get, "");
     try strings("405 Method Not Allowed", f.reply.status);
     try expect(contains(u8, f.reply.fields[0..f.reply.fields_len], "Allow: POST, DELETE") != null);
+}
+
+fn stop_at_callback(ctx: ?*anyopaque) *Fixture {
+    const f: *Fixture = @ptrCast(@alignCast(ctx.?));
+    f.app.services.quiesce(0);
+    return f;
+}
+
+fn stop_auth(ctx: ?*anyopaque, req: *const api.Request) ?mcp.security.Identity {
+    _ = stop_at_callback(ctx);
+    return authenticate(null, req);
+}
+
+fn stop_visibility(ctx: ?*anyopaque, _: mcp.security.Identity, _: []const u8) bool {
+    _ = stop_at_callback(ctx);
+    return true;
+}
+
+fn stop_confirm(ctx: ?*anyopaque, _: mcp.security.Identity, _: *const api.Request, _: []const u8, _: []const u8) bool {
+    _ = stop_at_callback(ctx);
+    return true;
+}
+
+fn stop_audit(ctx: ?*anyopaque, entry: mcp.Audit) void {
+    const f = stop_at_callback(ctx);
+    f.audits += 1;
+    f.principal_stable = std.mem.eql(u8, entry.principal, "test");
+}
+
+test "MCP server shutdown during authentication cannot create a session" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    f.server.config.auth = .{ .context = &f, .authenticate = stop_auth };
+    try f.start();
+    try f.send(.post, init_body);
+    try expect(!f.server.table.slots[0].active);
+    try strings("503 Service Unavailable", f.reply.status);
+}
+
+test "MCP server shutdown during tool visibility blocks both discovery and dispatch" {
+    for ([_][]const u8{ call, list }) |body| {
+        var f: Fixture = .{};
+        try f.init();
+        defer f.deinit();
+        f.server.config.context = &f;
+        f.server.config.visible = stop_visibility;
+        try f.ready();
+        try f.send(.post, body);
+        try equal(0, f.middleware_calls);
+        try strings("503 Service Unavailable", f.reply.status);
+    }
+}
+
+test "MCP server shutdown during confirmation cannot invoke a destructive tool" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    f.server.config.context = &f;
+    f.server.config.confirm = stop_confirm;
+    try f.ready();
+    try f.send(.post, change);
+    try equal(0, f.middleware_calls);
+    try strings("503 Service Unavailable", f.reply.status);
+}
+
+test "MCP server shutdown during middleware cancels the pending handler" {
+    var f: Fixture = .{ .stop_in_middleware = true };
+    try f.init();
+    defer f.deinit();
+    try f.ready();
+    try f.send(.post, call);
+    try equal(0, f.calls);
+    try strings("503 Service Unavailable", f.reply.status);
+}
+
+test "MCP server shutdown during a synchronous handler still terminates the POST" {
+    var f: Fixture = .{ .stop_in_handler = true };
+    try f.init();
+    defer f.deinit();
+    try f.ready();
+    try f.send(.post, call);
+    try equal(1, f.calls);
+    try strings("503 Service Unavailable", f.reply.status);
+}
+
+test "MCP server shutdown during audit preserves the principal and records a single outcome" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    f.server.config.context = &f;
+    f.server.config.audit = stop_audit;
+    try f.ready();
+    try f.send(.post, call);
+    try equal(1, f.audits);
+    try expect(f.principal_stable);
+    try strings("200 OK", f.reply.status);
 }
 
 test "MCP server records dropped JSON output after a successful handler" {

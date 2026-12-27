@@ -196,7 +196,7 @@ pub const Server = struct {
         for (&self.table.slots, &self.channels) |*slot, *channel| {
             if (!slot.active or slot.retiring) continue;
             next = @min(next, slot.expires_ms);
-            if (channel.pending.active) next = @min(next, channel.pending.next_deadline());
+            if (channel.pending.phase == .running) next = @min(next, channel.pending.next_deadline());
         }
         if (next == std.math.maxInt(u64)) {
             _ = scheduler.cancel(&self.alarm);
@@ -236,9 +236,11 @@ pub const Server = struct {
             error.Unauthorized => "401 Unauthorized",
             error.Forbidden => "403 Forbidden",
         });
+        if (!self.running) return reply.empty(res, "503 Service Unavailable");
         const now = self.scheduler.?.current_time_ms();
         defer self.arm();
         self.reap(now);
+        if (!self.running) return reply.empty(res, "503 Service Unavailable");
         const rates = self.config.rates;
         if (!sessions.consume_principal(&self.table, rates, identity.principal, now)) return limited(req, res);
         const sid = security.unique_header(req, "mcp-session-id", sessions.id_length) catch return bad_request(res);
@@ -334,21 +336,25 @@ pub const Server = struct {
         if (!slot.initialized) return reply.failure(res, msg.id, -32002, "Session not initialized");
         if (msg.method == .tools_list) {
             var data: [transport.max_response_bytes]u8 = undefined;
-            const body = self.discover(data[0..self.config.limits.response_bytes], identity, msg.id.?) catch
+            const body = self.discover(data[0..self.config.limits.response_bytes], identity, msg.id.?) catch |err| {
+                if (err == error.ServerStopped) return reply.empty(res, "503 Service Unavailable");
                 return reply.failure(res, msg.id, -32603, "Tool list too large");
+            };
             return reply.json(res, body);
         }
         if (msg.method != .tools_call) return reply.failure(res, msg.id, -32601, "Method not found");
-        if (pending.active) {
+        if (pending.phase != .idle) {
             // Closing the old stream may dispatch a buffered DELETE and reuse the slot.
             pending.reap(now);
             if (!self.running) return reply.empty(res, "503 Service Unavailable");
             if (!sessions.current(&self.table, key) or slot.retiring) return reply.empty(res, "404 Not Found");
-            if (pending.active) return reply.failure(res, msg.id, -32000, "Tool call already in progress");
+            if (pending.phase != .idle) return reply.failure(res, msg.id, -32000, "Tool call already in progress");
         }
         for (self.catalog.items(), 0..) |*tool, index| {
             if (!std.mem.eql(u8, msg.name, tool.name())) continue;
-            if (!self.config.permits(identity, tool)) break;
+            const permitted = self.config.permits(identity, tool);
+            if (!self.running) return reply.empty(res, "503 Service Unavailable");
+            if (!permitted) break;
             const rates = self.config.rates;
             if (!sessions.consume_tool(&self.table, rates, index, tool.destructive(), now)) return limited(req, res);
             self.serial +%= 1;
@@ -362,7 +368,9 @@ pub const Server = struct {
         try writer.writeAll("{\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[");
         var first = true;
         for (self.catalog.items()) |*tool| {
-            if (!self.config.permits(identity, tool)) continue;
+            const permitted = self.config.permits(identity, tool);
+            if (!self.running) return error.ServerStopped;
+            if (!permitted) continue;
             if (!first) try writer.writeByte(',');
             first = false;
             try tool.write(&writer);
