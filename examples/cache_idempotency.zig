@@ -6,6 +6,7 @@ const sqlite = uz.sql.sqlite;
 
 const Request = struct { account_id: u32, request_id: u32, seats: u16 };
 const Receipt = struct { id: i64, seats: i32 };
+const Rejection = error{ IdempotencyConflict, InvalidSeatCount };
 const Receipts = uz.memory_cache.cache(Receipt, .{ .capacity = 1 });
 const schema = 0;
 const insert = 1;
@@ -43,11 +44,14 @@ pub fn main() !void {
     const original = Request{ .account_id = 7, .request_id = 42, .seats = 2 };
     var changed = original;
     changed.seats += 1;
+    var invalid = original;
+    invalid.seats = 0;
 
     const id = try reserve(&db, &receipts, original, 0);
+    try expect_rejection(&db, &receipts, invalid, 1, error.InvalidSeatCount);
     if (try reserve(&db, &receipts, original, 1) != id) return error.WrongReplay;
     if (receipts.stats(1).hits != 1) return error.MissingCacheHit;
-    try expect_conflict(&db, &receipts, changed, 2);
+    try expect_rejection(&db, &receipts, changed, 2, error.IdempotencyConflict);
     if (receipts.stats(2).hits != 2) return error.MissingCacheHit;
 
     if (try reserve(&db, &receipts, original, 1_000) != id) return error.WrongReplay;
@@ -58,8 +62,9 @@ pub fn main() !void {
     other.account_id += 1;
     if (try reserve(&db, &receipts, other, 1_001) == id) return error.CrossAccountReplay;
     if (receipts.stats(1_001).evictions != 1) return error.MissingEviction;
+    try expect_rejection(&db, &receipts, invalid, 1_001, error.InvalidSeatCount);
     if (try reserve(&db, &receipts, original, 1_002) != id) return error.WrongReplay;
-    try expect_conflict(&db, &receipts, changed, 2_002);
+    try expect_rejection(&db, &receipts, changed, 2_002, error.IdempotencyConflict);
     if (receipts.stats(2_002).misses != 5) return error.MissingCacheMiss;
 
     var rows = try db.query(verify, &.{
@@ -74,16 +79,17 @@ pub fn main() !void {
     std.log.info("SQLite preserved one reservation through retries, expiry and eviction", .{});
 }
 
-fn expect_conflict(db: *sqlite.Db, receipts: *Receipts, changed: Request, now_ms: u64) !void {
-    if (reserve(db, receipts, changed, now_ms)) |_| {
-        return error.AcceptedChangedPayload;
+fn expect_rejection(db: *sqlite.Db, receipts: *Receipts, request: Request, now_ms: u64, expected: Rejection) !void {
+    if (reserve(db, receipts, request, now_ms)) |_| {
+        return error.AcceptedInvalidReservation;
     } else |err| {
-        if (err != error.IdempotencyConflict) return err;
+        if (err != expected) return err;
     }
 }
 
 // Authorize the account before every attempt. The client reuses its request ID.
 fn reserve(db: *sqlite.Db, receipts: *Receipts, request: Request, now_ms: u64) !i64 {
+    if (request.seats == 0) return error.InvalidSeatCount;
     const key = uz.memory_cache.Key{
         .integer = (@as(u64, request.account_id) << 32) | request.request_id,
     };
