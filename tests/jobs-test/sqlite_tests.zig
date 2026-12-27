@@ -15,7 +15,8 @@ const make_due = 5;
 const states = 6;
 const reject_tick = 7;
 const make_retry_later = 8;
-const first_slot = 9;
+const import_row = 9;
+const first_slot = 10;
 
 /// SQLite borrows this fixture's prepared cache and lookaside until deinit.
 const Fixture = struct {
@@ -40,6 +41,10 @@ const Fixture = struct {
         );
         try self.db.prepare(make_retry_later,
             \\UPDATE uwz_jobs SET run_at=1000 WHERE id=1 AND state='queued' AND attempts>0
+        );
+        try self.db.prepare(import_row,
+            \\INSERT INTO uwz_jobs(kind,payload,max_attempts,run_at,created_at,updated_at,idempotency_key)
+            \\VALUES(CAST(?1 AS TEXT),X'',3,1,1,1,CAST(?2 AS TEXT))
         );
         try self.db.prepare(states, "SELECT state,last_error FROM uwz_jobs ORDER BY id");
         try self.db.prepare(reject_tick,
@@ -328,6 +333,44 @@ test "jobs: sqlite restart and writer contention preserve one claim and fence re
     try testing.expectEqual(.enqueued, (try first.submit(same_tick)).scheduled);
     try testing.expectEqual(.stale, (try second.submit(same_tick)).scheduled);
     try testing.expectEqual(1, (try second.submit(.stats)).stats.depth);
+}
+
+test "jobs: sqlite imported names and keys reject embedded NUL" {
+    var fixture = Fixture{};
+    try fixture.open(.{});
+    defer fixture.db.deinit();
+    const bad = sql.Param{ .value = .{ .bytea = "a\x00b" } };
+    const valid = sql.Param{ .value = .{ .bytea = "valid" } };
+    try testing.expectError(error.SqliteConstraint, fixture.db.exec(import_row, &.{ bad, valid }));
+    try testing.expectError(error.SqliteConstraint, fixture.db.exec(import_row, &.{ valid, bad }));
+}
+
+test "jobs: sqlite malformed imported text cannot block the next claim" {
+    var fixture = Fixture{};
+    try fixture.open(.{});
+    defer fixture.db.deinit();
+    const bad = sql.Param{ .value = .{ .bytea = "\xff" } };
+    const valid = sql.Param{ .value = .{ .bytea = "valid" } };
+    try fixture.db.exec(import_row, &.{ bad, valid });
+    try fixture.db.exec(import_row, &.{ valid, bad });
+    try testing.expect((try fixture.submit(.{ .enqueue_detached = .{ .kind = "mail" } })).enqueued);
+    var job: jobs.Job = undefined;
+    const action = jobs.Action{ .claim = .{ .dest = &job, .owner = 1, .lease_ms = 1000 } };
+    for (0..2) |_| {
+        var result = Result{};
+        try fixture.store.submit(&fixture.op, action, &result, Result.receive);
+        try testing.expectEqual(1, result.count);
+        try testing.expect(result.outcome == .quarantined);
+    }
+    try testing.expect(try fixture.claim(1, &job));
+    try testing.expectEqualStrings("mail", job.kind());
+    var rows = try fixture.db.query(states, &.{});
+    defer rows.deinit();
+    for (0..2) |_| {
+        const row = (try rows.next()).?;
+        try testing.expectEqualStrings("dead", try row.get([]const u8, 0));
+        try testing.expectEqualStrings("invalid_row", try row.get([]const u8, 1));
+    }
 }
 
 test "jobs: sqlite bounded recovery fences expired attempts and dead letters at the limit" {

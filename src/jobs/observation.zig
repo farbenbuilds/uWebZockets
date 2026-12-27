@@ -37,6 +37,7 @@ pub fn observe(binding: ops.Binding, outcome: types.Outcome) void {
     const registry = binding.metrics orelse return;
     switch (outcome) {
         .claimed => |claimed| if (claimed) metrics.add_jobs(registry, .claimed, 1),
+        .quarantined => metrics.add_jobs(registry, .dead, 1),
         .finished => |result| switch (result) {
             .retry => metrics.add_jobs(registry, .retried, 1),
             .dead => metrics.add_jobs(registry, .dead, 1),

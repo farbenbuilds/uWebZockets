@@ -152,7 +152,7 @@ pub const Tick = struct {
 };
 
 /// Portable reasons stored in last_error. Handler text and payloads stay private.
-pub const Reason = enum { none, handler, timeout, unknown_kind, lease_expired, shutdown, replaced };
+pub const Reason = enum { none, handler, timeout, unknown_kind, lease_expired, shutdown, replaced, invalid_row };
 pub const Disposition = enum { completed, retry, dead, release };
 
 /// Claim a single free worker slot. The caller retains the destination.
@@ -217,6 +217,8 @@ pub const Outcome = union(enum) {
     ready,
     enqueued: bool,
     claimed: bool,
+    /// The claim found an invalid imported row and moved it to the dead letter state.
+    quarantined,
     renewed,
     finished: Disposition,
     recovered: Recovery,

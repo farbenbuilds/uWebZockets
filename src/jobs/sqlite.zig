@@ -161,8 +161,9 @@ pub const Store = struct {
         defer rows.deinit();
         const row = try rows.next() orelse return .{ .claimed = false };
         const key = try row.value(6);
-        try request.dest.copy(.{
-            .id = try row.get(i64, 0),
+        const id = try row.get(i64, 0);
+        request.dest.copy(.{
+            .id = id,
             .owner = try row.get(i64, 1),
             .attempt = try row.get(i64, 2),
             .max_attempts = try row.get(i64, 3),
@@ -173,7 +174,14 @@ pub const Store = struct {
                 .null => null,
                 else => return error.InvalidRow,
             },
-        });
+        }) catch |err| {
+            // External imports can put invalid UTF-8 into a STRICT text column.
+            // Quarantine only definitive validation failures under this writer lock.
+            if (err != error.InvalidRow or try rows.next() != null) return err;
+            try self.db.exec(self.index(.quarantine), &.{ integer(id), integer(request.owner) });
+            if (c.sqlite3_changes(self.db.handle.?) != 1) return error.InvalidRow;
+            return .quarantined;
+        };
         if (try rows.next() != null) return error.InvalidRow;
         return .{ .claimed = true };
     }
@@ -314,6 +322,7 @@ const Statement = enum {
     enqueue,
     stats,
     claim,
+    quarantine,
     renew,
     finish,
     recover,
@@ -358,6 +367,9 @@ fn source(statement: Statement) []const u8 {
             "leased_until=" ++ now_ms ++ "+?2,updated_at=" ++ now_ms ++
             " WHERE id=(SELECT id FROM candidates ORDER BY run_at,id LIMIT 1) " ++
             "RETURNING id,lease_owner,attempts,max_attempts,kind,payload,idempotency_key",
+        .quarantine => "UPDATE uwz_jobs SET state='dead',last_error='invalid_row'," ++
+            "lease_owner=NULL,leased_until=NULL,updated_at=" ++ now_ms ++
+            " WHERE id=?1 AND lease_owner=?2 AND state='leased'",
         .renew => "UPDATE uwz_jobs SET leased_until=" ++ now_ms ++ "+?4,updated_at=" ++
             now_ms ++ lease_guard,
         .finish => "UPDATE uwz_jobs SET lease_owner=NULL,leased_until=NULL,last_error=?5," ++

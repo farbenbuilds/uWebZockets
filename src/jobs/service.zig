@@ -96,6 +96,7 @@ const Run = struct {
                 self.slot.acquired(timing);
                 if (queue.state == .draining) self.slot.quiesce(queue.release_at_ms);
             },
+            .quarantined => queue.last_error = error.InvalidRow,
             .renewed => {
                 if (self.slot.phase == .free) return;
                 if (now >= self.slot.expires_ms) return self.lose(error.LeaseLost);

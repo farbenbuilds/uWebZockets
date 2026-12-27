@@ -15,7 +15,7 @@ CREATE TABLE public.uwz_jobs (
     leased_until bigint CHECK (leased_until > 0),
     lease_owner bigint CHECK (lease_owner > 0),
     last_error text CHECK (last_error IN
-        ('handler', 'timeout', 'unknown_kind', 'lease_expired', 'shutdown', 'replaced')),
+        ('handler', 'timeout', 'unknown_kind', 'lease_expired', 'shutdown', 'replaced', 'invalid_row')),
     created_at bigint NOT NULL CHECK (created_at >= 0),
     updated_at bigint NOT NULL CHECK (updated_at >= 0),
     idempotency_key text UNIQUE CHECK (octet_length(idempotency_key) BETWEEN 1 AND 128),

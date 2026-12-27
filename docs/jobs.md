@@ -168,6 +168,9 @@ migrations create `uwz_jobs` and `uwz_job_schedules`. Inspect `state = 'dead'`
 for exhausted jobs. The application owns retention and any manual replay.
 A replay needs its own duplicate-effect policy. Only fixed reasons enter
 `last_error`. Protect stored payloads and credentials independently.
+SQLite can accept invalid UTF-8 from external imports. A claim that finds
+malformed row data moves it to `dead` with `invalid_row` and returns
+`.quarantined`. Storage failures still roll back the claim.
 
 The default SQL limits support the worker. `Store.validate` checks PostgreSQL
 wire limits before startup. SQLite preparation requires room for a 4,608-byte
