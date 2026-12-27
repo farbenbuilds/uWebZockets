@@ -5,7 +5,7 @@ const fixture = @import("sql_test_support.zig");
 const example = @import("sql_postgres");
 
 /// Records attempts before denial, including errors consumed by the caller.
-const Attempts = struct { alloc: usize = 0, resize: usize = 0, remap: usize = 0, free: usize = 0 };
+pub const Attempts = struct { alloc: usize = 0, resize: usize = 0, remap: usize = 0, free: usize = 0 };
 
 /// Successful parent ownership must match address, length and alignment at free.
 const Allocation = struct {
@@ -16,7 +16,7 @@ const Allocation = struct {
 };
 
 /// Only the allocator supplied to Db is observed; alternate and C allocators are excluded.
-const SuppliedAllocator = struct {
+pub const SuppliedAllocator = struct {
     parent: std.mem.Allocator = std.testing.allocator,
     total: Attempts = .{},
     window: Attempts = .{},
@@ -26,11 +26,11 @@ const SuppliedAllocator = struct {
 
     const vtable: std.mem.Allocator.VTable = .{ .alloc = allocate, .resize = resize, .remap = remap, .free = free };
 
-    fn allocator(self: *SuppliedAllocator) std.mem.Allocator {
+    pub fn allocator(self: *SuppliedAllocator) std.mem.Allocator {
         return .{ .ptr = self, .vtable = &vtable };
     }
 
-    fn arm(self: *SuppliedAllocator) void {
+    pub fn arm(self: *SuppliedAllocator) void {
         self.window = .{};
         self.armed = true;
     }
@@ -149,7 +149,7 @@ fn expect_startup(supplied: *const SuppliedAllocator, db: *const sql.Db) !void {
     try std.testing.expectEqual(db.slabs.len, supplied.allocations[2].length);
 }
 
-fn expect_released(supplied: *const SuppliedAllocator) !void {
+pub fn expect_released(supplied: *const SuppliedAllocator) !void {
     try std.testing.expectEqual(@as(usize, 3), supplied.count);
     try std.testing.expectEqual(@as(usize, 3), supplied.total.free);
     for (supplied.allocations[0..supplied.count]) |allocation| try std.testing.expect(allocation.freed);

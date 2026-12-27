@@ -6,6 +6,7 @@ const uz = support.public_api;
 const sql = uz.sql;
 const jobs = uz.jobs;
 const fixture = @import("../sql-test/sql_test_support.zig");
+const ownership = @import("../sql-test/sql_allocation_ownership_tests.zig");
 const statement = @import("postgres_tests.zig").statement;
 const App = support.app.configured_app_with_timeout(1, 1024, 4096, 0);
 const lifecycle = uz.modules;
@@ -129,7 +130,8 @@ test "jobs: postgres App commits an order and job together then drains its lease
     defer _ = statement(&admin, "DROP DATABASE uwz_jobs_app") catch @panic("jobs fixture cleanup failed");
     var config = admin.db.config;
     config.database = "uwz_jobs_app";
-    var owner = try sql.Sql.init(testing.allocator, config);
+    var supplied = ownership.SuppliedAllocator{};
+    var owner = try sql.Sql.init(supplied.allocator(), config);
     var transferred = false;
     defer if (!transferred) owner.db.deinit();
     var migration = try sql.MigrationService.init(&owner.db, &migrations, .{});
@@ -155,6 +157,8 @@ test "jobs: postgres App commits an order and job together then drains its lease
     try app.provide(queue.hooks());
     try app.provide(probe.hooks());
     try app.listen("127.0.0.1", 0);
+    // Deny every subsequent allocation through the supplied SQL allocator.
+    supplied.arm();
     try app.run();
     try testing.expect(!probe.failure and probe.submitted and probe.busy and probe.committed);
     try testing.expectEqual(2, migration.applied);
@@ -163,7 +167,9 @@ test "jobs: postgres App commits an order and job together then drains its lease
     try testing.expectEqual(.stopped, queue.state);
     try testing.expectEqual(null, queue.last_error);
     try testing.expect(owner.db.drained());
+    try testing.expectEqual(ownership.Attempts{}, supplied.window);
     app.deinit();
+    try ownership.expect_released(&supplied);
 
     var verify = try fixture.LiveDb.init();
     defer verify.deinit();
