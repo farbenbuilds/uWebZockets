@@ -1,0 +1,35 @@
+CREATE TABLE uwz_job_schedules (
+    name TEXT PRIMARY KEY CHECK (length(CAST(name AS BLOB)) BETWEEN 1 AND 64),
+    next_ms INTEGER NOT NULL CHECK (next_ms >= 0)
+) STRICT;
+
+CREATE TABLE uwz_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
+    kind TEXT NOT NULL CHECK (length(CAST(kind AS BLOB)) BETWEEN 1 AND 64),
+    payload BLOB NOT NULL CHECK (length(payload) <= 4096),
+    state TEXT NOT NULL DEFAULT 'queued'
+        CHECK (state IN ('queued','leased','completed','dead','canceled')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND max_attempts),
+    max_attempts INTEGER NOT NULL CHECK (max_attempts BETWEEN 1 AND 255),
+    run_at INTEGER NOT NULL CHECK (run_at >= 0),
+    leased_until INTEGER CHECK (leased_until > 0),
+    lease_owner INTEGER CHECK (lease_owner > 0),
+    last_error TEXT CHECK (last_error IN
+        ('handler','timeout','unknown_kind','lease_expired','shutdown','replaced')),
+    created_at INTEGER NOT NULL CHECK (created_at >= 0),
+    updated_at INTEGER NOT NULL CHECK (updated_at >= 0),
+    idempotency_key TEXT UNIQUE CHECK (length(CAST(idempotency_key AS BLOB)) BETWEEN 1 AND 128),
+    schedule_name TEXT REFERENCES uwz_job_schedules(name),
+    scheduled_at INTEGER CHECK (scheduled_at >= 0),
+    UNIQUE (schedule_name, scheduled_at),
+    CHECK ((schedule_name IS NULL) = (scheduled_at IS NULL)),
+    CHECK ((state = 'leased') = (leased_until IS NOT NULL)),
+    CHECK ((state = 'leased') = (lease_owner IS NOT NULL)),
+    CHECK (state <> 'leased' OR attempts > 0),
+    CHECK (state <> 'queued' OR attempts < max_attempts)
+) STRICT;
+
+CREATE INDEX uwz_jobs_claim ON uwz_jobs(run_at, id) WHERE state = 'queued';
+CREATE INDEX uwz_jobs_expiry ON uwz_jobs(leased_until, id) WHERE state = 'leased';
+CREATE INDEX uwz_jobs_active_ticks ON uwz_jobs(schedule_name, scheduled_at)
+    WHERE state IN ('queued','leased');

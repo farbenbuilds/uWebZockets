@@ -45,3 +45,5 @@ pub const CancelCallback = execution.CancelCallback;
 pub const Result = execution.Result;
 
 pub const Config = @import("config.zig").Config;
+
+pub const sqlite = if (@import("module_options").sqlite) @import("sqlite.zig") else struct {};
