@@ -1,6 +1,6 @@
 //! Single-worker SQL owner: connection admission, deadlines, and maintenance.
 const std = @import("std");
-const types = @import("types.zig");
+const options = @import("module_options");
 const runtime = @import("runtime_types.zig");
 const pool_module = @import("pool.zig");
 const transport = @import("connection.zig");
@@ -9,6 +9,7 @@ const timer_module = @import("../core/timer.zig");
 const wheel = @import("../core/timer_wheel.zig");
 const tls = @import("../crypto/tls_client.zig");
 const metrics = @import("../observability/metrics.zig");
+const observation = @import("observation.zig");
 
 /// Optional child-span observation excludes SQL text and all parameter values.
 pub const TraceEvent = struct { statement_name: []const u8, phase: TracePhase, failure: ?runtime.RuntimeError = null };
@@ -108,6 +109,7 @@ pub const Db = struct {
     /// Queues one caller-owned request; this function allocates nothing.
     pub fn query(self: *Db, request: *runtime.Query) runtime.RuntimeError!void {
         try self.prepare_request(request, true);
+        errdefer end_observation(self, request, true);
         const lease = self.pool.acquire() catch |err| {
             if (err != error.PoolExhausted) return err;
             const now = self.scheduler.?.current_time_ms();
@@ -131,6 +133,7 @@ pub const Db = struct {
         try self.pool.validate(lease);
         if (self.assigned[lease.index] != null) return error.ConnectionBusy;
         try self.prepare_request(request, false);
+        errdefer end_observation(self, request, true);
         try self.assign(lease, request);
     }
 
@@ -160,6 +163,7 @@ pub const Db = struct {
         if (request.owner_context != @as(*anyopaque, self) or request.state == .idle) return error.NotReady;
         if (request.state == .waiting) {
             try self.pool.cancel_wait(request.waiter.?);
+            self.sample_metrics();
             self.finish_request(request, .{ .failure = error.Canceled });
             return;
         }
@@ -214,6 +218,8 @@ pub const Db = struct {
     fn prepare_request(self: *Db, request: *runtime.Query, auto_release: bool) runtime.RuntimeError!void {
         if (!self.started or self.stopping) return error.NotReady;
         if (request.state != .idle) return error.QueryAlreadyActive;
+        begin_observation(self, request);
+        errdefer end_observation(self, request, true);
         if (request.statement.sql.len > self.config.limits.max_statement_bytes) return error.StatementTooLarge;
         if (request.params.len > self.config.limits.max_parameters) return error.TooManyParameters;
         const now = self.scheduler.?.current_time_ms();
@@ -258,6 +264,8 @@ pub const Db = struct {
         request.owner_context = null;
         request.waiter = null;
         request.lease = null;
+        // Both the legacy observer and completion callback can reuse the request.
+        end_observation(self, request, outcome == .failure);
         if (was_running) self.trace(request, .end, if (outcome == .failure) outcome.failure else null);
         callback(context, outcome);
     }
@@ -269,8 +277,10 @@ pub const Db = struct {
     }
 
     fn sample_metrics(self: *Db) void {
+        if (!options.metrics) return;
         const registry = self.diagnostics.metrics orelse return;
         const stats = self.pool.stats();
+        metrics.set_pool(registry, .sql, stats.active, self.pool.connection_count);
         registry.set(.sql_active, @intCast(stats.active));
         registry.set(.sql_idle, @intCast(stats.idle));
         registry.set(.sql_waiting, @intCast(stats.waiting));
@@ -474,6 +484,30 @@ pub const Db = struct {
         self.stop();
     }
 };
+
+/// Count application submissions once, including time spent awaiting a lease.
+fn query_registry(db: *const Db, request: *const runtime.Query) ?*metrics.Registry {
+    if (!options.metrics or request.callback == Db.on_health) return null;
+    return db.diagnostics.metrics;
+}
+
+fn begin_observation(db: *Db, request: *runtime.Query) void {
+    const context: ?observation.TraceContext = if (options.trace and request.trace_parent != null)
+        .{ .io = db.io, .parent = request.trace_parent }
+    else
+        null;
+    const child = observation.begin(query_registry(db, request), context, request.statement.name);
+    if (options.trace) request.trace_child = if (child) |active| active.span else null;
+}
+
+fn end_observation(db: *Db, request: *runtime.Query, failed: bool) void {
+    const child: ?observation.Child = if (options.trace and request.trace_child != null)
+        .{ .io = db.io, .span = request.trace_child.? }
+    else
+        null;
+    if (options.trace) request.trace_child = null;
+    observation.finish(query_registry(db, request), child, failed);
+}
 
 fn terminal_startup_failure(failure: runtime.RuntimeError) bool {
     return switch (failure) {

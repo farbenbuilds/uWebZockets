@@ -1,6 +1,7 @@
 const loopback = @import("../support/loopback.zig");
 const std = @import("std");
 const support = @import("test_support");
+const counted_request: u64 = @intFromBool(@import("module_options").metrics);
 const http2 = support.http2;
 const http2_server = support.http2_server;
 const hpack = support.http2_hpack;
@@ -9,7 +10,7 @@ const Response = support.http_response.Response;
 const radix = support.radix;
 const stream_pattern = @import("../support/stream_pattern.zig");
 
-const TestSession = http2_server.server_session(4);
+pub const TestSession = http2_server.server_session(4);
 const SingleStreamSession = http2_server.server_session(1);
 const test_capacities = TestSession.Capacities{
     .header_block_size = 4096,
@@ -28,7 +29,7 @@ const capture_capacities = TestSession.Capacities{
     .route_param_extra_capacity = 8,
 };
 const CaptureBundle = TestSession.Bundle(capture_capacities);
-const TestBundle = TestSession.Bundle(test_capacities);
+pub const TestBundle = TestSession.Bundle(test_capacities);
 const SingleBundle = SingleStreamSession.Bundle(single_capacities);
 
 /// Owns one session's carved storage and hands out the bound session value.
@@ -255,7 +256,7 @@ const WriteBehavior = enum {
     fail_data,
 };
 
-const FlowState = struct {
+pub const FlowState = struct {
     output: [16 * 1024]u8 = undefined,
     output_length: usize = 0,
     dispatch_count: usize = 0,
@@ -268,7 +269,7 @@ const FlowState = struct {
     closed_stream_count: usize = 0,
     last_closed_stream_id: u32 = 0,
 
-    fn callbacks(self: *FlowState) http2_server.Callbacks {
+    pub fn callbacks(self: *FlowState) http2_server.Callbacks {
         return .{
             .context = self,
             .write_fn = write,
@@ -2554,7 +2555,7 @@ test "http2: completed exchange emits one request record and counter" {
     try append_frame(&input, &input_length, .headers, 0x5, 1, &request_headers);
     try conn.h2.receive(input[0..input_length], conn.http2_callbacks());
 
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.http_requests));
+    try std.testing.expectEqual(counted_request, registry.get(.http_requests));
     const contents = try capture.read();
     defer std.testing.allocator.free(contents);
     try expect_single_request_line(contents, "GET", "/stream");
@@ -2564,7 +2565,7 @@ test "http2: completed exchange emits one request record and counter" {
     input_length = 0;
     try append_frame(&input, &input_length, .ping, 0, 0, "12345678");
     try conn.h2.receive(input[0..input_length], conn.http2_callbacks());
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.http_requests));
+    try std.testing.expectEqual(counted_request, registry.get(.http_requests));
     const after = try capture.read();
     defer std.testing.allocator.free(after);
     try expect_single_request_line(after, "GET", "/stream");
@@ -2606,7 +2607,7 @@ test "http2: async completion emits one request record" {
     try append_frame(&input, &input_length, .headers, 0x5, 1, &request_headers);
     try conn.h2.receive(input[0..input_length], conn.http2_callbacks());
 
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.http_requests));
+    try std.testing.expectEqual(counted_request, registry.get(.http_requests));
     const before = try capture.read();
     defer std.testing.allocator.free(before);
     try std.testing.expectEqual(@as(usize, 0), before.len);
@@ -2646,7 +2647,7 @@ test "http2: producer completion emits one request record" {
     try conn.h2.receive(input[0..input_length], conn.http2_callbacks());
 
     try std.testing.expectEqual(@as(?anyerror, null), producer.begin_error);
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.http_requests));
+    try std.testing.expectEqual(counted_request, registry.get(.http_requests));
     const contents = try capture.read();
     defer std.testing.allocator.free(contents);
     try expect_single_request_line(contents, "GET", "/stream");
@@ -2687,7 +2688,7 @@ test "http2: stream reset before completion emits no request record" {
     try conn.h2.receive(input[0..input_length], conn.http2_callbacks());
 
     try std.testing.expect(conn.h2_stream_producers[0] == null);
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.http_requests));
+    try std.testing.expectEqual(counted_request, registry.get(.http_requests));
     const contents = try capture.read();
     defer std.testing.allocator.free(contents);
     try std.testing.expectEqual(@as(usize, 0), contents.len);
@@ -3146,7 +3147,7 @@ fn append_hpack_literal(
 }
 
 /// Encodes an RFC 8441 CONNECT request with zero or more handshake fields.
-fn connect_ws_header_block(
+pub fn connect_ws_header_block(
     buffer: []u8,
     versions: []const []const u8,
     keys: []const []const u8,
@@ -4048,14 +4049,14 @@ test "http2 server: request-head callback streams DATA without body collection" 
 }
 
 const profile = support.public_api.http2_profile;
-const ProfileBundle = TestSession.Bundle(.{
+pub const ProfileBundle = TestSession.Bundle(.{
     .header_block_size = 4096,
     .request_header_size = 4096,
     .body_size = 8,
     .profile_state_size = 3,
 });
 
-const ProfileProbe = struct {
+pub const ProfileProbe = struct {
     flow: FlowState = .{},
     binding: profile.Profile = undefined,
     token: ?profile.Stream = null,
@@ -4072,7 +4073,7 @@ const ProfileProbe = struct {
     closes: usize = 0,
     reason: ?profile.CloseReason = null,
 
-    fn callbacks(self: *ProfileProbe) http2_server.Callbacks {
+    pub fn callbacks(self: *ProfileProbe) http2_server.Callbacks {
         self.binding = .{
             .context = self,
             .state_size = 3,
@@ -4137,7 +4138,7 @@ const ProfileProbe = struct {
     }
 };
 
-fn profile_request_block(buffer: []u8) ![]const u8 {
+pub fn profile_request_block(buffer: []u8) ![]const u8 {
     var offset = try append_hpack_literal(buffer, 0, ":method", "POST");
     offset = try append_hpack_literal(buffer, offset, ":scheme", "http");
     offset = try append_hpack_literal(buffer, offset, ":path", "/profile");
@@ -4145,7 +4146,7 @@ fn profile_request_block(buffer: []u8) ![]const u8 {
     return buffer[0..offset];
 }
 
-fn profile_receive_frame(
+pub fn profile_receive_frame(
     session: *TestSession,
     callbacks: http2_server.Callbacks,
     frame_type: http2.FrameType,

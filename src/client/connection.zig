@@ -17,6 +17,7 @@ const tls_client = @import("../crypto/tls_client.zig");
 const types = @import("types.zig");
 const http1 = @import("http1.zig");
 const request_builder = @import("request.zig");
+const observation = @import("observation.zig");
 
 const log = std.log.scoped(.client);
 
@@ -125,7 +126,8 @@ pub const ClientConnection = struct {
         self.* = .{ .timer = timer, .slot_index = params.slot_index };
         self.loop = params.loop;
         self.io = params.io;
-        self.request = params.request;
+        self.request = observation.begin(params.io, params.request);
+        errdefer observation.finish(self.io, self.request, null);
         self.options = params.options;
         self.context = params.context;
         self.callback = params.callback;
@@ -136,9 +138,11 @@ pub const ClientConnection = struct {
             params.request.method == .head,
         );
 
-        const head = request_builder.write_head(params.request, .{
+        const head = request_builder.write_head(self.request, .{
             .port = params.options.port,
             .tls = params.options.tls != null,
+            .reserve_trace_headers = @import("module_options").trace and
+                params.request.trace_parent != null,
         }, &self.request_head) catch |err| return err;
         self.request_head_len = head.len;
 
@@ -148,7 +152,10 @@ pub const ClientConnection = struct {
         errdefer self.session.deinit();
         if (params.options.tls) |tls_options| {
             const ssl_ctx = params.ssl_ctx orelse return error.TlsUnavailable;
-            try self.session.init(ssl_ctx, tls_options.server_name, tls_options.verify);
+            const name = params.request.authority orelse tls_options.server_name;
+            if (params.request.authority != null and tls_options.server_name.len != 0 and
+                !std.ascii.eqlIgnoreCase(name, tls_options.server_name)) return error.AuthorityMismatch;
+            try self.session.init(ssl_ctx, name, tls_options.verify);
         }
 
         self.socket = try xev.TCP.init(address);
@@ -174,6 +181,11 @@ pub const ClientConnection = struct {
         return self.active;
     }
 
+    /// Cancels the active request and retains storage through its completion.
+    pub fn cancel(self: *ClientConnection) void {
+        if (self.active) self.fail(.closed, "request canceled");
+    }
+
     /// Force-releases an active slot without delivering an outcome.
     ///
     /// Only valid after a terminal event-loop failure: the loop will not run
@@ -181,6 +193,7 @@ pub const ClientConnection = struct {
     /// the socket directly and frees the TLS session.
     pub fn abandon(self: *ClientConnection) void {
         if (!self.active) return;
+        observation.finish(self.io, self.request, null);
         self.callback = null;
         self.release_callback = null;
         self.active = false;
@@ -304,6 +317,10 @@ pub const ClientConnection = struct {
 
         // Deliver before the slot can be reacquired so the borrowed response
         // view stays untouched for the whole callback.
+        observation.finish(self.io, self.request, switch (self.outcome) {
+            .response => |response| response,
+            .failure => null,
+        });
         callback(context, self.outcome);
 
         self.active = false;

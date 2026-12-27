@@ -9,6 +9,7 @@ const std = @import("std");
 const core_tcp = @import("../core/tcp.zig");
 const http_parser = @import("../http/parser.zig");
 const request_module = @import("../http/request.zig");
+const sse = @import("../http/sse.zig");
 const quic_stream = @import("../quic/stream.zig");
 const ws_deflate = @import("../ws/deflate.zig");
 const rejection = @import("../http/rejection.zig");
@@ -16,6 +17,7 @@ const xdp_transport = @import("../xdp/transport.zig");
 const datagram_ring = @import("../quic/datagram_ring.zig");
 const webtransport = @import("../quic/webtransport.zig");
 const metrics_module = @import("../observability/metrics.zig");
+const scrape = @import("../observability/scrape.zig");
 const file_watch = @import("../observability/file_watch.zig");
 const radix = @import("radix.zig");
 const radix_pattern = @import("radix_pattern.zig");
@@ -47,6 +49,7 @@ pub const Error = error{
     InvalidConnectionCapacity,
     InvalidWebSocketMessageCapacity,
     InvalidWriteQueueCapacity,
+    InvalidSseCapacity,
     InvalidBodyCapacity,
     InvalidRequestLineCapacity,
     InvalidHeaderCapacity,
@@ -84,6 +87,10 @@ pub const ServerConfig = struct {
     max_ws_message_size: usize = 16 * 1024,
     /// Bounded pending-output bytes per connection.
     write_queue_size: usize = 64 * 1024,
+    /// Maximum simultaneous SSE sessions on this worker. Zero disables SSE sessions.
+    max_sse_sessions: usize = 0,
+    /// Pending record queue capacity per SSE session.
+    sse_pending_bytes: usize = 16 * 1024,
     /// Largest accepted HTTP/1.1 request body.
     max_body_size: usize = http_parser.default_max_body_size,
     /// Largest accepted HTTP/1.1 request line in bytes.
@@ -209,6 +216,10 @@ pub const ServerConfig = struct {
         max_ws_message_size: ?usize = null,
         /// Replaces `write_queue_size` when non-null.
         write_queue_size: ?usize = null,
+        /// Replaces the worker SSE session limit when non-null.
+        max_sse_sessions: ?usize = null,
+        /// Replaces the SSE pending queue capacity when non-null.
+        sse_pending_bytes: ?usize = null,
         /// Replaces `max_body_size` when non-null.
         max_body_size: ?usize = null,
         /// Replaces `max_request_line_size` when non-null.
@@ -281,6 +292,8 @@ pub const ServerConfig = struct {
         if (overrides.max_connections) |value| result.max_connections = value;
         if (overrides.max_ws_message_size) |value| result.max_ws_message_size = value;
         if (overrides.write_queue_size) |value| result.write_queue_size = value;
+        if (overrides.max_sse_sessions) |value| result.max_sse_sessions = value;
+        if (overrides.sse_pending_bytes) |value| result.sse_pending_bytes = value;
         if (overrides.max_body_size) |value| result.max_body_size = value;
         if (overrides.max_request_line_size) |value| result.max_request_line_size = value;
         if (overrides.max_header_size) |value| result.max_header_size = value;
@@ -324,6 +337,7 @@ pub const ServerConfig = struct {
         if (self.max_connections == 0) return error.InvalidConnectionCapacity;
         if (self.max_ws_message_size == 0) return error.InvalidWebSocketMessageCapacity;
         if (self.write_queue_size == 0) return error.InvalidWriteQueueCapacity;
+        if (self.max_sse_sessions > 0) _ = try sse.Pool.storage_bytes(self.max_sse_sessions, self.sse_pending_bytes);
         if (self.max_body_size == 0) return error.InvalidBodyCapacity;
         if (self.max_request_line_size == 0) return error.InvalidRequestLineCapacity;
         if (self.max_header_size == 0) return error.InvalidHeaderCapacity;
@@ -733,6 +747,9 @@ const LayoutOffsets = struct {
     metrics_end: usize,
     router_storage_start: usize,
     router_storage_end: usize,
+    sse_slots_start: usize,
+    sse_slots_end: usize,
+    sse_bytes_end: usize,
     total_bytes: usize,
 };
 
@@ -780,8 +797,13 @@ pub const SlabLayout = struct {
     xdp_transport_bytes: []u8,
     /// Cache-line-aligned metrics registry; null unless observability is on.
     metrics_registry: ?*metrics_module.Registry,
+    /// Worker-owned bytes stay valid while a slow metrics response drains.
+    metrics_scrape: ?*scrape.Pending,
     /// Router capacity storage carved exactly once per application.
     router_storage: []u8,
+    /// Opt-in worker slots and pending record storage.
+    sse_slots: []sse.Slot,
+    sse_bytes: []u8,
     /// Byte distance between consecutive request buffers.
     request_buffer_stride: usize,
     /// Byte distance between consecutive HTTP/2 session storage regions.
@@ -853,11 +875,20 @@ pub const SlabLayout = struct {
             else
                 empty_page_region(),
             .xdp_transport_bytes = slab[offsets.xdp_transport_start..offsets.xdp_transport_end],
-            .metrics_registry = if (config.observability)
+            .metrics_registry = if (@import("module_options").metrics and config.observability)
                 @ptrCast(@alignCast(slab[offsets.metrics_start..offsets.metrics_end].ptr))
             else
                 null,
+            .metrics_scrape = if (@import("module_options").metrics and config.observability)
+                @ptrCast(@alignCast(slab[offsets.metrics_end..].ptr))
+            else
+                null,
             .router_storage = slab[offsets.router_storage_start..offsets.router_storage_end],
+            .sse_slots = if (config.max_sse_sessions > 0)
+                std.mem.bytesAsSlice(sse.Slot, region_bytes(sse.Slot, slab, offsets.sse_slots_start, offsets.sse_slots_end))
+            else
+                &.{},
+            .sse_bytes = slab[offsets.sse_slots_end..offsets.sse_bytes_end],
             .request_buffer_stride = try config.request_buffer_stride(),
             .h2_session_stride = try config.h2_session_stride(),
             .extra_header_stride = try config.extra_header_stride(),
@@ -1009,7 +1040,7 @@ fn layout_offsets(config: ServerConfig) Error!LayoutOffsets {
     // owning App struct never has to embed a 64-byte-aligned value.
     cursor = try align_checked(cursor, @alignOf(metrics_module.Registry));
     offsets.metrics_start = cursor;
-    if (config.observability) {
+    if (@import("module_options").metrics and config.observability) {
         cursor = std.math.add(
             usize,
             cursor,
@@ -1017,6 +1048,9 @@ fn layout_offsets(config: ServerConfig) Error!LayoutOffsets {
         ) catch return error.SlabSizeOverflow;
     }
     offsets.metrics_end = cursor;
+    if (@import("module_options").metrics and config.observability) {
+        cursor = std.math.add(usize, cursor, @sizeOf(scrape.Pending)) catch return error.SlabSizeOverflow;
+    }
 
     // Router storage is one per-application region, independent of the
     // per-connection strides above; it trails the slab so raising a route
@@ -1026,6 +1060,17 @@ fn layout_offsets(config: ServerConfig) Error!LayoutOffsets {
     cursor = std.math.add(usize, cursor, try config.router_storage_bytes()) catch
         return error.SlabSizeOverflow;
     offsets.router_storage_end = cursor;
+
+    if (config.max_sse_sessions > 0) cursor = try align_checked(cursor, @alignOf(sse.Slot));
+    offsets.sse_slots_start = cursor;
+    cursor = try add_product(cursor, @sizeOf(sse.Slot), config.max_sse_sessions);
+    offsets.sse_slots_end = cursor;
+    if (config.max_sse_sessions > 0) {
+        const bytes = sse.Pool.storage_bytes(config.max_sse_sessions, config.sse_pending_bytes) catch
+            return error.InvalidSseCapacity;
+        cursor = try add_product(cursor, bytes, 1);
+    }
+    offsets.sse_bytes_end = cursor;
 
     offsets.total_bytes = cursor;
     return offsets;

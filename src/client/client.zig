@@ -13,6 +13,7 @@ const core_loop = @import("../core/loop.zig");
 const tls_client = @import("../crypto/tls_client.zig");
 const types = @import("types.zig");
 const connection = @import("connection.zig");
+const observation = @import("observation.zig");
 /// Pure response parser, exposed for direct tests.
 pub const http1 = @import("http1.zig");
 /// Pure request head builder, exposed for direct tests.
@@ -122,6 +123,8 @@ pub fn client(comptime max_inflight: usize) type {
             context: *anyopaque,
             callback: FetchCallback,
         ) !void {
+            var reserved = false;
+            errdefer if (!reserved) observation.reject(self.io, request);
             if (options.response_body_capacity > types.default_response_body_capacity) {
                 return error.ResponseBodyCapacityExceeded;
             }
@@ -132,6 +135,7 @@ pub fn client(comptime max_inflight: usize) type {
             }
 
             const index = self.acquire() orelse return error.InflightCapacityReached;
+            reserved = true;
             const slot = &self.slots[index];
             slot.start(.{
                 .loop = self.loop.get_xev_loop(),
@@ -244,7 +248,10 @@ pub fn fetch_blocking(
     options: FetchOptions,
     storage: *FetchStorage,
 ) !FetchOutcome {
-    var instance = try client(1).init(io);
+    var instance = client(1).init(io) catch |err| {
+        observation.reject(io, request);
+        return err;
+    };
     defer instance.deinit();
 
     var capture = ResultCapture{
@@ -327,6 +334,7 @@ fn setup_failure_message(err: anyerror) []const u8 {
         error.ResponseBodyCapacityExceeded => "response body capacity exceeds the client bound",
         error.InvalidPath => "invalid request target",
         error.InvalidHost => "invalid host header value",
+        error.AuthorityMismatch => "TLS server name differs from the HTTP authority",
         error.InvalidHeaderName => "invalid request header name",
         error.InvalidHeaderValue => "invalid request header value",
         error.ReservedHeader => "request header is reserved by the builder",

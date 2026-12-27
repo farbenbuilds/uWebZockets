@@ -4,11 +4,15 @@ const xev = @import("xev");
 const tcp = @import("tcp.zig");
 const TcpConnection = tcp.TcpConnection;
 const zero_copy = @import("zero_copy.zig");
+const observe = @import("../observability/http.zig");
 
 /// Largest part count the direct `sendmsg` fast path accepts as iovecs.
 const direct_iovec_capacity = 8;
 
-pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8) !void {
+/// SSE can flush a ready TLS record immediately when the socket queue is empty.
+pub const WriteMode = enum { standard, sse };
+
+pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8, mode: WriteMode) !void {
     if (conn.closing) return error.ConnectionClosed;
 
     var total_len: usize = 0;
@@ -29,13 +33,21 @@ pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8) !voi
     if (total_len > conn.write_queue.len - conn.write_len) return error.WouldBlock;
 
     if (comptime builtin.os.tag == .linux) {
-        if (conn.write_batch_depth == 0 and try_direct_send(conn, parts, total_len)) return;
+        if ((conn.ssl == null or mode == .sse) and conn.write_batch_depth == 0 and
+            try_direct_send(conn, parts, total_len))
+        {
+            // Direct SSE output can be the only activity on an HTTP/2 connection.
+            if (mode == .sse and conn.protocol_state == .http2 and conn.idle_timeout_ms != 0) {
+                conn.touch_activity();
+            }
+            return;
+        }
     }
 
     const tail = (conn.write_head + conn.write_len) % conn.write_queue.len;
     _ = tcp.copy_parts_to_ring(conn.write_queue, tail, parts);
 
-    conn.write_len += total_len;
+    conn.set_write_len(conn.write_len + total_len);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     if (conn.write_batch_depth == 0) conn.start_write();
 }
@@ -47,7 +59,7 @@ pub fn enqueue_plain_parts(conn: *TcpConnection, parts: []const []const u8) !voi
 /// was armed. Returns false when the ordinary ring copy must run instead, which
 /// also covers a send error and a partial send of zero bytes.
 fn try_direct_send(conn: *TcpConnection, parts: []const []const u8, total_len: usize) bool {
-    if (conn.ssl != null or conn.file_body != null) return false;
+    if (conn.file_body != null) return false;
     if (conn.closing or conn.close_when_drained) return false;
     if (conn.write_len != 0 or conn.is_writing) return false;
     if (parts.len == 0 or parts.len > direct_iovec_capacity) return false;
@@ -77,6 +89,7 @@ fn try_direct_send(conn: *TcpConnection, parts: []const []const u8, total_len: u
 
     const written = result;
     if (written == 0 or written > total_len) return false;
+    conn.record_write(written);
 
     const now = std.Io.Clock.now(.awake, conn.io);
     conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
@@ -85,7 +98,7 @@ fn try_direct_send(conn: *TcpConnection, parts: []const []const u8, total_len: u
 
     const tail = (conn.write_head + conn.write_len) % conn.write_queue.len;
     _ = tcp.copy_parts_suffix_to_ring(conn.write_queue, tail, parts, written);
-    conn.write_len = total_len - written;
+    conn.set_write_len(total_len - written);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     conn.start_write();
     return true;
@@ -141,7 +154,8 @@ fn try_direct_flush(conn: *TcpConnection) bool {
     const now = std.Io.Clock.now(.awake, conn.io);
     conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
 
-    conn.write_len -= written;
+    conn.record_write(written);
+    conn.set_write_len(conn.write_len - written);
     conn.write_head = tcp.advance_write_head(
         conn.write_head,
         written,
@@ -155,9 +169,14 @@ fn try_direct_flush(conn: *TcpConnection) bool {
 
 /// Copies scatter/gather plaintext parts atomically into the write path.
 pub fn write_data_parts(conn: *TcpConnection, parts: []const []const u8) !void {
+    return write_data_parts_mode(conn, parts, .standard);
+}
+
+/// Copies one frame, using the selected TLS record and socket flush policy.
+pub fn write_data_parts_mode(conn: *TcpConnection, parts: []const []const u8, mode: WriteMode) !void {
     if (conn.closing or conn.close_when_drained) return error.ConnectionClosed;
-    if (conn.ssl != null) return conn.write_tls_parts(parts);
-    return enqueue_plain_parts(conn, parts);
+    if (conn.ssl != null) return conn.write_tls_parts(parts, mode);
+    return enqueue_plain_parts(conn, parts, mode);
 }
 
 fn finish_file_body(conn: *TcpConnection) void {
@@ -165,6 +184,7 @@ fn finish_file_body(conn: *TcpConnection) void {
     conn.file_body = null;
     conn.file_remaining = 0;
     file.close(conn.io);
+    observe.finish(&conn.req, conn.req.observation.status, conn.peer_ip());
 
     if (conn.file_close_after) {
         conn.file_close_after = false;
@@ -219,6 +239,8 @@ pub fn pump_file_body(conn: *TcpConnection) void {
             return;
         }
         conn.file_remaining -= sent;
+        conn.record_write(sent);
+        observe.sent(&conn.req, sent);
         budget -= sent;
     }
     zero_copy.close_nonblocking_window(window, xev.tcp_fd(conn.socket));
@@ -257,11 +279,12 @@ fn dribble_file_body(conn: *TcpConnection, file: std.Io.File) void {
         tcp.close_connection(conn);
         return;
     }
-    enqueue_plain_parts(conn, &.{conn.tls_write_buffer[0..read]}) catch {
+    enqueue_plain_parts(conn, &.{conn.tls_write_buffer[0..read]}, .standard) catch {
         tcp.close_connection(conn);
         return;
     };
     conn.file_offset += read;
     conn.file_remaining -= read;
+    observe.sent(&conn.req, read);
     if (conn.file_remaining == 0) finish_file_body(conn);
 }

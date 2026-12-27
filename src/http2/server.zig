@@ -4,6 +4,7 @@ const hpack = @import("hpack.zig");
 const profile = @import("profile.zig");
 const storage_module = @import("session_storage.zig");
 const request_module = @import("../http/request.zig");
+const observe = @import("../observability/http.zig");
 const Request = request_module.Request;
 
 /// HTTP/2 error codes emitted by the bounded server session.
@@ -75,6 +76,9 @@ pub const Callbacks = struct {
     profile: ?*const profile.Profile = null,
     /// Largest nonempty frame payload that can fit an otherwise empty transport.
     max_frame_payload: usize = connection_module.maximum_frame_size,
+    /// Both borrows remain stable through the last profile callback.
+    observer: ?*const observe.Worker = null,
+    peer_ip: []const u8 = "",
 };
 
 /// Returns an allocation-free HTTP/2 server session over caller-carved storage.
@@ -168,6 +172,8 @@ pub fn server_session(comptime max_streams: usize) type {
         /// The carved `body_stride` remains the hard upper bound.
         request_body_limit: usize = 0,
         pending_header_lengths: [max_streams]usize = @splat(0),
+        // A blocked HEADERS frame has no committed status if the peer cancels.
+        pending_statuses: [max_streams]u16 = @splat(0),
         pending_body_lengths: [max_streams]usize = @splat(0),
         pending_body_offsets: [max_streams]usize = @splat(0),
         expected_content_lengths: [max_streams]?usize = @splat(null),
@@ -304,6 +310,14 @@ pub fn server_session(comptime max_streams: usize) type {
             if (storage.lowercase_names.len == 0) return error.InvalidSessionStorage;
         }
 
+        /// End accepted requests before the transport recycles its connection storage.
+        pub fn abort_observations(self: *Self, peer_ip: []const u8) void {
+            for (self.requests, 0..) |*request, index| {
+                // A refused CONNECT can have pending output without admitting DATA.
+                if (self.initial_seen[index]) observe.abort(request, peer_ip);
+            }
+        }
+
         /// Reinitializes all protocol state at a stable memory address.
         pub fn reset(self: *Self) hpack.Error!void {
             if (self.profile_runtime) |runtime| {
@@ -313,6 +327,8 @@ pub fn server_session(comptime max_streams: usize) type {
                 runtime.transport_failed = false;
                 runtime.connection_credit = 0;
             }
+            // A standalone session can be recycled without a transport close.
+            if (self.dynamic_table != null) self.abort_observations("");
             self.connection = .{};
             self.dynamic_table = try hpack.DynamicTable.init(
                 self.dynamic_entries,
@@ -336,12 +352,12 @@ pub fn server_session(comptime max_streams: usize) type {
             @memset(&self.body_lengths, 0);
             self.request_body_limit = self.body_stride;
             @memset(&self.pending_header_lengths, 0);
+            @memset(&self.pending_statuses, 0);
             @memset(&self.pending_body_lengths, 0);
             @memset(&self.pending_body_offsets, 0);
             @memset(&self.expected_content_lengths, null);
             @memset(&self.headers_ready, false);
             @memset(&self.streaming, false);
-            @memset(&self.pending_header_lengths, 0);
             @memset(&self.streaming_middleware_header_lengths, 0);
             @memset(&self.streaming_paused, false);
             @memset(&self.streaming_end_pending, false);
@@ -464,6 +480,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 transmitted_body,
             );
             self.pending_header_lengths[index] = block.len;
+            self.pending_statuses[index] = code;
             self.pending_body_lengths[index] = transmitted_body.len;
             self.pending_body_offsets[index] = 0;
             self.pending_header_ready[index] = true;
@@ -518,6 +535,12 @@ pub fn server_session(comptime max_streams: usize) type {
             try self.send_headers(stream_id, block, false, callbacks);
             self.response_started[index] = true;
             self.stream_write_retry_required[index] = false;
+            const request = &self.requests[index];
+            request.observation.status = code;
+            // RFC 8441 section 5 completes the handshake before tunnel DATA.
+            if (code == 200 and std.mem.eql(u8, request.protocol, "websocket")) {
+                observe.finish(request, code, callbacks.peer_ip);
+            }
         }
 
         /// Commits known-length framing atomically; HEAD and empty files end in HEADERS.
@@ -561,6 +584,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 self.response_encode,
             );
             try self.send_headers(stream_id, block, terminal, callbacks);
+            self.requests[index].observation.status = code;
             self.response_started[index] = true;
             self.stream_write_retry_required[index] = false;
             if (terminal) {
@@ -670,6 +694,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 },
                 .ping => |ping_data| try self.send_frame(.ping, 0x1, 0, &ping_data, callbacks),
                 .stream_reset => |reset_event| {
+                    observe.abort(&self.requests[reset_event.stream_index], callbacks.peer_ip);
                     self.close_profile(reset_event.stream_index, .reset);
                     self.notify_stream_closed(
                         reset_event.stream_id,
@@ -971,6 +996,9 @@ pub fn server_session(comptime max_streams: usize) type {
 
             if (std.mem.eql(u8, decoded.method, "CONNECT") and decoded.protocol == null) {
                 const stream_id = self.connection.streams.stream_ids[index];
+                if (callbacks.observer) |worker| {
+                    observe_connect_refusal(worker, &self.requests[index], decoded.fields);
+                }
                 self.finish_header_block();
                 try self.send_response(
                     stream_id,
@@ -999,6 +1027,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 return;
             };
             self.headers_ready[index] = true;
+            observe.begin(callbacks.observer, &self.requests[index], .http2);
             self.finish_header_block();
             if (decoded.protocol == null) {
                 if (try self.open_profile(index, callbacks)) {
@@ -1284,6 +1313,27 @@ pub fn server_session(comptime max_streams: usize) type {
             if (self.connection.streams.find(stream_id) == null) self.clear_stream(index);
         }
 
+        fn observe_connect_refusal(
+            worker: *const observe.Worker,
+            request: *Request,
+            fields: []const hpack.Header,
+        ) void {
+            // Ordinary CONNECT has no path. Never log its authority as the target.
+            request.method = "CONNECT";
+            // HPACK storage is valid only until the next block. begin copies the parent.
+            defer request.header_count = 0;
+            for (fields) |field| {
+                if (!std.mem.eql(u8, field.name, "traceparent") and
+                    !std.mem.eql(u8, field.name, "tracestate")) continue;
+                request.add_header(field.name, field.value) catch {
+                    // An incomplete context must start a fresh trace.
+                    request.header_count = 0;
+                    break;
+                };
+            }
+            observe.begin(worker, request, .http2);
+        }
+
         fn copy_request(self: *Self, index: u16, decoded: hpack.Request) !void {
             if (decoded.protocol != null and !self.connection.local_settings.enable_connect_protocol) {
                 return error.ExtendedConnectDisabled;
@@ -1465,6 +1515,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     if (err == error.WouldBlock) return;
                     return err;
                 };
+                self.requests[index].observation.status = self.pending_statuses[index];
                 self.pending_header_ready[index] = false;
                 if (end_stream) {
                     self.clear_pending_response(index);
@@ -1533,11 +1584,14 @@ pub fn server_session(comptime max_streams: usize) type {
                 self.connection.refund_send_credit(index, bytes.len);
                 return err;
             };
+            observe.sent(&self.requests[index], bytes.len);
         }
 
         fn finish_local(self: *Self, index: u16, callbacks: Callbacks) !void {
             const stream_id = self.connection.streams.stream_ids[index];
             const released = try self.connection.close_local(index);
+            const request = &self.requests[index];
+            observe.finish(request, request.observation.status, callbacks.peer_ip);
             if (!released) return;
             self.close_profile(index, .completed);
             self.notify_stream_closed(stream_id, index, callbacks);
@@ -1594,6 +1648,7 @@ pub fn server_session(comptime max_streams: usize) type {
             // reset must follow it, never precede it (RFC 9113 section 6.4).
             var reset_by_callback = false;
             if (self.connection.streams.find(stream_id)) |index| {
+                observe.abort(&self.requests[index], callbacks.peer_ip);
                 self.close_profile(index, .reset);
                 self.notify_stream_closed(stream_id, index, callbacks);
                 reset_by_callback = self.connection.was_locally_reset(stream_id);
@@ -1646,6 +1701,7 @@ pub fn server_session(comptime max_streams: usize) type {
         fn send_goaway(self: *Self, code: ErrorCode, callbacks: Callbacks) !void {
             if (self.closed) return;
             self.closed = true;
+            self.abort_observations(callbacks.peer_ip);
             var payload: [8]u8 = undefined;
             std.mem.writeInt(u32, payload[0..4], self.connection.highest_peer_stream_id, .big);
             std.mem.writeInt(u32, payload[4..8], @backingInt(code), .big);
@@ -1763,6 +1819,7 @@ pub fn server_session(comptime max_streams: usize) type {
 
         fn clear_pending_response(self: *Self, index: u16) void {
             self.pending_header_lengths[index] = 0;
+            self.pending_statuses[index] = 0;
             self.pending_body_lengths[index] = 0;
             self.pending_body_offsets[index] = 0;
             self.pending_header_ready[index] = false;
@@ -2005,6 +2062,9 @@ pub fn server_session(comptime max_streams: usize) type {
             const runtime = self.profile_runtime orelse return;
             const slot = &runtime.slots[index];
             if (slot.id == 0 or slot.close_reason != null) return;
+            if (reason == .connection_closed) {
+                observe.abort(&self.requests[index], runtime.callbacks.?.peer_ip);
+            }
             slot.close_reason = reason;
             if (!slot.callback_active) self.end_profile_callback(index);
         }
@@ -2086,6 +2146,7 @@ pub fn server_session(comptime max_streams: usize) type {
             self.send_headers(stream.id, block, kind != .initial, callbacks) catch |err| {
                 return self.profile_write_failure(index, err);
             };
+            if (kind != .trailers) self.requests[index].observation.status = status;
             self.response_started[index] = true;
             if (kind == .initial) return;
             self.finish_local(index, callbacks) catch |err| return self.profile_write_failure(index, err);

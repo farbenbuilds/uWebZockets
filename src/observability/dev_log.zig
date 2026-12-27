@@ -510,7 +510,7 @@ fn write_metric(
                 "metric",
                 Ansi.reset,
                 value_color,
-                metrics.metric_name(slot),
+                comptime metrics.metric_name(slot),
                 Ansi.reset,
                 event.value,
             });
