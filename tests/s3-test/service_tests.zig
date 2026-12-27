@@ -424,9 +424,34 @@ test "s3: worker bounds slow bodies by the attempt timeout and total deadline" {
     }
 }
 
+fn cancel_from_sink(context: *anyopaque, _: []const u8) error{SinkFailed}!void {
+    const service: *s3.S3 = @ptrCast(@alignCast(context));
+    if (!s3.cancel(service)) return error.SinkFailed;
+}
+
+test "s3: worker keeps validated headers when the GET sink cancels" {
+    var harness: Harness = .{};
+    try start(&harness, &.{ok ++ "ab"}, .{});
+    defer stop(&harness);
+    const worker = &harness.worker;
+    var output: runner.Capture = .{};
+    const result = try runner.run(worker, .{ .get_object = .{
+        .object = object,
+        .destination = .{ .sink = .{ .context = &worker.service, .write = cancel_from_sink, .limit = 3 } },
+    } }, &output);
+    try testing.expectEqual(error.Canceled, result.outcome.failure);
+    try testing.expectEqual(200, result.status);
+    try testing.expectEqualStrings("request-1", result.request_id);
+    try testing.expectEqual(2, result.delivered_bytes);
+    try testing.expectEqual(2, result.bytes_received);
+    try testing.expectEqual(1, result.attempts);
+}
+
+const busy = "HTTP/1.1 503 Busy\r\nRetry-After: 4\r\nContent-Length: 0\r\nx-amz-request-id: busy-2\r\n\r\n";
+
 test "s3: worker cancels a parked retry without opening another socket" {
     var harness: Harness = .{};
-    try start(&harness, &.{"HTTP/1.1 503 Busy\r\nRetry-After: 4\r\nContent-Length: 0\r\n\r\n"}, .{});
+    try start(&harness, &.{busy}, .{});
     defer stop(&harness);
     const worker = &harness.worker;
     var output: runner.Capture = .{};
@@ -437,12 +462,33 @@ test "s3: worker cancels a parked retry without opening another socket" {
     try testing.expectEqual(1, output.calls);
     try testing.expectEqual(error.Canceled, output.result.outcome.failure);
     try testing.expectEqual(1, output.result.attempts);
+    try testing.expectEqual(503, output.result.status);
+    try testing.expectEqualStrings("busy-2", output.result.request_id);
     try testing.expect(!s3.cancel(&worker.service));
     try testing.expect(worker.scheduler.wheel.next_deadline() == null);
 }
 
+test "s3: worker keeps validated headers when a parked retry misses its deadline" {
+    var harness: Harness = .{};
+    try start(&harness, &.{busy}, .{});
+    defer stop(&harness);
+    const worker = &harness.worker;
+    worker.scheduler.loop = null;
+    var output: runner.Capture = .{};
+    try s3.submit(&worker.service, head, .{ .context = &output, .callback = runner.capture });
+    while (worker.service.connection.is_active()) try worker.loop.xev_loop.run(.once);
+    try testing.expectEqual(0, output.calls);
+    worker.service.pending.?.deadline_ms = 0;
+    worker.scheduler.wheel.advance(worker.service.timer.deadline_ms);
+    try testing.expectEqual(1, output.calls);
+    try testing.expectEqual(error.DeadlineExceeded, output.result.outcome.failure);
+    try testing.expectEqual(1, output.result.attempts);
+    try testing.expectEqual(503, output.result.status);
+    try testing.expectEqualStrings("busy-2", output.result.request_id);
+    try testing.expect(worker.scheduler.wheel.next_deadline() == null);
+}
+
 test "s3: worker releases a parked retry when its scheduler fails" {
-    const busy = "HTTP/1.1 503 Busy\r\nRetry-After: 4\r\nContent-Length: 0\r\nx-amz-request-id: busy-2\r\n\r\n";
     for ([_]bool{ false, true }) |expired| {
         var harness: Harness = .{};
         try start(&harness, &.{ busy, ok }, .{});

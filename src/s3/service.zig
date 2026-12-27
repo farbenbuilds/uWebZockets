@@ -138,7 +138,7 @@ pub fn cancel(service: *S3) bool {
     } else {
         _ = service.scheduler.unwatch_failure(&service.retry_waiter);
         _ = service.scheduler.cancel(&service.timer);
-        finish(service, .{ .outcome = .{ .failure = error.Canceled } });
+        finish_after_response(service, error.Canceled);
     }
     return true;
 }
@@ -243,32 +243,38 @@ fn on_fetch(context: *anyopaque, outcome: client.FetchOutcome) void {
     const parser = &service.connection.parser;
     pending.sent +|= service.connection.body_sent;
     pending.received +|= parser.drained_length +| parser.body_length;
-    if (pending.canceled) return;
     const headers = parser.headers[0..parser.header_count];
-    pending.result = switch (outcome) {
-        .failure => |failure| result: {
-            const reason = pending.stream_error orelse transport_failure(failure.kind);
-            if (!parser.head_parsed()) break :result .{ .outcome = .{ .failure = reason } };
-            break :result response.interrupted(&service.output, service.config, parser.status, headers, reason);
-        },
-        .response => |view| response.parse(&service.output, service.config, pending.input, view),
-    };
-    if (parser.head_parsed() and pending.result.outcome == .failure) {
+    if (!pending.canceled and outcome == .response) {
+        pending.result = response.parse(&service.output, service.config, pending.input, outcome.response);
+    } else {
+        const reason: policy.Failure = if (pending.canceled)
+            error.Canceled
+        else
+            pending.stream_error orelse transport_failure(outcome.failure.kind);
+        pending.result = if (parser.head_parsed())
+            response.interrupted(&service.output, service.config, parser.status, headers, reason)
+        else
+            .{ .outcome = .{ .failure = reason } };
+    }
+    if (!pending.canceled and parser.head_parsed() and pending.result.outcome == .failure) {
         pending.retry_ms = retry_after_ms(headers, clock.unix_ns(service.io) / std.time.ns_per_ms);
     }
+}
+
+/// A failure between attempts retains the last response's support information.
+fn finish_after_response(service: *S3, reason: policy.Failure) void {
+    const pending = &service.pending.?;
+    pending.result.outcome = .{ .failure = reason };
+    finish(service, pending.result);
 }
 
 fn on_released(context: *anyopaque, _: *client.ClientConnection) void {
     const service: *S3 = @ptrCast(@alignCast(context));
     const pending = &service.pending.?;
     clear_signed(service);
-    if (pending.canceled) return finish(service, .{ .outcome = .{ .failure = error.Canceled } });
-    if (pending.result.outcome != .failure) return finish(service, pending.result);
+    if (pending.canceled or pending.result.outcome != .failure) return finish(service, pending.result);
     const remaining = remaining_ms(service);
-    if (remaining == 0) {
-        pending.result.outcome = .{ .failure = error.DeadlineExceeded };
-        return finish(service, pending.result);
-    }
+    if (remaining == 0) return finish_after_response(service, error.DeadlineExceeded);
     if (!policy.may_retry(pending.input, pending.result.outcome.failure, pending.consumed)) return finish(service, pending.result);
     if (service.scheduler.stopping) return finish(service, pending.result);
     var random: u32 = undefined;
@@ -286,9 +292,8 @@ fn on_released(context: *anyopaque, _: *client.ClientConnection) void {
 fn on_driver_failure(context: *anyopaque) void {
     const service: *S3 = @ptrCast(@alignCast(context));
     _ = service.scheduler.cancel(&service.timer);
-    const pending = &service.pending.?;
-    if (remaining_ms(service) == 0) pending.result.outcome = .{ .failure = error.DeadlineExceeded };
-    finish(service, pending.result);
+    if (remaining_ms(service) == 0) return finish_after_response(service, error.DeadlineExceeded);
+    finish(service, service.pending.?.result);
 }
 
 /// Re-sign on every attempt, including waits that cross UTC midnight.
@@ -296,9 +301,9 @@ fn on_retry(context: *anyopaque) void {
     const service: *S3 = @ptrCast(@alignCast(context));
     _ = service.scheduler.unwatch_failure(&service.retry_waiter);
     const pending = &service.pending.?;
-    if (remaining_ms(service) == 0) return finish(service, .{ .outcome = .{ .failure = error.DeadlineExceeded } });
+    if (remaining_ms(service) == 0) return finish_after_response(service, error.DeadlineExceeded);
     const wire = request.prepare(&service.signed, service.config, pending.input, clock.unix_ns(service.io) / std.time.ns_per_s) catch
-        return finish(service, .{ .outcome = .{ .failure = error.SigningFailed } });
+        return finish_after_response(service, error.SigningFailed);
     start_attempt(service, wire) catch |err| {
         const reason: policy.Failure = switch (err) {
             error.TlsFailed => error.TlsFailed,
@@ -306,7 +311,7 @@ fn on_retry(context: *anyopaque) void {
             error.DeadlineExceeded => error.DeadlineExceeded,
             else => error.SigningFailed,
         };
-        finish(service, .{ .outcome = .{ .failure = reason } });
+        finish_after_response(service, reason);
     };
 }
 
