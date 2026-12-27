@@ -152,6 +152,20 @@ On Windows, compile the safe test graph plus the fast library
 build with `-Dtarget=x86_64-windows-gnu`; the bundled zlib package supplies the
 MinGW static library.
 
+For [MCP tools](docs/mcp.md), check tracing with metrics enabled and
+disabled and run the authenticated loopback client. The feature gate
+compiles and runs the guide.
+
+```sh
+zig build test-unit -Dmcp=true -Dtrace=true -Dtest-filter='MCP '
+zig build test-unit -Dmcp=true -Dtrace=true -Dmetrics=false -Dtest-filter='MCP '
+zig build mcp-example mcp-allocations -Dmcp=true
+python3 -B scripts/check_mcp.py
+sh scripts/check_mcp_feature_gates.sh
+sh scripts/check_package_paths.sh -Dmcp=true
+zig build mcp-fuzz --fuzz=100K -Doptimize=safe -j1
+```
+
 Changes to WebSocket parsing or I/O must also run the Autobahn target. Changes
 to HTTP parsing, dispatch, or response framing must run h1spec. Changes to
 HTTP/2 or HPACK must exercise the centralized malformed-frame, flow-control,

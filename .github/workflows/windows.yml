@@ -94,3 +94,7 @@ jobs:
       - name: Run worker cache tests with tracing
         shell: pwsh
         run: zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all --test-timeout 120s
+
+      - name: Run MCP tools and SSE on IOCP
+        shell: pwsh
+        run: zig build test-unit -Dmcp=true -Dtrace=true -Dtest-filter='MCP ' --summary all --test-timeout 120s

@@ -71,6 +71,15 @@ jobs:
           nix develop "path:." -c zig build test-unit -Dcache=true -Dmetrics=false -Dtrace=true -Dtest-filter='memory cache:' --summary all
           nix develop "path:." -c zig build cache-allocations cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true -Dtrace=true
 
+      - name: Check MCP tools, fixed storage and Streamable HTTP
+        run: |
+          nix develop "path:." -c zig build test-unit -Dmcp=true -Dtest-filter='MCP ' --summary all
+          nix develop "path:." -c zig build test-unit -Dmcp=true -Dtrace=true -Dsessions=true -Dtest-filter='MCP ' --summary all
+          nix develop "path:." -c zig build test-unit -Dmcp=true -Dmetrics=false -Dtest-filter='MCP ' --summary all
+          nix develop "path:." -c zig build test-unit -Dmcp=true -Dmetrics=false -Dtrace=true -Dtest-filter='MCP ' --summary all
+          nix develop "path:." -c zig build mcp-example mcp-allocations -Dmcp=true --summary all
+          nix develop "path:." -c python3 -B scripts/check_mcp.py
+
       - name: Run tracing with and without the metrics registry
         run: |
           nix develop "path:." -c zig build test-unit -Dtrace=true --summary all
@@ -122,7 +131,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true -Dcache=true --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true -Dcache=true -Dmcp=true --summary all
 
   msan:
     name: MemorySanitizer
@@ -221,6 +230,11 @@ jobs:
           nix develop "path:." -c sh scripts/check_cache_feature_gates.sh
           nix develop "path:." -c sh scripts/check_package_paths.sh -Dcache=true
 
+      - name: Verify optional MCP consumers and the compiled guide
+        run: |
+          nix develop "path:." -c sh scripts/check_mcp_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dmcp=true
+
       - name: Compile a clean standalone Protobuf consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
 
@@ -255,6 +269,9 @@ jobs:
 
       - name: Fuzz S3 canonical paths, queries and XML
         run: nix develop "path:." -c zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1
+
+      - name: Fuzz MCP requests, tool arguments and schema validation
+        run: nix develop "path:." -c zig build mcp-fuzz --fuzz=100K -Doptimize=safe -j1
 
       - name: Fuzz trace context, span attributes and OTLP responses
         run: nix develop "path:." -c zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1

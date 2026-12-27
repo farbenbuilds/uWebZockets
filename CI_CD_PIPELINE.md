@@ -155,18 +155,18 @@ nix develop "path:.#observability" -c sh scripts/check_module_matrix.sh -j4
 1. Disable all optional modules, including metrics. Require an empty recipe
    installation and a non-stripped server consumer. Reject SQLite without SQL.
 2. Enable every native module in the [matrix](docs/modules.md). Require
-   gRPC to bring in the public Proto codec. Build all 17 examples, run the
-   centralized tests and check the cache and S3 codec objects for allocations.
+   gRPC to bring in the public Proto codec. Build all 18 examples, run the
+   centralized tests and check the cache, S3 and MCP objects for allocations.
 3. Check each module's symbols in the enabled and disabled consumers.
-   Rebuild the enabled consumer with the SQL, jobs, cache, S3 and auth
+   Rebuild the enabled consumer with the SQL, jobs, cache, S3, MCP and auth
    exercises disabled. Confirm that its executable omits those probes.
    Compare the defined `uwz_` names from both libraries with
    [the header](include/uWebZockets.h). Run the combined consumer and
    compile it again from the manifest-filtered archive.
 4. Exercise the Proto codec, SQLite and interval workers, cache examples,
-   HTTP CRUD and HTTPS login. Verify CSRF enforcement, logout, redaction
-   and clean shutdown. Check both scrape formats, the worker dashboard,
-   service readiness and log correlation.
+   HTTP CRUD, HTTPS login and authenticated MCP tools. Verify CSRF
+   enforcement, logout, redaction and clean shutdown. Check both scrape
+   formats, the worker dashboard, service readiness and log correlation.
 
 The combined gate runs without an external database or object store.
 Retain the individual feature checks, live PostgreSQL and MinIO fixtures,
@@ -191,8 +191,8 @@ out of the rejection and server logs.
 ### Observability gates
 
 Both tracing builds run the centralized tests with metrics enabled and
-disabled. The sanitizer leg enables tracing, sessions, JWT and S3. SQL CI runs
-the [seven-span trace](tests/observability-test/chain_tests.zig) with a
+disabled. The sanitizer leg enables tracing, sessions, JWT, S3, cache and
+MCP. SQL CI runs the [seven-span trace](tests/observability-test/chain_tests.zig) with a
 TLS PostgreSQL service, a loopback PutObject fixture and a one-slot job queue.
 The exporter tests use a certificate-verified local OTLP receiver.
 
@@ -205,6 +205,8 @@ and duplicate labels, and correlates access logs with exported spans.
 It verifies the six numeric dashboard counters and checks that no query
 or trace identifier enters the page. Add `--s3` for a build with S3 to
 require the exact operation names, response classes and latency buckets.
+Add `--mcp` to exercise an authenticated tool, check the session and tool
+spans and validate the seven fixed event counters.
 
 ```sh
 nix develop "path:." -c zig build observability-example -Dtrace=true
@@ -265,6 +267,31 @@ The consumer gate inspects default, disabled, unused and enabled
 binaries, runs the HTTP validator in each, verifies compile-time rejection of
 pointer-bearing records and compiles the guide. The package gate uses the
 filtered source archive. No external service is needed.
+
+### MCP gates
+
+Test and publish run [MCP tools](docs/mcp.md) with all four combinations
+of tracing and metrics. The traced build also enables cookie sessions.
+The native Windows and macOS jobs run the traced tests. The server fixture
+uses loopback and disposable credentials. It verifies both protocol versions,
+approval, streaming, cancellation, expiry, drain and log redaction.
+
+```sh
+zig build test-unit -Dmcp=true -Dtest-filter='MCP ' --summary all
+zig build test-unit -Dmcp=true -Dtrace=true -Dsessions=true -Dtest-filter='MCP ' --summary all
+zig build test-unit -Dmcp=true -Dmetrics=false -Dtest-filter='MCP ' --summary all
+zig build test-unit -Dmcp=true -Dmetrics=false -Dtrace=true -Dtest-filter='MCP ' --summary all
+zig build mcp-example mcp-allocations -Dmcp=true
+python3 -B scripts/check_mcp.py
+sh scripts/check_mcp_feature_gates.sh
+sh scripts/check_package_paths.sh -Dmcp=true
+```
+
+The allocation probe inspects an optimized object containing request
+parsing, argument validation, discovery, result serialization and session
+lookup. The feature gate runs default, disabled, unused and enabled
+consumers. It compiles the guide as a downstream application and verifies
+authentication, discovery, equivalent HTTP and MCP results, and deletion.
 
 ### S3 gates
 
@@ -392,19 +419,21 @@ limits.
 `zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1`
 gives W3C context and span attribute encoding a separate iteration budget
 from OTLP response decoding.
+`zig build mcp-fuzz --fuzz=100K -Doptimize=safe -j1` exercises single
+JSON-RPC messages, bounded tool arguments and schema validation.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
-It separately compiles the fifteen sanitizer-coverage libFuzzer objects used by
+The workflow compiles the sixteen sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
 parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, gRPC,
 JWT compact tokens, session envelopes, W3C trace context, OTLP traces,
-S3 canonicalization and S3 response parsing.
+S3 canonicalization, S3 response parsing and MCP requests.
 
 ## OSS-Fuzz compatibility
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
 Docker build copies the exact revision under test, verifies the Zig 0.17.1
-archive checksum, builds all fifteen `LLVMFuzzerTestOneInput` entrypoints, links
+archive checksum, builds all sixteen `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
@@ -624,7 +653,7 @@ Existing releases need no retagging. Downstream verification tags skip this job.
   MinIO and OTLP results, skipped fixtures and outstanding allocation
   decisions in [the module contract](docs/modules.md#release-boundary).
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
-- Run the ClusterFuzzLite bad-build check and bounded batch for all fifteen
+- Run the ClusterFuzzLite bad-build check and bounded batch for all sixteen
   OSS-Fuzz targets.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the

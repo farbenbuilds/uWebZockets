@@ -47,7 +47,7 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           nix develop "path:." -c sh scripts/test_sql.sh \
-            -Djobs=true -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true -Dcache=true -Dgrpc=true \
+            -Djobs=true -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true -Dcache=true -Dgrpc=true -Dmcp=true \
             -Doptimize=safe -Dsanitize=${{ matrix.sanitize }} --summary all
       - name: Compile a filtered SQL package consumer
         if: matrix.sanitize == false
