@@ -1,0 +1,33 @@
+//! Lifetime-bound tool metadata and copyable, generation-checked signals.
+const abort = @import("../http/abort.zig");
+const trace = @import("../observability/trace.zig");
+const tracing = @import("module_options").trace;
+
+pub const ProgressError = error{ Closed, InvalidProgress, Backpressure };
+pub const Publish = *const fn (*anyopaque, u64, u32, ?u32) ProgressError!void;
+
+/// Retain this handle only on the owning worker. Stale calls cannot publish.
+pub const Progress = struct {
+    owner: *anyopaque,
+    generation: u64,
+    publish: Publish,
+
+    pub fn report(self: Progress, value: u32, total: ?u32) ProgressError!void {
+        if (total) |limit| {
+            if (limit == 0 or value > limit) return error.InvalidProgress;
+        }
+        try self.publish(self.owner, self.generation, value, total);
+    }
+};
+
+/// Borrowed during middleware and route execution. The raw session ID is private.
+pub const McpContext = struct {
+    principal: []const u8,
+    session_id: []const u8,
+    request_id: []const u8,
+    tool_name: []const u8,
+    deadline_ms: u64,
+    signal: abort.AbortSignal,
+    progress: ?Progress = null,
+    span: if (tracing) ?trace.Handle else void = if (tracing) null else {},
+};

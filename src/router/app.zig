@@ -906,7 +906,21 @@ pub fn configured_app_with_route_params(
                 .loop = &self.loop,
                 .config = &self.worker_config,
                 .scheduler = if (self.scheduler) |*scheduler| scheduler else null,
+                .loopback_only = self.only_loopback_listeners(),
             };
+        }
+
+        // Use the bound addresses retained for startup, never client-supplied headers.
+        fn only_loopback_listeners(self: *const Self) bool {
+            if (self.pending_ready_count == 0) return false;
+            for (self.pending_ready[0..self.pending_ready_count]) |*endpoint| {
+                const address = std.Io.net.IpAddress.parse(endpoint.address[0..endpoint.address_len], endpoint.port) catch return false;
+                switch (address) {
+                    .ip4 => |v| if (v.bytes[0] != 127) return false,
+                    .ip6 => |v| if (!std.mem.allEqual(u8, v.bytes[0..15], 0) or v.bytes[15] != 1) return false,
+                }
+            }
+            return true;
         }
 
         fn arm_service_poll(self: *Self) void {

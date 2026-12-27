@@ -33,6 +33,8 @@ pub const WorkerContext = struct {
     loop: *anyopaque,
     config: *const anyopaque,
     scheduler: ?*anyopaque = null,
+    /// True at startup only if every bound endpoint uses a loopback address.
+    loopback_only: bool = false,
 };
 
 /// Starts one owner on its worker after every listener has bound.

@@ -8,6 +8,7 @@ const form_module = @import("form.zig");
 const negotiate_module = @import("negotiate.zig");
 const sessions_enabled = @import("module_options").sessions;
 const tracing = @import("module_options").trace;
+const mcp_enabled = @import("module_options").mcp;
 const trace = @import("../observability/trace.zig");
 const session_module = if (sessions_enabled) @import("../sessions/root.zig") else struct {};
 
@@ -78,6 +79,8 @@ pub const Request = struct {
     extra_header_count: usize = 0,
     /// Borrowed worker binding installed by the session middleware.
     session_worker: if (sessions_enabled) ?*session_module.Worker else void = if (sessions_enabled) null else {},
+    /// Present only during a tool dispatch. Never copied into owned snapshots.
+    mcp: if (mcp_enabled) ?*const @import("../mcp/context.zig").McpContext else void = if (mcp_enabled) null else {},
     /// Transport-owned metadata. Owned snapshots omit live worker references.
     observation: @import("../observability/http.zig").Exchange = .{},
 
