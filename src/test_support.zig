@@ -5,6 +5,8 @@ pub const fuzz_s3 = @import("fuzz_support.zig").fuzz_s3;
 pub const streaming_request = @import("http/streaming_request.zig");
 pub const request_body = @import("http/request_body.zig");
 pub const public_api = @import("root.zig");
+pub const cache_values = if (@import("module_options").cache) @import("cache/values.zig") else struct {};
+pub const cache_arena = if (@import("module_options").cache) @import("cache/arena.zig") else struct {};
 /// Exposes the owner only for fault injection behind real opaque C handles.
 pub const CApp = @import("c_api/types.zig").CApp;
 /// Public aliases keep example tests within the existing production type graph.
