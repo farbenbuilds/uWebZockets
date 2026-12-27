@@ -134,8 +134,11 @@ call-scoped. Job bytes remain borrowed until completion or cancellation.
 Call `completion.finish(.completed)`, `.finish(.retry)` or `.finish(.dead)`
 on the owning loop. The first accepted completion wins. Repeated, expired or
 recycled tokens return `error.StaleCompletion`. Check `completion.is_canceled()`
-before starting more work. Stop using borrowed data before the cancellation
-callback returns, and never use a token after its service storage goes away.
+before starting more work. Keep `Pending.context` alive until `finish` succeeds
+or the cancellation callback returns. A deadline can pass before the next wheel
+tick, so a stale result or an observed cancellation may precede the callback.
+Stop using borrowed bytes before that callback returns. Never use a token after
+its service storage goes away.
 Handlers must yield promptly so timers, renewals and shutdown can progress.
 
 Claims select due rows by `run_at` and `id`. PostgreSQL uses
@@ -215,7 +218,8 @@ Running handlers can finish until the release cutoff. The worker reserves
 the lesser of `release_reserve_ms` (100 ms by default) and half the remaining
 grace to cancel pending handlers and release leases before SQL stops.
 A zero grace period, failed timer, unreachable database or expired deadline
-can leave a lease for recovery. `Jobs.last_error` retains a bounded category.
+can leave a lease for recovery. A terminal timer failure wakes the application
+to stop services and drain the SQL pool. `Jobs.last_error` retains a bounded category.
 
 [Metrics](metrics.md) count admissions, claims, completions, failures, retries,
 dead letters and expired leases. Pool occupancy is local. Queue depth includes

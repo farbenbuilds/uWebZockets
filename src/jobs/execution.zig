@@ -10,7 +10,8 @@ pub const HandlerError = error{Failed};
 pub const Resolution = enum { completed, retry, dead };
 /// Stop using all borrowed job data before returning from cancellation.
 pub const CancelCallback = *const fn (context: *anyopaque) void;
-/// Asynchronous handlers must supply a cancellation hook for their own operation.
+/// Keep context alive until finish succeeds or cancel returns. A stale
+/// completion can precede the timer tick that invokes cancel.
 pub const Pending = struct { context: *anyopaque, cancel: CancelCallback };
 pub const Result = union(enum) { completed, retry, dead, pending: Pending };
 /// The context pointer is valid for this call. Copy its completion for async work.
