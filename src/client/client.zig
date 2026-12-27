@@ -13,6 +13,7 @@ const core_loop = @import("../core/loop.zig");
 const tls_client = @import("../crypto/tls_client.zig");
 const types = @import("types.zig");
 const connection = @import("connection.zig");
+const observation = @import("observation.zig");
 /// Pure response parser, exposed for direct tests.
 pub const http1 = @import("http1.zig");
 /// Pure request head builder, exposed for direct tests.
@@ -22,6 +23,14 @@ pub const request_writer = @import("request.zig");
 pub const Method = types.Method;
 /// One borrowed request or response header field.
 pub const Header = types.Header;
+/// Synchronous read into the client's borrowed upload buffer.
+pub const BodyReadCallback = types.BodyReadCallback;
+/// Fixed-length upload producer.
+pub const BodySource = types.BodySource;
+/// Synchronous write of a decoded response prefix.
+pub const BodyWriteCallback = types.BodyWriteCallback;
+/// Bounded streaming destination for HTTP 200 bodies.
+pub const BodySink = types.BodySink;
 /// Borrowed request description.
 pub const Request = types.Request;
 /// TLS trust and server-name policy for one fetch.
@@ -122,6 +131,8 @@ pub fn client(comptime max_inflight: usize) type {
             context: *anyopaque,
             callback: FetchCallback,
         ) !void {
+            var reserved = false;
+            errdefer if (!reserved) observation.reject(self.io, request);
             if (options.response_body_capacity > types.default_response_body_capacity) {
                 return error.ResponseBodyCapacityExceeded;
             }
@@ -132,6 +143,7 @@ pub fn client(comptime max_inflight: usize) type {
             }
 
             const index = self.acquire() orelse return error.InflightCapacityReached;
+            reserved = true;
             const slot = &self.slots[index];
             slot.start(.{
                 .loop = self.loop.get_xev_loop(),
@@ -244,7 +256,10 @@ pub fn fetch_blocking(
     options: FetchOptions,
     storage: *FetchStorage,
 ) !FetchOutcome {
-    var instance = try client(1).init(io);
+    var instance = client(1).init(io) catch |err| {
+        observation.reject(io, request);
+        return err;
+    };
     defer instance.deinit();
 
     var capture = ResultCapture{
@@ -298,6 +313,7 @@ fn setup_failure_kind(err: anyerror) FailureKind {
         error.InvalidHost,
         error.InvalidHeaderName,
         error.InvalidHeaderValue,
+        error.ConflictingBody,
         error.ReservedHeader,
         error.HeadTooLarge,
         => .protocol,
@@ -327,8 +343,10 @@ fn setup_failure_message(err: anyerror) []const u8 {
         error.ResponseBodyCapacityExceeded => "response body capacity exceeds the client bound",
         error.InvalidPath => "invalid request target",
         error.InvalidHost => "invalid host header value",
+        error.AuthorityMismatch => "TLS server name differs from the HTTP authority",
         error.InvalidHeaderName => "invalid request header name",
         error.InvalidHeaderValue => "invalid request header value",
+        error.ConflictingBody => "request specifies both a body and a source",
         error.ReservedHeader => "request header is reserved by the builder",
         error.HeadTooLarge => "request head exceeds the client bound",
         else => "request setup failed",

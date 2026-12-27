@@ -3,6 +3,139 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.10.0] - Unreleased
+
+### Added
+
+- Enable `-Ds3=true` for [S3-compatible storage](docs/s3.md). A worker
+  can stream an object, inspect metadata, list a page, copy or delete an
+  object, and create, upload, complete or abort a multipart upload.
+- Generate expiring SigV4 GET and PUT URLs with a caller-supplied timestamp.
+  The [MinIO route](examples/s3_minio.zig) and
+  [presigned uploader](examples/s3_presigned_upload.zig) work together.
+- S3 metrics and spans report operation, status, bytes, retries and elapsed
+  time without recording object names, credentials or URLs.
+
+### Changed
+
+- The HTTP client supports fixed-length producers, bounded response sinks
+  and a deadline covering the entire request. S3 opens a verified TLS
+  connection per attempt and permits one operation per service.
+
+### Fixed
+
+- The client waits for the canceled deadline timer to drain before reusing
+  a connection slot, including when a callback submits the next request.
+- An early success response cannot acknowledge an incomplete upload.
+  Interrupted S3 operations retain the validated status and request ID.
+- The HTTP client applies the same chunk extension and trailer limits
+  across read boundaries. Long timeouts no longer overflow Linux epoll waits.
+
+### Security
+
+- S3 pins the peer and TLS authority, restricts private destinations, and
+  never follows redirects. It limits retries to replayable operations.
+
+## [2.9.0] - Unreleased
+
+### Added
+
+- Running workers drain active TCP connections on shutdown. The default
+  grace period is five seconds. `with_drain_grace_ms(0)` closes immediately.
+- Linux workers can adopt up to four listening sockets with
+  `App.listen_systemd` or overlap a dedicated pair with `App.listen_rolling`.
+  The [example](examples/rolling_server.zig) and [ADR 0027](docs/adr/0027-graceful-drain.md)
+  cover handoff and startup limits.
+
+### Changed
+
+- HTTP/1.1 finishes the current request, HTTP/2 sends GOAWAY and drains
+  admitted streams, and WebSockets wait for a peer Close after sending 1001.
+  The default connection slab grows by 48 bytes per slot on 64-bit targets.
+
+### Fixed
+
+- Epoll shutdown releases duplicated descriptors and retires ready operations
+  exactly once when a cancellation races a callback.
+- Epoll returns a nonblocking TCP connection's slot before polling for new
+  accepts, so a client can reconnect immediately after a clean close.
+- TLS shutdown flushes pending ciphertext before closing. A blocked
+  WebSocket subscriber no longer stalls the publish loop.
+
+## [2.8.0] - Unreleased
+
+### Added
+
+- Per-worker gauges, fixed latency buckets, status classes, module counters,
+  queue occupancy and slab warnings extend `uz.metrics`. Opting into the
+  scrape route exposes aggregate Prometheus or OpenMetrics text.
+- `uz.logging` provides bounded JSON and human-readable access logs with a
+  background sink. HTTP/1.1, HTTP/2 and HTTP/3 share request completion data.
+- `-Dtrace=true` enables W3C propagation, sampled spans, child spans for
+  PostgreSQL, SQLite and the HTTP client, and an optional OTLP/HTTP exporter
+  with verified TLS, retry limits and a shutdown deadline.
+  `uz.diagnostics` covers application-owned S3,
+  cache and job operations.
+- [Observability example](examples/observability.zig),
+  [metrics contract](docs/metrics.md) and [tracing contract](docs/tracing.md).
+
+### Changed
+
+- `-Dmetrics=false` removes the collector. The default keeps the existing
+  counter API and leaves the scrape route disabled until configured.
+- Request observations, route templates and peer addresses increase the
+  fixed connection slab. Tracing and SSE each use additional bounded storage.
+
+### Security
+
+- Access logs omit query strings and redact sensitive fields. Built-in spans
+  use route templates, statement names and bounded metadata. Sensitive
+  attribute keys are rejected on collection and filtered on OTLP encoding.
+
+## [2.7.0] - Unreleased
+
+### Added
+
+- `-Dsessions=true` enables sealed session cookies, worker-local key rotation,
+  expiry, session-bound CSRF tokens, and a bounded JSON payload codec.
+  `-Dsql=true` also enables PostgreSQL revocation and CSRF-checked idle
+  refresh after authoritative admission.
+- `-Djwt=true` enables HS256, RS256, RS384, RS512, ES256, ES384, and
+  Ed25519 JWT verification with an explicit algorithm allowlist and an
+  optional worker-local HTTPS JWKS cache for public keys. `Claims.keep`
+  copies registered claims into caller buffers for deferred use.
+- `zig build auth-example -Dsessions=true -Djwt=true` installs the HTTPS
+  example. The `auth_routes` run step accepts `-- --provision-nonce`.
+
+### Changed
+
+- Rate-limit responses include `X-RateLimit-Remaining`. Worker-owned tables
+  preserve bounded eviction, and CORS validates the configured origins,
+  methods, credentials, and headers before sending preflight responses.
+- HTTP clients can configure a DNS authority for `Host` and TLS verification
+  while connecting to a numeric TCP peer.
+
+### Fixed
+
+- Local and JWKS verification clear decode storage on every failure.
+- The example sends a Bearer challenge on rejected bearer requests.
+- Rate limiters preserve fractional credit, discard excess time at a full
+  burst and keep occupied slots distinct from a zero clock reading. A full
+  probe table breaks ties by lowest index.
+
+## [2.6.0] - Unreleased
+
+### Added
+
+- `Response.begin_sse(request, options)` opens a server-sent event session
+  over HTTP/1.1 or HTTP/2. An opt-in worker pool keeps sessions active after
+  the route returns so later callbacks can send events and comments.
+- Worker-local `SseFeed` supports bounded replay from `Last-Event-ID` and a
+  route resynchronization hook when the requested cursor is unavailable.
+- SSE routes disconnect slow subscribers by default. Dashboard routes can
+  drop the newest whole event and inspect the queued, dropped, and
+  disconnected subscriber counts returned by a publish call.
+
 ## [2.5.5] - 2026-12-13
 
 ### Fixed

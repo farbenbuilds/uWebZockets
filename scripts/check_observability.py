@@ -1,0 +1,153 @@
+"""Check both live scrape formats and correlate the example's access and trace logs."""
+import http.client
+import json
+import math
+import os
+import socket
+import subprocess
+import sys
+import time
+
+from prometheus_client.openmetrics.parser import text_string_to_metric_families as openmetrics
+from prometheus_client.parser import text_string_to_metric_families as prometheus
+
+
+TRACE = "11111111111111111111111111111111"
+SECRET = "never-expose-this-marker"
+HOST = "127.0.0.1"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def parse(text, parser):
+    samples = {}
+    for family in parser(text):
+        for sample in family.samples:
+            key = (sample.name, tuple(sorted(sample.labels.items())))
+            require(key not in samples, f"duplicate series {key}")
+            require(math.isfinite(sample.value), f"nonfinite sample {key}")
+            samples[key] = sample.value
+    return samples
+
+
+def check_scrape(text, parser):
+    require(SECRET not in text, "secret in scrape")
+    samples = parse(text, parser)
+    values = {key: value for (key, labels), value in samples.items() if not labels}
+    counts = {}
+    bounds = []
+    for (name, labels), value in samples.items():
+        if not labels:
+            continue
+        if name == "uwz_http_responses_total":
+            require(len(labels) == 1 and labels[0][0] == "class", "unexpected status label")
+            counts[labels[0][1]] = value
+        else:
+            require(name in ("uwz_http_latency_microseconds_bucket", "uwz_latency_packets_bucket"),
+                    f"unexpected labeled series {name}")
+            require(len(labels) == 1 and labels[0][0] == "le", "unexpected bucket label")
+            if name == "uwz_http_latency_microseconds_bucket":
+                bounds.append((float(labels[0][1]), value))
+    require(set(counts) == {"1xx", "2xx", "3xx", "4xx", "5xx", "other"}, "status classes")
+    require(counts["2xx"] >= 1 and counts["4xx"] == 1, "response accounting")
+    total = values["uwz_http_latency_microseconds_count"]
+    require(total == sum(counts.values()), "inconsistent response count")
+    require(bounds[-1] == (math.inf, total), "missing terminal bucket")
+    require(len(bounds) == 17, "unexpected histogram width")
+    for (lower, first), (upper, second) in zip(bounds, bounds[1:]):
+        require(lower < upper and first <= second, "histogram is not cumulative")
+    require(values["uwz_cache_hits_total"] == values["uwz_cache_misses_total"] == 1, "cache counters")
+    require(values["uwz_active_connections"] >= 1, "connection gauge")
+    require(values["uwz_slab_capacity"] == 8, "slab capacity")
+    require(values["uwz_trace_export_drops_total"] == 0, "unexpected trace loss")
+    require(values["uwz_access_log_drops_total"] == 0, "unexpected access log loss")
+    for name in ("bytes_received", "bytes_sent", "ws_messages", "http2_streams",
+                 "quic_connections", "http3_requests", "sql_queries", "s3_calls",
+                 "jwks_calls", "jobs_completed", "client_calls"):
+        require(f"uwz_{name}_total" in values, f"missing counter {name}")
+    print(f"{parser.__module__} validated {len(samples)} series")
+
+
+def request(port, path, accept="*/*"):
+    connection = http.client.HTTPConnection(HOST, port, timeout=4)
+    try:
+        connection.request("GET", path, headers={
+            "Accept": accept,
+            "Authorization": f"Bearer {SECRET}",
+            "Cookie": f"session={SECRET}",
+            "traceparent": f"00-{TRACE}-2222222222222222-01",
+        })
+        response = connection.getresponse()
+        return response.status, response.headers, response.read().decode()
+    finally:
+        connection.close()
+
+
+def exercise(server, port):
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            status, _, data = request(port, f"/items/greeting?secret={SECRET}")
+            break
+        except ConnectionRefusedError:
+            if server.poll() is not None or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+    require((status, data) == (200, "hello"), "cache hit failed")
+    require(request(port, "/items/missing")[0] == 404, "cache miss failed")
+    for mime, parser in (("text/plain", prometheus), ("application/openmetrics-text", openmetrics)):
+        status, headers, text = request(port, "/metrics", mime)
+        require(status == 200 and headers.get_content_type() == mime, "wrong scrape representation")
+        require(headers.get("Vary") == "Accept", "missing Vary header")
+        require(text.endswith("# EOF\n") == (parser is openmetrics), "invalid EOF marker")
+        check_scrape(text, parser)
+    require(request(port, "/metrics", "application/json")[0] == 406, "unsupported scrape format")
+
+
+def main():
+    for text in ("x NaN\n", "x +Inf\n", "x -Inf\n", "x 1\nx 2\n"):
+        try:
+            parse(text, prometheus)
+        except ValueError:
+            continue
+        raise ValueError("invalid sample fixture was accepted")
+    with socket.socket() as listener:
+        listener.bind((HOST, 0))
+        port = listener.getsockname()[1]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("UWZ_OTLP_")}
+    env["UWZ_HTTP_PORT"] = str(port)
+    command = [sys.argv[1]]
+    loader = env.get("UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER")
+    if loader and "*" not in loader:
+        command = [loader, "--library-path", env["UWEBZOCKETS_RUNTIME_LIBRARY_PATH"], *command]
+    server = subprocess.Popen(command, env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        exercise(server, port)
+    finally:
+        server.terminate()
+        try:
+            access, logs = server.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.communicate()
+            raise
+    require(server.returncode == 0, f"example exit code {server.returncode}")
+    require(SECRET not in access + logs, "secret in logs")
+    records = [json.loads(line) for line in access.splitlines()]
+    require([r["status"] for r in records] == [200, 404, 200, 200, 406], "missing access record")
+    require(records[0]["path"] == "/items/greeting" and records[0]["bytes_sent"] == 5, "path or size")
+    for record in records:
+        require(record["client_ip"] == HOST and record["method"] == "GET", "request attribution")
+        require(record["timestamp"] > 0 and record["latency_us"] >= 0, "timing")
+        require(record["trace_id"] == TRACE, "parent context lost")
+        require(f"trace_id={TRACE} span_id={record['span_id']} " in logs, "missing server span")
+    require('name="cache.hit"' in logs and 'name="cache.miss"' in logs, "missing cache spans")
+    print("JSON access logs and exported spans agree after graceful shutdown")
+
+
+if __name__ == "__main__":
+    main()

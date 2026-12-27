@@ -1,4 +1,4 @@
-# µWebZockets 2.5.5 Examples
+# µWebZockets 2.10.0 Examples
 
 Build the supported examples with Zig 0.17.1:
 
@@ -110,6 +110,42 @@ Generation runs once at startup and nothing touches the disk.
 [tls](https://github.com/farbenbuilds/uWebZockets/wiki/tls) covers custom names, production PEM files, and
 the C ABI equivalents.
 
+## HTTPS authentication
+
+Build [auth_routes](auth_routes.zig) with both authentication features enabled.
+
+```sh
+zig build auth-example -Dsessions=true -Djwt=true
+```
+
+Set `UWZ_SESSION_KEY_HEX` to a new 32-byte key encoded as 64 hex digits.
+Set `UWZ_SESSION_NONCE_DIR` to an absolute path to a private, persistent
+directory shared by all workers issuing cookies with this key. Provision
+its nonce record once, before the first server start.
+
+```sh
+zig build auth_routes -Dsessions=true -Djwt=true -- --provision-nonce
+```
+
+Repeated provisioning fails with `AlreadyProvisioned`. Keep the record
+across restarts. If it is lost or rolled back, provision a new key.
+See [ADR 0023](../docs/adr/0023-sealed-sessions.md).
+
+For normal startup, also set `UWZ_JWT_KEY_HEX` to an independent 32-byte
+hex-encoded key, `UWZ_JWT_ISSUER` and `UWZ_JWT_AUDIENCE` to the expected
+claims, and `UWZ_TLS_CERT` and `UWZ_TLS_KEY` to the certificate and private
+key PEM paths. Run `./zig-out/bin/auth_routes`. It listens on
+`127.0.0.1:8443` unless `UWZ_HTTP_PORT` selects another port.
+
+`POST /login` exchanges an accepted HS256 bearer token for a sealed
+session. `GET /session` refreshes its idle time and returns the CSRF
+token for `POST /logout` in `X-CSRF-Token`. `GET /bearer` verifies the
+local token. `GET /jwks-bearer` requires `UWZ_JWKS_PEER` (numeric address),
+`UWZ_JWKS_AUTHORITY`, `UWZ_JWKS_PATH` and `UWZ_JWKS_CA`. The default JWKS
+port is 443. Bearer denials use a
+[challenge](https://www.rfc-editor.org/rfc/rfc6750.html#section-3)
+without exposing token contents.
+
 ## WebSocket pub/sub server
 
 Start the server:
@@ -161,9 +197,58 @@ build-and-run step is:
 zig build rpc_server -Doptimize=safe
 ```
 
+## Metrics and distributed tracing
+
+```sh
+zig build observability -Dtrace=true
+```
+
+In a second terminal, create an item lookup with a known trace ID and
+inspect both scrape formats.
+
+```sh
+curl -i -H 'traceparent: 00-11111111111111111111111111111111-2222222222222222-01' http://127.0.0.1:3000/items/greeting
+curl -i http://127.0.0.1:3000/metrics
+curl -i -H 'Accept: application/openmetrics-text' http://127.0.0.1:3000/metrics
+```
+
+The JSON access line and the server and cache spans share the incoming
+trace ID. The OpenMetrics body ends in `# EOF`. See the [metrics contract](../docs/metrics.md)
+and [collector setup](../docs/tracing.md) for bounds and TLS configuration.
+
+## S3 with local MinIO
+
+Build both examples with `zig build s3-examples -Ds3=true`. For an isolated
+run, install a local MinIO server, curl with SigV4 support and OpenSSL.
+Run `sh scripts/test_minio.sh`. It creates a temporary CA, server, account
+and bucket, checks both examples and cleans up at exit. If `minio` is
+outside `PATH`, set `UWZ_MINIO_BIN` to its executable path. The script
+reports a skip if no binary is configured or installed.
+
+To use an existing TLS MinIO server on `127.0.0.1` with a certificate for
+`localhost`, supply `UWZ_MINIO_CA` (path to the PEM bundle),
+`UWZ_MINIO_ACCESS_KEY` and `UWZ_MINIO_SECRET_KEY` through your environment.
+An optional `UWZ_MINIO_SESSION_TOKEN` supports temporary credentials.
+`UWZ_MINIO_REGION` defaults to `us-east-1` and `UWZ_MINIO_PORT` to `9000`.
+Choose a disposable key in an existing bucket. The upload replaces it.
+
+```sh
+export UWZ_MINIO_BUCKET=example-bucket UWZ_MINIO_KEY=example.txt
+./zig-out/bin/s3_presigned_upload
+./zig-out/bin/s3_minio
+```
+
+In a second terminal, `curl --fail http://127.0.0.1:3000/object` should
+return `Hello from the presigned uploader`. Stop the route with Ctrl+C.
+The [uploader](s3_presigned_upload.zig) creates and consumes a 60-second
+PUT URL without printing it. The [route](s3_minio.zig) serves only the
+configured key and accepts at most 8 KiB per download. Set `UWZ_HTTP_PORT`
+to change its loopback port. The inbound example is plain HTTP. The
+[S3 connection](../docs/s3.md) always verifies TLS.
+
 ## Terminal development log
 
-Every example shows the development log by default when run in a terminal.
+Examples with the development log enabled show it by default in a terminal.
 Start the hello-world server:
 
 ```sh
@@ -175,7 +260,7 @@ curl -i http://127.0.0.1:3000/
 ```
 
 The server prints the `µWEBZOCKETS` wordmark and a Vite-style ready summary
-(`µWebZockets v2.5.5  ready in 0.6 ms`, then the `→ Local:` line, with the
+(`µWebZockets v2.10.0  ready in 0.6 ms`, then the `→ Local:` line, with the
 elapsed time scaled from nanoseconds up) before the first accepting listener;
 a one-line `µWebZockets` mark fits narrow terminals. Each request then logs
 Vite-style as `HH:MM:SS | [METHOD] /path : STATUS` with a dim clock, cyan
@@ -209,6 +294,22 @@ answers a body above the configured limit with a structured `413` document:
 zig build custom_builder -Doptimize=safe
 head -c 52428801 /dev/zero | curl -i -X POST http://127.0.0.1:3001/upload --data-binary @-
 ```
+
+## Linux rolling restart
+
+Build the [worker](rolling_server.zig) and exercise two consecutive
+replacements on ephemeral loopback ports.
+
+```sh
+zig build rolling-example
+python3 -B scripts/check_rolling_restart.py zig-out/bin/rolling_server
+```
+
+The test uses overlapping `SO_REUSEPORT` listeners and manager-owned
+`LISTEN_FDS` sockets. It sends SIGINT and SIGTERM under load and checks
+preconnected clients, uploads, HTTP/2 GOAWAY, WebSocket Close 1001,
+TLS shutdown and forced close after the grace period. See
+[ADR 0027](../docs/adr/0027-graceful-drain.md) for the deployment limits.
 
 ## Shared-nothing cluster
 

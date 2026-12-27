@@ -161,6 +161,7 @@ const LoopProbe = struct {
     stop_drained_http: bool = false,
     fail: bool = false,
     request_stop: bool = true,
+    direct_shutdown: bool = false,
     observed_worker_index: usize = 0,
     start_thread: ?std.Thread.Id = null,
     stop_thread: ?std.Thread.Id = null,
@@ -194,6 +195,10 @@ const LoopProbe = struct {
         self.active = true;
         self.wakeup.?.wait(self.app.loop.get_xev_loop(), &self.completion, LoopProbe, self, on_wakeup);
         if (self.complete_readiness or self.asynchronous_failure) self.wakeup.?.notify() catch return error.Unexpected;
+        if (self.direct_shutdown) {
+            self.app.shutdown() catch return error.Unexpected;
+            return;
+        }
         if (self.request_stop) self.app.request_shutdown();
     }
 
@@ -364,6 +369,63 @@ test "modules: App starts bound owners and drains their tasks before deinit" {
     app.deinit();
     try std.testing.expectEqual(@as(usize, 1), probe.deinits);
     app.deinit();
+    try std.testing.expectEqual(@as(usize, 1), probe.deinits);
+}
+
+test "modules: direct shutdown in a start hook does not arm a late wakeup" {
+    var app = try TestApp.init(std.testing.io);
+    var probe = LoopProbe{ .app = &app, .direct_shutdown = true };
+    defer app.deinit();
+    try app.provide(probe.hooks("stop_on_start"));
+    try app.listen("127.0.0.1", 0);
+    try app.run();
+    try std.testing.expect(probe.stop_drained_http);
+    try std.testing.expect(!probe.active);
+    try std.testing.expectEqual(1, probe.starts);
+    try std.testing.expectEqual(1, probe.stops);
+}
+
+test "modules: shutdown reports scheduler failure after the active service drains" {
+    var app = try TestApp.init(std.testing.io);
+    var probe = LoopProbe{ .app = &app };
+    defer app.deinit();
+    try app.provide(probe.hooks("loop_resource"));
+    try app.listen("127.0.0.1", 0);
+    try std.testing.expect(!app.scheduler.?.active);
+    app.scheduler.?.record_tick_error(error.Unexpected);
+
+    try std.testing.expectError(error.ShutdownIncomplete, app.run());
+    try std.testing.expectError(error.ShutdownIncomplete, app.shutdown());
+    try std.testing.expect(probe.stop_drained_http);
+    try std.testing.expect(!app.service_timer_active and !probe.active);
+    try std.testing.expectEqual(@as(usize, 1), probe.stops);
+    try app.deinit_checked();
+    try std.testing.expectEqual(@as(usize, 1), probe.deinits);
+}
+
+test "modules: deinit drains an active service after scheduler failure" {
+    var app = try TestApp.init(std.testing.io);
+    var probe = LoopProbe{ .app = &app, .request_stop = false };
+    defer app.deinit();
+    try app.provide(probe.hooks("loop_resource"));
+    try app.listen("127.0.0.1", 0);
+    app.service_timer = try xev.Timer.init();
+    const worker = service.WorkerContext{
+        .worker_index = 0,
+        .io = app.io,
+        .loop = &app.loop,
+        .config = &app.worker_config,
+        .scheduler = &app.scheduler.?,
+    };
+    try app.services.start(&worker);
+    try std.testing.expect(probe.active);
+    try std.testing.expect(!app.scheduler.?.active);
+    app.scheduler.?.record_tick_error(error.Unexpected);
+
+    app.deinit();
+    try std.testing.expect(app.deinitialized);
+    try std.testing.expect(probe.stop_drained_http and !probe.active);
+    try std.testing.expectEqual(@as(usize, 1), probe.stops);
     try std.testing.expectEqual(@as(usize, 1), probe.deinits);
 }
 

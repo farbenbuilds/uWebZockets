@@ -14,10 +14,11 @@ directories. Production code under `src/` never imports anything from here.
 | `http2-test/` | HTTP/2 frames, HPACK, server sessions, HTTP/2 file streaming. |
 | `ws-test/` | RFC 6455 framing and bleeding-edge WebSocket integration. |
 | `quic-test/` | QUIC, UDP, HTTP/3, and WebTransport suites. |
-| `sql-test/` | PostgreSQL, SQLite, wire codecs, migrations, runtime, and metrics. |
+| `sql-test/` | PostgreSQL, SQLite, session revocation, wire codecs, migrations, runtime, and metrics. |
+| `s3-test/` | SigV4, presigned URLs, XML, worker HTTPS transfers, retries, multipart and MinIO. |
 | `observability-test/` | Prometheus metrics, terminal dev log, file watchers. |
-| `app-test/` | Framework, router, RPC, configuration, module services. |
-| `transport-test/` | Client, TLS, and TLS echo. |
+| `app-test/` | Framework, router, RPC, configuration, module services, sealed sessions, JWTs and authentication routes. |
+| `transport-test/` | Client, TLS, HTTPS key rotation and TLS echo. |
 | `ffi-test/` | C ABI and C consumer suites. |
 | `protocol-test/` | Optional Protobuf and gRPC suites. |
 | `fuzz-test/` | Smith corpus harness and the root of the fuzz steps. |
@@ -65,8 +66,22 @@ Fixtures stay outside the category tree: `autobahn/`, `h1spec/`, `c_api/`,
   suite.
 - `zig build fuzz`, `zig build sql-fuzz`, `zig build udp-fuzz`, and
   `zig build sqlite-fuzz` run the Smith corpus and the dedicated fuzz steps.
-- Optional features: `-Dproto=true`, `-Dgrpc=true`, `-Dsql=true`,
-  `-Dsqlite=true`.
+- `zig build test -Dsessions=true -Djwt=true` includes authentication
+  routes and the HTTPS JWKS fixture. `sh scripts/test_sql.sh -Dsessions=true`
+  adds live PostgreSQL revocation and idle refresh tests.
+- `sh scripts/check_auth_feature_gates.sh` checks downstream symbols, including
+  unused authentication with metrics both enabled and disabled. It runs the
+  HTTPS example with temporary credentials using OpenSSL, curl and loopback.
+  `zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1`
+  exercises the compact JWT and session envelope parsers.
+- `zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3` exercises
+  S3 vectors and the verified TLS peer. `zig build s3-allocations -Ds3=true`
+  inspects the isolated codec object. `zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1`
+  runs the canonicalization and XML campaigns. See the
+  [S3 gates](../CI_CD_PIPELINE.md#s3-gates) for downstream builds and the
+  disposable `sh scripts/test_minio.sh` fixture.
+- Other optional features include `-Dproto=true`, `-Dgrpc=true`, `-Dsql=true`
+  and `-Dsqlite=true`.
 
 ## Packaging
 

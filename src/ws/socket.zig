@@ -4,6 +4,7 @@ const tcp_file = @import("../core/tcp_file.zig");
 const TcpConnection = tcp.TcpConnection;
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
+const Http2Callbacks = @import("../http2/server.zig").Callbacks;
 const radix = @import("../router/radix.zig");
 const WsBehavior = radix.WsBehavior;
 const tachyon = @import("tachyon");
@@ -25,7 +26,9 @@ pub const WebSocket = struct {
     // Use Tachyon's exposed incremental connection for libxev reads. Its
     // blocking read_frame interface requires a complete frame buffer.
     z_conn: tachyon.zslay.Conn = undefined,
-    tx_nodes: [4]tachyon.zslay.FrameNode = undefined,
+    // TCP and HTTP/2 own queued frames. One zslay staging slot suffices
+    // alongside the pending Pong.
+    tx_nodes: [1]tachyon.zslay.FrameNode = undefined,
     reader: tachyon.stream.ReaderState = .{},
     message_len: usize = 0,
     compressed_len: usize = 0,
@@ -33,12 +36,17 @@ pub const WebSocket = struct {
     close_sent: bool = false,
     close_received: bool = false,
     close_notified: bool = false,
+    /// Stops application traffic even while the shutdown Close lacks write credit.
+    draining: bool = false,
+    pending_pong_len: ?u8 = null,
     /// Terminal parser failure; no further bytes may be dispatched.
     failed: bool = false,
     initialized: bool = false,
     heartbeat_ping_ms: i64 = 0,
     heartbeat_pending: bool = false,
     control_buffer: ControlFrameBuffer = undefined,
+    // The next inbound control frame can arrive before write credit returns.
+    pending_pong: ControlFrameBuffer = undefined,
 
     /// Initialize in place after HTTP/1 or extended CONNECT negotiation.
     /// The incremental connection borrows this socket's node array.
@@ -49,6 +57,8 @@ pub const WebSocket = struct {
             .max_message_len = self.behavior.max_message_size,
             .allow_rsv1 = self.permessage_deflate != null,
         });
+        self.draining = false;
+        self.pending_pong_len = null;
         self.reset_message();
     }
 
@@ -135,6 +145,7 @@ pub const WebSocket = struct {
             return;
         };
 
+        @import("../observability/http.zig").finish(&self.conn.req, 101, self.conn.peer_ip());
         self.conn.log_request(req.method, req.path, 101);
 
         self.close_sent = false;
@@ -146,7 +157,92 @@ pub const WebSocket = struct {
         self.initialized = true;
         self.conn.protocol_state = .websocket;
 
+        if (self.conn.draining) self.freeze_drain();
         if (self.behavior.open) |callback| callback(self);
+        if (self.conn.draining) tcp.drain_connection(self.conn);
+    }
+
+    /// Stop application traffic before the transport has room for GOAWAY.
+    pub fn freeze_drain(self: *WebSocket) void {
+        if (!self.initialized or self.draining or self.close_sent) return;
+        self.draining = true;
+        self.heartbeat_pending = false;
+        self.heartbeat_ping_ms = 0;
+    }
+
+    /// Starts or resumes a server shutdown handshake (RFC 6455 sections 5.5.1 and 7.4.1).
+    /// Retry WouldBlock until the transport's grace deadline. A queued Close
+    /// still needs a peer Close before TCP shutdown or RFC 8441 END_STREAM.
+    pub fn begin_drain(self: *WebSocket) !void {
+        if (!self.initialized or self.failed or self.close_notified or self.conn.closing) return;
+        self.freeze_drain();
+        if (!self.draining) return;
+        // Inbound control callbacks can also resume the handshake. Keep a
+        // smaller DATA frame from overtaking a parked GOAWAY.
+        if (self.h2_stream_id != null and self.conn.h2.connection.drain_state == .pending) return error.WouldBlock;
+        if (!self.close_sent) {
+            var code: [2]u8 = undefined;
+            std.mem.writeInt(u16, &code, 1001, .big);
+            try self.write_drain_control(.close, &code);
+            self.close_sent = true;
+        }
+        if (self.pending_pong_len) |len| {
+            try self.write_drain_control(.pong, self.pending_pong[0..len]);
+            self.pending_pong_len = null;
+        }
+        if (!self.close_received) return;
+        if (self.h2_stream_id) |stream_id| {
+            // finish_response can synchronously release the tunnel and notify close.
+            try self.conn.h2.finish_response(stream_id, self.conn.http2_callbacks());
+            if (self.initialized) self.notify_close();
+            return;
+        }
+        self.notify_close();
+        tcp.close_after_flush(self.conn);
+    }
+
+    /// A single HTTP/2 DATA write keeps the control header and payload atomic
+    /// when only part of a frame fits in the stream's flow-control window.
+    fn write_drain_control(self: *WebSocket, opcode: tachyon.OpCode, payload: []u8) !void {
+        std.debug.assert(opcode == .close or opcode == .pong);
+        std.debug.assert(payload.len <= 125);
+        var wire: [127]u8 = undefined;
+        const frame = tachyon.Frame.init(true, opcode, null, payload);
+        const header_len = try frame.fmt_head(&wire);
+        const bytes = wire[0 .. header_len + payload.len];
+        @memcpy(bytes[header_len..], payload);
+        const stream_id = self.h2_stream_id orelse return self.conn.write_data(bytes);
+        self.write_h2_frame_start(stream_id, bytes, self.conn.http2_callbacks()) catch |err| {
+            if (err == error.SendWindowExhausted) return error.WouldBlock;
+            return err;
+        };
+    }
+
+    /// An atomic first DATA write either starts the WebSocket frame or leaves
+    /// it entirely with the caller, who may abandon it during shutdown.
+    fn write_h2_frame_start(
+        self: *WebSocket,
+        stream_id: u32,
+        bytes: []const u8,
+        callbacks: Http2Callbacks,
+    ) !void {
+        const h2 = &self.conn.h2;
+        const index = h2.connection.streams.find(stream_id) orelse return error.StreamClosed;
+        const retry = &h2.stream_write_retry_required[index];
+        // An earlier producer still owns its retry. Undo only our own marker.
+        if (retry.*) return error.WouldBlock;
+        errdefer retry.* = false;
+        try h2.write_response_data(stream_id, bytes, callbacks);
+    }
+
+    /// Read callbacks leave a congested handshake parked for the next sweep.
+    fn resume_drain(self: *WebSocket) bool {
+        self.begin_drain() catch |err| {
+            if (err == error.WouldBlock) return !self.close_received;
+            self.terminate();
+            return false;
+        };
+        return !self.close_received;
     }
 
     /// Sends one validated close frame and schedules connection shutdown.
@@ -173,9 +269,13 @@ pub const WebSocket = struct {
         if (!self.initialized or self.conn.closing) {
             return error.ConnectionClosed;
         }
-        if (self.close_received and opcode != .close) return error.ConnectionClosed;
-        if (self.close_sent and opcode != .close) return error.ConnectionClosed;
-        if (self.close_sent and opcode == .close) return;
+        if (opcode == .close) {
+            if (self.close_sent) return;
+            // Only a protocol failure can replace a still-unqueued 1001.
+            if (self.draining and !self.failed) return error.ConnectionClosed;
+        } else if (self.draining or self.close_received or self.close_sent) {
+            return error.ConnectionClosed;
+        }
 
         try validate_outgoing_payload(data, opcode);
 
@@ -208,14 +308,7 @@ pub const WebSocket = struct {
         const head_len = try frame.fmt_head(&head);
         if (self.h2_stream_id) |stream_id| {
             const callbacks = self.conn.http2_callbacks();
-            self.conn.h2.write_response_data(
-                stream_id,
-                head[0..head_len],
-                callbacks,
-            ) catch |err| {
-                // Nothing was committed, so the caller may retry this send.
-                return err;
-            };
+            try self.write_h2_frame_start(stream_id, head[0..head_len], callbacks);
             // Split the payload across DATA frames so a bounded frame capacity
             // cannot commit a frame header with a truncated payload behind it.
             var remaining = payload;
@@ -382,6 +475,10 @@ pub const WebSocket = struct {
             return false;
         }
 
+        if (self.draining) {
+            self.reset_message();
+            return true;
+        }
         const kind: tachyon.OpCode = if (event.kind == .text) .text else .binary;
         self.log_message(message.len, kind);
         if (self.behavior.message) |callback| callback(self, message, kind);
@@ -391,7 +488,9 @@ pub const WebSocket = struct {
 
     /// Counts one complete message and records it in the connection's dev log.
     fn log_message(self: *WebSocket, payload_len: usize, opcode: tachyon.OpCode) void {
-        if (self.conn.metrics) |registry| registry.add(.ws_messages, 1);
+        if (@import("module_options").metrics) {
+            if (self.conn.metrics) |registry| registry.add(.ws_messages, 1);
+        }
         const sink = self.conn.dev_log orelse return;
         sink.record(.{
             .timestamp_ms = dev_log.now_ms(self.conn.io),
@@ -457,6 +556,13 @@ pub const WebSocket = struct {
     }
 
     fn handle_control(self: *WebSocket, opcode: tachyon.OpCode, payload: []const u8) bool {
+        if (self.draining and opcode == .ping) {
+            // RFC 6455 section 5.5.2 requires a Pong until peer Close and permits
+            // coalescing unanswered Pings to just the latest payload.
+            @memcpy(self.pending_pong[0..payload.len], payload);
+            self.pending_pong_len = @intCast(payload.len);
+            return self.resume_drain();
+        }
         switch (opcode) {
             .ping => self.send(payload, .pong) catch {
                 self.terminate();
@@ -483,6 +589,12 @@ pub const WebSocket = struct {
                 }
 
                 self.close_received = true;
+                if (self.draining) {
+                    // RFC 6455 sections 5.5.1 and 5.5.2 give peer Close
+                    // precedence over a Pong that could not be queued.
+                    self.pending_pong_len = null;
+                    return self.resume_drain();
+                }
                 if (!self.close_sent) {
                     self.send(payload, .close) catch {
                         self.terminate();
@@ -531,7 +643,7 @@ pub const WebSocket = struct {
 
     /// Invokes the drain callback when the upgraded connection can accept data.
     pub fn notify_drain(self: *WebSocket) void {
-        if (!self.initialized or self.conn.closing) return;
+        if (!self.initialized or self.draining or self.conn.closing) return;
         if (self.behavior.drain) |callback| callback(self);
     }
 
@@ -553,7 +665,7 @@ pub const WebSocket = struct {
 
     /// Advances the allocation-free heartbeat state for one timer sweep.
     pub fn heartbeat_tick(self: *WebSocket, now_ms: i64) void {
-        if (!self.initialized or self.conn.closing) return;
+        if (!self.initialized or self.draining or self.conn.closing) return;
         const interval: i64 = @intCast(self.behavior.ping_interval_ms);
         const timeout: i64 = @intCast(self.behavior.pong_timeout_ms);
         if (interval == 0 or timeout == 0) return;
@@ -601,6 +713,7 @@ pub const WebSocket = struct {
 
     /// Publishes through this socket's registry and returns deliveries.
     pub fn publish(self: *WebSocket, topic: []const u8, message: []const u8, is_text: bool) usize {
+        if (self.draining) return 0;
         const engine = self.pubsub orelse return 0;
         return engine.publish(topic, message, is_text);
     }

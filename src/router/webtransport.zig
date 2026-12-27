@@ -1,4 +1,5 @@
 const std = @import("std");
+const observe = @import("../observability/http.zig");
 const binding = @import("../quic/webtransport/binding.zig");
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
@@ -28,6 +29,7 @@ pub fn admit(
         response.end_best_effort("404 Not Found", "CONNECT endpoint not found");
         return .rejected;
     };
+    observe.route(request, matched.template);
     const handler = matched.handler orelse {
         refuse_method(response, matched.allowed_methods);
         return .rejected;

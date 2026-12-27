@@ -155,6 +155,56 @@ pub fn score(accept: Accept, media_type: []const u8) u16 {
     return entry.quality;
 }
 
+/// Score a versioned UTF-8 representation across every Accept field. Scan in
+/// wire order so a refusal past the fixed Accept array is still effective.
+pub fn score_versioned_text(headers: fetch.HeadersView, media_type: []const u8, version: []const u8) u16 {
+    const offer = split_media_range(media_type) orelse return 0;
+    var present = false;
+    var quality: u16 = 0;
+    var priority: u4 = 0;
+    var fields = headers.entries();
+    while (fields.next()) |field| {
+        if (!std.ascii.eqlIgnoreCase(field.name, "accept")) continue;
+        present = true;
+        var ranges = std.mem.splitScalar(u8, field.value, ',');
+        while (ranges.next()) |raw| {
+            const entry = parse_entry(raw) orelse continue;
+            const specificity = match_specificity(entry, offer);
+            if (specificity == 0) continue;
+            const parameters = text_parameters(raw, version) orelse continue;
+            const rank = @as(u4, specificity) * 4 + parameters;
+            if (rank <= priority) continue;
+            priority = rank;
+            quality = entry.quality;
+        }
+    }
+    return if (present) quality else 1000;
+}
+
+fn text_parameters(range: []const u8, version: []const u8) ?u2 {
+    var has_version = false;
+    var has_charset = false;
+    var parts = std.mem.splitScalar(u8, range, ';');
+    _ = parts.next();
+    while (parts.next()) |part| {
+        const equals = std.mem.findScalar(u8, part, '=') orelse continue;
+        const name = std.mem.trim(u8, part[0..equals], " \t");
+        const raw = std.mem.trim(u8, part[equals + 1 ..], " \t");
+        const value = if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"')
+            raw[1 .. raw.len - 1]
+        else
+            raw;
+        if (std.ascii.eqlIgnoreCase(name, "version")) {
+            if (has_version or !std.mem.eql(u8, value, version)) return null;
+            has_version = true;
+        } else if (std.ascii.eqlIgnoreCase(name, "charset")) {
+            if (has_charset or !std.ascii.eqlIgnoreCase(value, "utf-8")) return null;
+            has_charset = true;
+        }
+    }
+    return @as(u2, @intFromBool(has_version)) + @intFromBool(has_charset);
+}
+
 /// Reports whether `media_type` is acceptable (score greater than zero).
 pub fn accepts(accept: Accept, media_type: []const u8) bool {
     return score(accept, media_type) > 0;

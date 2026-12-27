@@ -25,6 +25,16 @@ pub fn inject(
     if (h2_max_streams < 8 or h2_max_streams > 128) @panic("-Dh2-max-streams must be between 8 and 128");
     const module_options = b.addOptions();
     module_options.addOption(usize, "h2_max_streams", h2_max_streams);
+    const sessions_enabled = b.option(bool, "sessions", "Enable sealed cookie sessions") orelse false;
+    const jwt_enabled = b.option(bool, "jwt", "Enable JWT verification and JWKS") orelse false;
+    const s3_enabled = b.option(bool, "s3", "Enable the worker-owned HTTPS S3 client") orelse false;
+    const metrics_enabled = b.option(bool, "metrics", "Compile worker metrics and the opt-in scrape route") orelse true;
+    const trace_enabled = b.option(bool, "trace", "Enable W3C tracing and the OTLP exporter") orelse false;
+    module_options.addOption(bool, "sessions", sessions_enabled);
+    module_options.addOption(bool, "jwt", jwt_enabled);
+    module_options.addOption(bool, "s3", s3_enabled);
+    module_options.addOption(bool, "metrics", metrics_enabled);
+    module_options.addOption(bool, "trace", trace_enabled);
     const sql_config = sql.configure(b, target, optimize, sanitizer, module_options);
     const tachyon_dependency = b.dependency("tachyon", .{ .target = target, .optimize = optimize });
     const xev_dependency = b.dependency("libxev", .{ .target = target, .optimize = optimize });
@@ -88,6 +98,10 @@ pub fn inject(
     dependencies.link(module);
     sanitizer.attach(module);
     const proto = protocol_modules.add_proto(b, target, optimize, features.proto);
+    if (trace_enabled) {
+        module.addImport("uz.proto", proto);
+        archive_module.addImport("uz.proto", proto);
+    }
     const protocol_packages: protocol_modules.Modules = .{
         .proto = proto,
         .grpc = protocol_modules.add_grpc(b, target, optimize, module, proto, features.grpc),
@@ -117,7 +131,11 @@ pub fn inject(
     install_vendor_libraries(b, dependencies, library_step);
 
     if (has_path(b, "examples")) {
-        examples.inject(b, target, optimize, module, sanitizer, sql_config);
+        examples.inject(b, target, optimize, module, sanitizer, sql_config, xev, .{
+            .auth = sessions_enabled and jwt_enabled,
+            .observability = metrics_enabled and trace_enabled,
+            .s3 = s3_enabled,
+        });
         protocol_modules.add_examples(b, target, optimize, module, features, protocol_packages);
     }
     if (has_path(b, "benchmarks/sql_query_probe.zig") and has_path(b, "benchmarks/sql_cluster_server.zig")) {
@@ -137,6 +155,9 @@ pub fn inject(
             xev,
             sql_config,
             protocol_packages,
+            sessions_enabled and jwt_enabled,
+            trace_enabled,
+            s3_enabled,
         )
     else
         empty_test_steps(b);

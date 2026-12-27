@@ -146,6 +146,130 @@ test "core: timer scheduler fires one wheel deadline and drains" {
     try event_loop.xev_loop.run(.until_done);
 }
 
+test "core: scheduler failure prevents later timer arms" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+
+    scheduler.active = true;
+    scheduler.record_tick_error(error.Unexpected);
+    try std.testing.expect(scheduler.failed);
+    try std.testing.expect(!scheduler.active);
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 60_000, &fired, mark_fired);
+    const armed_on_schedule = scheduler.active;
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+    scheduler.start(&event_loop);
+    const armed_on_restart = scheduler.active;
+    try std.testing.expect(scheduler.cancel(&node));
+    scheduler.stop(&event_loop);
+    try loop.run(&event_loop);
+
+    try std.testing.expect(!armed_on_schedule);
+    try std.testing.expect(!armed_on_restart);
+    try std.testing.expect(!fired);
+}
+
+test "core: scheduler failure wakes only registered waiters once and preserves deadlines" {
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+    var other = try timer.Scheduler.init(std.testing.io);
+    defer other.deinit();
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 60_000, &fired, mark_fired);
+
+    var waiters: [3]timer.FailureWaiter = @splat(.{});
+    var calls: [3]u32 = @splat(0);
+    for (&waiters, &calls) |*waiter, *count| {
+        try std.testing.expect(scheduler.watch_failure(waiter, count_wheel_expiration, count));
+    }
+    try std.testing.expect(!scheduler.watch_failure(&waiters[0], mark_fired, &fired));
+    try std.testing.expect(!other.watch_failure(&waiters[0], mark_fired, &fired));
+    try std.testing.expect(!other.unwatch_failure(&waiters[0]));
+    try std.testing.expect(scheduler.unwatch_failure(&waiters[1]));
+    try std.testing.expect(!scheduler.unwatch_failure(&waiters[1]));
+
+    scheduler.record_tick_error(error.Unexpected);
+    scheduler.record_tick_error(error.Unexpected);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 0, 1 }, &calls);
+    try std.testing.expect(!scheduler.watch_failure(&waiters[1], mark_fired, &fired));
+    try std.testing.expect(scheduler.cancel(&node));
+    try std.testing.expect(!fired);
+    for (&waiters) |*waiter| {
+        try std.testing.expect(other.watch_failure(waiter, mark_fired, &fired));
+        try std.testing.expect(other.unwatch_failure(waiter));
+    }
+}
+
+test "core: scheduler failure callback can remove the next waiter during dispatch" {
+    const Probe = struct {
+        scheduler: *timer.Scheduler,
+        first: timer.FailureWaiter = .{},
+        next: timer.FailureWaiter = .{},
+        saw_failure: bool = false,
+        detached: bool = false,
+        removed: bool = false,
+        rearmed: bool = false,
+
+        fn callback(ctx: *anyopaque) void {
+            const probe: *@This() = @ptrCast(@alignCast(ctx));
+            const driver = probe.scheduler;
+            probe.saw_failure = driver.failed and !driver.active;
+            probe.detached = !driver.unwatch_failure(&probe.first);
+            probe.rearmed = driver.watch_failure(&probe.first, mark_fired, &probe.rearmed);
+            driver.record_tick_error(error.Unexpected);
+            probe.removed = driver.unwatch_failure(&probe.next);
+        }
+    };
+
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+    var probe = Probe{ .scheduler = &scheduler };
+    var last: timer.FailureWaiter = .{};
+    var removed_fired = false;
+    var calls: u32 = 0;
+    try std.testing.expect(scheduler.watch_failure(&probe.first, Probe.callback, &probe));
+    try std.testing.expect(scheduler.watch_failure(&probe.next, mark_fired, &removed_fired));
+    try std.testing.expect(scheduler.watch_failure(&last, count_wheel_expiration, &calls));
+
+    scheduler.active = true;
+    scheduler.record_tick_error(error.Unexpected);
+    try std.testing.expect(probe.saw_failure);
+    try std.testing.expect(probe.detached);
+    try std.testing.expect(!probe.rearmed);
+    try std.testing.expect(probe.removed);
+    try std.testing.expect(!removed_fired);
+    try std.testing.expectEqual(@as(u32, 1), calls);
+}
+
+test "core: canceled scheduler tick can be started again" {
+    var event_loop = try loop.init();
+    defer loop.deinit(&event_loop);
+    var scheduler = try timer.Scheduler.init(std.testing.io);
+    defer scheduler.deinit();
+    var waiter: timer.FailureWaiter = .{};
+    var failure_fired = false;
+    try std.testing.expect(scheduler.watch_failure(&waiter, mark_fired, &failure_fired));
+    scheduler.active = true;
+    scheduler.record_tick_error(error.Canceled);
+    try std.testing.expect(!scheduler.failed);
+    try std.testing.expect(!scheduler.active);
+
+    scheduler.start(&event_loop);
+    var node: support.timer_wheel.TimerNode = .{};
+    var fired = false;
+    timer.sleep(&scheduler, &node, 1, &fired, mark_fired);
+    try loop.run(&event_loop);
+    try std.testing.expect(fired);
+    try std.testing.expect(scheduler.unwatch_failure(&waiter));
+    try std.testing.expect(!failure_fired);
+}
+
 // Linux timer arms use the loop's cached timespec. Freeze both clocks so
 // the scheduler cannot hide a missing carry by arming early.
 fn boundary_now(data: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
@@ -334,6 +458,35 @@ test "core: timer scheduler rearms an earlier deadline" {
 
     scheduler.stop(&event_loop);
     try event_loop.xev_loop.run(.until_done);
+}
+
+test "tcp: paired listeners drain before and after the first loop tick" {
+    const xev = @import("xev");
+    for ([_]bool{ false, true }) |started| {
+        var event_loop = try loop.init();
+        defer loop.deinit(&event_loop);
+        var first = try tcp.init_server("127.0.0.1", 0, dummy_accept, null);
+        defer tcp.deinit_server(&first);
+        var second = tcp.init_server("127.0.0.1", 0, dummy_accept, null) catch |err| {
+            tcp.close_socket(xev.tcp_fd(first.listener));
+            return err;
+        };
+        defer tcp.deinit_server(&second);
+        const listeners = [_]*tcp.TcpServer{ &first, &second };
+        for (listeners) |server| tcp.accept_start(server, &event_loop);
+        if (started) try event_loop.xev_loop.run(.no_wait);
+
+        for (listeners) |server| {
+            tcp.close_server(server, &event_loop);
+            tcp.close_server(server, &event_loop);
+            if (xev.is_kqueue()) {
+                try std.testing.expect(server.accept_cancel_completion.state() == .active);
+                try std.testing.expect(server.close_completion.state() == .dead);
+            }
+        }
+        try loop.run(&event_loop);
+        for (listeners) |server| try std.testing.expect(server.is_drained());
+    }
 }
 
 test "tcp: accept retry delay backs off to a bounded ceiling" {

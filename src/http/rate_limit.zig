@@ -11,12 +11,30 @@ const radix = @import("../router/radix.zig");
 
 /// One caller-owned token bucket slot.
 ///
-/// `last_refill_ns == 0` marks a free slot; the handler stores the monotonic
-/// timestamp from `RateLimit.io` after every use.
+/// `last_refill_ns == 0` marks a free slot. The handler stores the monotonic
+/// timestamp from `RateLimit.io`, representing the clock origin as -1.
 pub const RateLimitBucket = struct {
     key: u64 = 0,
     tokens: u32 = 0,
+    /// Unspent fraction of a token in billionths, including across denials.
+    fraction: u32 = 0,
     last_refill_ns: i128 = 0,
+
+    /// Advances this bucket to the supplied time and spends one whole token
+    /// when available. A full bucket discards all surplus credit.
+    pub fn consume(bucket: *RateLimitBucket, rate_per_second: u32, burst: u32, now_ns: i128) bool {
+        const scale = std.time.ns_per_s;
+        const capacity = effective_burst(rate_per_second, burst) * scale;
+        const elapsed: u64 = @intCast(std.math.clamp(now_ns -| bucket.last_refill_ns, 0, std.math.maxInt(u64)));
+        const stored = @as(u64, bucket.tokens) * scale + @min(bucket.fraction, scale - 1);
+        // A saturated u64 exceeds every u32 burst scaled by ns_per_s.
+        const credit = @min(capacity, stored +| (elapsed *| rate_per_second));
+        const whole = credit / scale;
+        bucket.last_refill_ns = now_ns;
+        bucket.fraction = @intCast(credit % scale);
+        bucket.tokens = @intCast(whole -| 1);
+        return whole != 0;
+    }
 };
 
 /// Derives the bucket key for one request.
@@ -379,18 +397,14 @@ pub const RateLimit = struct {
                 .tokens = @intCast(seeded),
                 .last_refill_ns = now_ns,
             };
+        } else if (bucket.last_refill_ns == -1) {
+            bucket.last_refill_ns = 0;
         }
-        const decision = rate_limit_step(
-            self.options.rate_per_second,
-            self.options.burst,
-            bucket.tokens,
-            bucket.last_refill_ns,
-            now_ns,
-        );
-        bucket.tokens = decision.tokens;
-        bucket.last_refill_ns = decision.last_refill_ns;
-        if (!decision.allowed) {
-            reject_limited(response, decision.retry_after_seconds);
+        const allowed = bucket.consume(self.options.rate_per_second, self.options.burst, now_ns);
+        // Preserve elapsed time from the origin without marking the slot free.
+        if (now_ns == 0) bucket.last_refill_ns = -1;
+        if (!allowed) {
+            reject_limited(response, retry_after_seconds(self.options.rate_per_second));
             return .stop;
         }
         return .continue_dispatch;
@@ -440,12 +454,34 @@ pub fn rate_limit_indexed(
     };
 }
 
+/// Returns bounded storage for one worker's indexed rate limiter.
+/// Allocate one instance per worker and initialize it in its final location
+/// before passing `&worker.limiter` to `app.use`. The instance must stay
+/// fixed and live for the lifetime of that worker's middleware registration.
+pub fn rate_limit_worker(comptime capacity: usize) type {
+    if (capacity == 0 or capacity > no_index / 2) {
+        @compileError("rate limiter worker capacity must fit the bounded table and index");
+    }
+
+    return struct {
+        limiter: RateLimit = undefined,
+        buckets: [capacity]RateLimitBucket = undefined,
+        slots: [2 * capacity]RateLimitIndexSlot = undefined,
+        links: [capacity]RateLimitLink = undefined,
+
+        /// Starts a fresh token budget in caller-owned storage.
+        pub fn init(self: *@This(), io: std.Io, options: RateLimitOptions) RateLimitTable.InitError!void {
+            self.buckets = @splat(.{});
+            self.limiter = try rate_limit_indexed(io, options, &self.buckets, &self.slots, &self.links);
+        }
+    };
+}
+
 /// Refills one token bucket from monotonic time and charges one token.
 ///
-/// Pure: the handler passes caller-owned bucket fields and the current
-/// timestamp, so identical inputs produce identical decisions. `tokens` is
-/// clamped to the effective burst and `last_refill_ns` keeps sub-token
-/// remainder so refill stays continuous rather than windowed.
+/// This compatibility API carries only whole unspent nanoseconds in the
+/// returned timestamp. Use RateLimitBucket.consume to retain exact credit
+/// across calls when the token period includes a fraction of a nanosecond.
 pub fn rate_limit_step(
     rate_per_second: u32,
     burst: u32,
@@ -453,49 +489,19 @@ pub fn rate_limit_step(
     last_refill_ns: i128,
     now_ns: i128,
 ) RateLimitDecision {
-    const capacity = effective_burst(rate_per_second, burst);
-    var available: u64 = @min(@as(u64, tokens), capacity);
-    var baseline = last_refill_ns;
-
-    if (now_ns <= baseline) {
-        baseline = now_ns;
-    } else if (available >= capacity) {
-        // A full bucket does not bank idle time.
-        baseline = now_ns;
-    } else if (rate_per_second != 0) {
-        // A baseline outside the i128 range refills completely.
-        const elapsed = std.math.sub(i128, now_ns, baseline) catch std.math.maxInt(i128);
-        const fill_ns: i128 = @as(i128, capacity) * std.time.ns_per_s;
-        if (elapsed >= fill_ns) {
-            available = capacity;
-            baseline = now_ns;
-        } else {
-            // Clamp before scaling so the baseline advance cannot overflow and
-            // a burst cannot over-refill past the missing tokens.
-            const missing = capacity - available;
-            const accrued_u128 = @min(
-                @as(u128, missing),
-                @as(u128, @intCast(elapsed)) * rate_per_second / std.time.ns_per_s,
-            );
-            const accrued: u64 = @intCast(accrued_u128);
-            baseline += @intCast(accrued_u128 * std.time.ns_per_s / rate_per_second);
-            available = @min(capacity, available + accrued);
-        }
-    }
-
-    if (available == 0) {
-        return .{
-            .allowed = false,
-            .tokens = 0,
-            .last_refill_ns = baseline,
-            .retry_after_seconds = retry_after_seconds(rate_per_second),
-        };
-    }
+    var bucket: RateLimitBucket = .{ .tokens = tokens, .last_refill_ns = last_refill_ns };
+    const allowed = bucket.consume(rate_per_second, burst, now_ns);
+    const baseline = if (rate_per_second != 0)
+        now_ns - bucket.fraction / rate_per_second
+    else if (tokens >= effective_burst(rate_per_second, burst))
+        now_ns
+    else
+        @min(last_refill_ns, now_ns);
     return .{
-        .allowed = true,
-        .tokens = @intCast(available - 1),
+        .allowed = allowed,
+        .tokens = bucket.tokens,
         .last_refill_ns = baseline,
-        .retry_after_seconds = 0,
+        .retry_after_seconds = if (allowed) 0 else retry_after_seconds(rate_per_second),
     };
 }
 
@@ -540,7 +546,9 @@ fn locate_bucket(buckets: []const RateLimitBucket, key: u64, probe_ready: bool) 
         if (bucket.key == key) {
             return .{ .index = index, .matched = true, .evicted = false };
         }
-        if (bucket.last_refill_ns < oldest_ns) {
+        if (bucket.last_refill_ns < oldest_ns or
+            (bucket.last_refill_ns == oldest_ns and index < oldest_index))
+        {
             oldest_ns = bucket.last_refill_ns;
             oldest_index = index;
         }
@@ -599,6 +607,10 @@ pub fn fnv1a_64(bytes: []const u8) u64 {
 }
 
 fn reject_limited(response: *Response, retry_after: u64) void {
+    response.append_header("X-RateLimit-Remaining", "0") catch {
+        fail_response(response);
+        return;
+    };
     if (retry_after != 0) {
         var buffer: [20]u8 = undefined;
         const value = std.fmt.bufPrint(&buffer, "{d}", .{retry_after}) catch {

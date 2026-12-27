@@ -35,6 +35,25 @@ from the package. Enable the native HTTP/2 gRPC profile with `-Dgrpc=true` and
 import `uz.grpc`. The gRPC option also enables the codec.
 [Protobuf contract](docs/proto.md) · [gRPC contract](docs/grpc.md) · [gRPC application guide](https://github.com/farbenbuilds/uWebZockets/wiki/grpc)
 
+Enable sealed-cookie sessions with `-Dsessions=true` and signed JWT
+verification with `-Djwt=true`. Either option can be used independently.
+Sessions accept up to 512 bytes. The optional `uz.sessions.json` codec
+encodes flat records with up to 16 fields. Add `-Dsql=true` for shared
+PostgreSQL revocation and idle refresh. `Claims.keep` retains registered JWT
+claims in caller buffers for deferred work. The [auth example](examples/auth_routes.zig)
+combines login, session-bound CSRF, logout, and bearer verification.
+[Build and provision the example](examples/readme_examples_test.md#https-authentication)
+[Sessions guide](https://github.com/farbenbuilds/uWebZockets/wiki/sessions) · [JWT and JWKS guide](https://github.com/farbenbuilds/uWebZockets/wiki/jwt)
+
+Run `zig build observability -Dtrace=true` and request `/items/greeting`,
+`/items/missing` and `/metrics` on `127.0.0.1:3000`. The
+[example](examples/observability.zig) emits JSON access logs on stdout and
+correlated spans on stderr. The scrape route is opt-in. Use
+`.with_observability(true)` on a protected listener to expose aggregated
+worker metrics. `-Dmetrics=false` removes the collector and still permits
+tracing. The optional HTTPS exporter uses the existing client.
+[Metrics and access logs](docs/metrics.md) · [Tracing and OTLP](docs/tracing.md)
+
 The optional SQLite backend additionally requires `-Dsqlite=true` and uses
 the documented SQL-ALLOC-001 exception for upstream C allocations. The SQL
 feature still has an open strict allocation gate for PostgreSQL TLS:
@@ -320,10 +339,14 @@ request path.
 ## Authentication, rate limiting, and shutdown
 
 `middleware.Auth` validates Basic and Bearer credentials with constant-time
-comparison; `middleware.RateLimit` charges caller-owned token buckets keyed by
-a custom function, a header your proxy sets, or a constant, and answers an
-empty bucket with `429 Too Many Requests` plus `Retry-After`. Both are
-allocation-free:
+comparison. `middleware.RateLimit` charges caller-owned token buckets keyed
+by a custom function, a header your trusted proxy sets, or a constant.
+An empty bucket returns `429 Too Many Requests` with `X-RateLimit-Remaining: 0`.
+A positive rate also sends `Retry-After`. A zero rate never refills.
+
+For an indexed limiter, keep one `RateLimitWorker` at a stable address
+per worker. Each worker has its own budget for the same key. Both handlers
+use caller-owned storage.
 
 ```zig
 var credentials = uz.middleware.auth(.{
@@ -332,25 +355,42 @@ var credentials = uz.middleware.auth(.{
 });
 _ = try app.use(&credentials, uz.middleware.Auth.handler);
 
-var buckets: [256]uz.middleware.RateLimitBucket = @splat(.{});
-var limiter = uz.middleware.rate_limit(init.io, .{
+var worker: uz.middleware.RateLimitWorker(256) = .{};
+try worker.init(init.io, .{
     .rate_per_second = 20,
     .burst = 40,
     .key_header = "x-api-key",
-}, &buckets);
-_ = try app.use(&limiter, uz.middleware.RateLimit.handler);
+});
+_ = try app.use(&worker.limiter, uz.middleware.RateLimit.handler);
 ```
 
-`try app.catch_shutdown_signals();` installs a process-wide SIGINT/SIGTERM
-watcher (Windows console control on Windows) that drains the server through the
-normal shutdown path; clusters use `Cluster.catch_shutdown_signals()`.
-[http](https://github.com/farbenbuilds/uWebZockets/wiki/http#middleware) and
-[api](https://github.com/farbenbuilds/uWebZockets/wiki/api#graceful-shutdown-signals) cover both.
+`middleware.rate_limit(io, options, buckets)` still accepts an existing
+bucket array, including one restored from a previous snapshot. For direct
+use, `RateLimitBucket.consume` keeps fractional credit in the 32-byte
+bucket. The older `rate_limit_step` interface carries whole nanoseconds.
+
+`try app.catch_shutdown_signals();` installs the process-wide SIGINT/SIGTERM
+watcher or Windows console handler. Clusters use `Cluster.catch_shutdown_signals()`.
+The running worker stops accepting, finishes the current HTTP/1.1 response,
+sends HTTP/2 GOAWAY and waits for WebSocket Close 1001 handshakes. The
+default TCP grace period is five seconds. Set `with_drain_grace_ms(ms)`
+on the builder, or use zero for immediate teardown. Cross-thread callers
+use `app.request_shutdown()`.
+
+On Linux, `try app.listen_systemd(init.environ_map);` takes over one to
+four listening TCP sockets. The service manager keeps its copies across
+worker exits. For a dedicated pair of processes, both can instead call
+`try app.listen_rolling("127.0.0.1", 3000);`. New flows go to the second
+listener as soon as it listens. Check that it serves requests before
+signaling the older process. Keep the pair separate from cluster listeners.
+See the [rolling example](examples/rolling_server.zig),
+[shutdown contract](docs/adr/0027-graceful-drain.md) and
+[API guide](https://github.com/farbenbuilds/uWebZockets/wiki/api#graceful-shutdown-signals).
 
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.5.5  ready in
+summary before the first accepting listener: `µWebZockets v2.10.0  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
@@ -383,9 +423,10 @@ try server.run();
 Every record carries an explicit direction (`data_in` or `data_out`) and a
 named event payload. `ServerConfig.enable_dev_log` defaults on; the default
 stderr sink stays quiet when stderr is not a terminal, and `false` silences
-every development-log write. `App.log_metrics` adds a snapshot of the
-bounded Prometheus registry, and `App.set_dev_log_file` redirects output from
-stderr. Every example shows the log when run in a terminal.
+every development-log write. `App.log_metrics` adds the worker's original
+counter slots, and `App.set_dev_log_file` redirects output from stderr.
+For asynchronous access records, disable the terminal log and register
+`uz.logging.service_hooks` as in the [observability example](examples/observability.zig).
 
 ## TLS without certificate files
 
@@ -461,6 +502,25 @@ because BoringSSL ships no default trust store). The full contract, including
 timeouts, capacities, and failure kinds, is in
 [client](https://github.com/farbenbuilds/uWebZockets/wiki/client).
 
+`Request.source` supplies a fixed-length body in chunks. A `FetchOptions.sink`
+consumes HTTP 200 response bytes as they arrive. Other statuses stay
+buffered. Set `total_timeout_ms` to bound the whole fetch, including connect.
+
+## S3-compatible object storage
+
+Enable `-Ds3=true` for [`uz.s3`](docs/s3.md). Register a worker-owned
+service with `try app.provide(uz.s3.hooks(&service))`. It supports signed
+HEAD, GET, PUT, delete, copy, paginated listing, multipart uploads and
+expiring GET and PUT URLs. This is a path-style client, not an AWS SDK.
+
+Each service accepts one logical operation at a time. Each attempt opens a
+new verified TLS connection to a pinned peer. Budget for handshake latency
+and BoringSSL allocations until client pooling is available. The
+[storage decision](docs/adr/0020-s3-worker-storage.md) records this limit.
+
+Run `sh scripts/test_minio.sh` with a local `minio` executable to try both
+examples against a disposable HTTPS store. No cloud credentials are needed.
+
 ## Examples
 
 | Step | Shows |
@@ -474,6 +534,7 @@ timeouts, capacities, and failure kinds, is in
 | `zig build chat_server` | WebSocket pub/sub with bounded topics |
 | `zig build rpc_server` | Typed JSON-RPC procedures |
 | `zig build http3_server` | HTTP/3 over QUIC with an in-memory certificate |
+| `zig build s3-examples -Ds3=true` | Local MinIO route and presigned PUT uploader |
 
 Every step appends `-Doptimize=safe` for production builds. Sources live
 in [`examples/`](examples/), with walkthroughs in
@@ -501,6 +562,7 @@ executing them.
 | [JSON-RPC](https://github.com/farbenbuilds/uWebZockets/wiki/json_rpc) | Typed procedures, batches, capacities |
 | [TLS](https://github.com/farbenbuilds/uWebZockets/wiki/tls) | Ephemeral and production credentials, worker-group TLS, ALPN, 0-RTT, mTLS |
 | [Client](https://github.com/farbenbuilds/uWebZockets/wiki/client) | Outbound HTTP/1.1 client over TCP and TLS |
+| [S3](docs/s3.md) | Worker-owned object storage, multipart uploads, presigning and retries |
 | [Deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) | Credentials, capacity sizing, hardening, shutdown, platforms |
 | [Roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) | What 1.7.0 closed and which boundaries are deliberate |
 | [Troubleshooting](https://github.com/farbenbuilds/uWebZockets/wiki/troubleshooting) | Rejections, TLS and client failures, cluster and signal issues |
@@ -521,7 +583,7 @@ in the repository so offline checkouts and gates retain the contract.
   runtime and sanitizer matrix and cross-compiles the ARM64 macOS test graph in
   branch and matching release-tag checks. Intel macOS cross-compiles on demand.
   Pull requests and matching release tags also run the
-  [native macOS suite](.github/workflows/macos.yml) on `macos-latest`.
+  [native macOS suite](.github/workflows/macos.yml) on `macos-latest` and `macos-15-intel`.
 - Native Windows coverage: `x86_64-windows-gnu` now has compile gates plus a
   `windows-2025` runtime job. The 1.9.0 accept and queued-close fixes are
   recorded in
