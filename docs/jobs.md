@@ -67,7 +67,8 @@ try app.provide(queue.hooks());
 
 If migrations run separately, omit the migration hook and `.migrations`.
 Startup waits for SQL and any registered migration barrier, then checks
-queue storage before reporting readiness or claiming work.
+the queue and schedule columns without scanning stored jobs. The startup
+deadline includes the database reply.
 
 For SQLite, run `uz.sql.migrate_sqlite.run` with `jobs.sqlite.migration(id)`
 in the application history. Reserve `jobs.sqlite.statement_count` contiguous
@@ -224,6 +225,9 @@ to stop services and drain the SQL pool. `Jobs.last_error` retains a bounded cat
 [Metrics](metrics.md) count admissions, claims, completions, failures, retries,
 dead letters and expired leases. Pool occupancy is local. Queue depth includes
 delayed rows. Oldest age measures time since the oldest queued row was
-created. [Tracing](tracing.md) records `job.enqueue` and `job.execute` without
+created. SQLite maintains `uwz_job_depth` through triggers in the writer's
+transaction. Preserve those triggers when maintaining the queue. PostgreSQL
+counts visible queued rows on each sample, so tune `sample_ms` for the backlog.
+[Tracing](tracing.md) records `job.enqueue` and `job.execute` without
 including the kind, payload, key or SQL parameters. The enqueue metric counts
 successful inserts even if a caller later rolls the transaction back.

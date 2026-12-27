@@ -37,3 +37,25 @@ CREATE INDEX uwz_jobs_claim ON uwz_jobs(run_at, id)
 CREATE INDEX uwz_jobs_expiry ON uwz_jobs(leased_until, id) WHERE state = 'leased';
 CREATE INDEX uwz_jobs_active_ticks ON uwz_jobs(schedule_name, scheduled_at)
     WHERE state IN ('queued','leased');
+CREATE INDEX uwz_jobs_age ON uwz_jobs(created_at) WHERE state = 'queued';
+
+-- SQLite already serializes writes. Keep the count in that transaction so
+-- a metrics poll cannot exhaust the VM budget scanning a large queue.
+CREATE TABLE uwz_job_depth (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    depth INTEGER NOT NULL CHECK (depth >= 0)
+) STRICT;
+INSERT INTO uwz_job_depth VALUES (1, 0);
+CREATE TRIGGER uwz_job_added AFTER INSERT ON uwz_jobs WHEN NEW.state = 'queued'
+BEGIN
+    UPDATE uwz_job_depth SET depth = depth + 1;
+END;
+CREATE TRIGGER uwz_job_removed AFTER DELETE ON uwz_jobs WHEN OLD.state = 'queued'
+BEGIN
+    UPDATE uwz_job_depth SET depth = depth - 1;
+END;
+CREATE TRIGGER uwz_job_moved AFTER UPDATE OF state ON uwz_jobs
+WHEN (OLD.state = 'queued') <> (NEW.state = 'queued')
+BEGIN
+    UPDATE uwz_job_depth SET depth = depth + CASE WHEN NEW.state = 'queued' THEN 1 ELSE -1 END;
+END;

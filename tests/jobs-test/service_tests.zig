@@ -227,6 +227,42 @@ const features = @import("module_options");
 const metrics = support.metrics;
 const trace = uz.trace;
 
+test "jobs: worker measures backlog age and counts expired final attempts under the SQLite budget" {
+    if (!features.metrics) return;
+    var registry: metrics.Registry = .{};
+    var handler: Recorder = .{ .mode = .pending };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{
+        .owner = 24,
+        .handlers = &handlers,
+        .recovery_ms = 20,
+        .sample_ms = 10,
+        .diagnostics = .{ .metrics = &registry },
+    });
+    defer app.deinit();
+    for (0..512) |_| try app.db.exec(worker.backlog, &.{});
+    app.db.max_vm_steps = 1000;
+    var snapshot: metrics.Registry = .{};
+    while (snapshot.jobs.queue.depth == 0) {
+        try app.step();
+        try testing.expectEqual(null, app.queue.last_error);
+        metrics.merge(&snapshot, &registry);
+    }
+    try testing.expectEqual(511, snapshot.jobs.queue.depth);
+    try testing.expect(snapshot.jobs.queue.oldest_age_ms > 0);
+    try testing.expectEqual(1, handler.calls);
+    try app.db.exec(worker.expire, &.{});
+    while (snapshot.jobs.events[@backingInt(metrics.JobEvent.lease_expired)] == 0) {
+        try app.step();
+        snapshot = .{};
+        metrics.merge(&snapshot, &registry);
+    }
+    try testing.expectEqual(1, snapshot.jobs.events[@backingInt(metrics.JobEvent.lease_expired)]);
+    try testing.expectEqual(1, snapshot.jobs.events[@backingInt(metrics.JobEvent.dead)]);
+    try app.drain(500);
+}
+
 fn entropy(_: ?*anyopaque, bytes: []u8) error{EntropyFailed}!void {
     @memset(bytes, 0x64);
 }

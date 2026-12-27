@@ -118,6 +118,12 @@ test "jobs: sqlite enqueue follows caller rollback and rejects detached work in 
     try fixture.db.exec(commit, &.{});
     try testing.expect(!(try fixture.submit(detached)).enqueued);
     try testing.expectEqual(1, (try fixture.submit(.stats)).stats.depth);
+    try fixture.db.exec(begin, &.{});
+    try fixture.db.exec(remove, &.{});
+    try fixture.db.exec(rollback, &.{});
+    try testing.expectEqual(1, (try fixture.submit(.stats)).stats.depth);
+    try fixture.db.exec(remove, &.{});
+    try testing.expectEqual(jobs.Stats{ .depth = 0, .oldest_age_ms = 0 }, (try fixture.submit(.stats)).stats);
 }
 
 test "jobs: sqlite preparation preserves caller slots and never opts into busy waits" {
@@ -400,6 +406,7 @@ test "jobs: sqlite bounded recovery fences expired attempts and dead letters at 
     const rest = jobs.max_concurrency - 1;
     const recovered = try fixture.submit(.{ .recover = jobs.max_concurrency });
     try testing.expectEqual(jobs.Recovery{ .expired = rest, .dead = rest }, recovered.recovered);
+    try testing.expectEqual(1, (try fixture.submit(.stats)).stats.depth);
     var rows = try fixture.db.query(states, &.{});
     defer rows.deinit();
     for (0..jobs.max_concurrency) |i| {
@@ -543,6 +550,7 @@ test "jobs: sqlite a delayed schedule head cannot starve unrelated work or its o
     const unrelated = jobs.Enqueue{ .kind = "independent", .run_at_ms = 999 };
     try testing.expect((try fixture.submit(.{ .enqueue_detached = unrelated })).enqueued);
     fixture.db.max_vm_steps = 1000;
+    try testing.expectEqual(514, (try fixture.submit(.stats)).stats.depth);
     try testing.expect(try fixture.claim(2, &job));
     try testing.expectEqualStrings("independent", job.kind());
     try testing.expect(!try fixture.claim(2, &job));

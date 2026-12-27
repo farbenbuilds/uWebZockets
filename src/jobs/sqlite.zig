@@ -343,11 +343,12 @@ const lease_guard = " WHERE id=?1 AND lease_owner=?2 AND attempts=?3 " ++
 // earliest ordinary job with one indexed head per schedule, in writer scope.
 const claim_candidates =
     "WITH ordinary AS (" ++
-    "SELECT id,run_at FROM uwz_jobs WHERE state='queued' AND schedule_name IS NULL " ++
+    "SELECT id,run_at FROM uwz_jobs INDEXED BY uwz_jobs_claim " ++
+    "WHERE state='queued' AND schedule_name IS NULL " ++
     "AND run_at<=" ++ now_ms ++ " ORDER BY run_at,id LIMIT 1), " ++
     "candidates AS (SELECT id,run_at FROM ordinary UNION ALL " ++
     "SELECT j.id,j.run_at FROM uwz_job_schedules s CROSS JOIN uwz_jobs j " ++
-    "WHERE j.id=(SELECT id FROM uwz_jobs WHERE schedule_name=s.name " ++
+    "WHERE j.id=(SELECT id FROM uwz_jobs INDEXED BY uwz_jobs_active_ticks WHERE schedule_name=s.name " ++
     "AND state IN ('queued','leased') ORDER BY scheduled_at LIMIT 1) " ++
     "AND j.state='queued' AND j.run_at<=" ++ now_ms ++ ") ";
 
@@ -361,8 +362,10 @@ fn source(statement: Statement) []const u8 {
             "(kind,payload,max_attempts,run_at,idempotency_key,created_at,updated_at) " ++
             "VALUES(?1,?2,?3,COALESCE(NULLIF(?4,0)," ++ now_ms ++ "),?5," ++
             now_ms ++ "," ++ now_ms ++ ") ON CONFLICT(idempotency_key) DO NOTHING",
-        .stats => "SELECT count(*),max(0,COALESCE(" ++ now_ms ++ "-min(created_at),0)) " ++
-            "FROM uwz_jobs WHERE state='queued'",
+        .stats => "SELECT depth,max(0,COALESCE(" ++ now_ms ++
+            "-(SELECT created_at FROM uwz_jobs INDEXED BY uwz_jobs_age " ++
+            "WHERE state='queued' ORDER BY created_at LIMIT 1),0)) " ++
+            "FROM uwz_job_depth WHERE id=1",
         .claim => claim_candidates ++ "UPDATE uwz_jobs SET state='leased',attempts=attempts+1,lease_owner=?1," ++
             "leased_until=" ++ now_ms ++ "+?2,updated_at=" ++ now_ms ++
             " WHERE id=(SELECT id FROM candidates ORDER BY run_at,id LIMIT 1) " ++

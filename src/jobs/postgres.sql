@@ -32,5 +32,6 @@ CREATE TABLE public.uwz_jobs (
 CREATE INDEX uwz_jobs_claim ON public.uwz_jobs (run_at, id)
     WHERE state = 'queued' AND schedule_name IS NULL;
 CREATE INDEX uwz_jobs_expiry ON public.uwz_jobs (leased_until, id) WHERE state = 'leased';
+CREATE INDEX uwz_jobs_age ON public.uwz_jobs (created_at) WHERE state = 'queued';
 CREATE INDEX uwz_jobs_overlap ON public.uwz_jobs (schedule_name, scheduled_at)
     WHERE schedule_name IS NOT NULL AND state IN ('queued', 'leased');
