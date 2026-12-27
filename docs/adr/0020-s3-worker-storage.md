@@ -52,6 +52,12 @@ handling is allocation-free.
 - `zig build s3-allocations -Ds3=true` inspects the standalone codec object
   for allocator references and limits its external dependencies. It cannot
   measure code inside the linked C functions.
+- A local Linux x86-64 probe counted calls to `malloc`, `calloc` and
+  `realloc` with the pinned BoringSSL build. Preparing a signed PUT and
+  presigning a GET made no observed allocations on the first call or in
+  1,000 more pairs. The probe detected `OPENSSL_malloc` and allocations
+  during `SSL_new` with an existing context. This measurement covers those
+  inputs and that build only.
 - The chained worker test exhausts the caller's fixed allocator before the
   first submission, checks cleared signature storage, and reuses the slot
   for four consecutive operations.

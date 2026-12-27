@@ -26,6 +26,10 @@ uses Semantic Versioning.
 
 - The client waits for the canceled deadline timer to drain before reusing
   a connection slot, including when a callback submits the next request.
+- An early success response cannot acknowledge an incomplete upload.
+  Interrupted S3 operations retain the validated status and request ID.
+- The HTTP client applies the same chunk extension and trailer limits
+  across read boundaries. Long timeouts no longer overflow Linux epoll waits.
 
 ### Security
 
