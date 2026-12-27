@@ -58,6 +58,11 @@ jobs:
       - name: Run optional authentication tests
         run: nix develop "path:." -c zig build test-unit -Dsessions=true -Djwt=true --summary all
 
+      - name: Run SQLite jobs without metrics
+        run: |
+          nix develop "path:." -c zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtest-filter=jobs --summary all
+          nix develop "path:." -c zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtrace=true -Dtest-filter=jobs --summary all
+
       - name: Run tracing with and without the metrics registry
         run: |
           nix develop "path:." -c zig build test-unit -Dtrace=true --summary all
@@ -197,6 +202,11 @@ jobs:
         run: |
           nix develop "path:." -c sh scripts/check_s3_feature_gates.sh
           nix develop "path:." -c sh scripts/check_package_paths.sh -Ds3=true
+
+      - name: Verify jobs feature gates and packaged migrations
+        run: |
+          nix develop "path:." -c sh scripts/check_jobs_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dsql=true -Djobs=true -Dsqlite=true
 
       - name: Compile a clean standalone Protobuf consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true

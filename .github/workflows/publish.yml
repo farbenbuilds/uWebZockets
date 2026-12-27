@@ -146,6 +146,11 @@ jobs:
       - name: Run optional authentication tests
         run: nix develop "path:." -c zig build test-unit -Dsessions=true -Djwt=true --summary all
 
+      - name: Verify PostgreSQL and SQLite jobs
+        run: |
+          nix develop "path:." -c sh scripts/test_sql.sh -Djobs=true -Dtrace=true -Dtest-filter=jobs --summary all
+          nix develop "path:." -c zig build jobs-examples jobs_sqlite jobs_scheduled -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false
+
       - name: Run tracing with and without the metrics registry
         run: |
           nix develop "path:." -c zig build test-unit -Dtrace=true --summary all
@@ -227,6 +232,12 @@ jobs:
         run: |
           nix develop "path:." -c sh scripts/check_s3_feature_gates.sh
           nix develop "path:." -c sh scripts/check_package_paths.sh -Ds3=true
+
+      - name: Verify optional jobs consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: |
+          nix develop "path:." -c sh scripts/check_jobs_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dsql=true -Djobs=true -Dsqlite=true
 
   release:
     name: Create GitHub release

@@ -86,3 +86,7 @@ jobs:
       - name: Run S3 tests on IOCP
         shell: pwsh
         run: zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3 --summary all --test-timeout 120s
+
+      - name: Run SQLite jobs on IOCP
+        shell: pwsh
+        run: zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dtrace=true -Dtest-filter=jobs --summary all --test-timeout 120s
