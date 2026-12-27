@@ -35,7 +35,11 @@ probe()
             exit 1
         fi
     done
-    UWZ_PACKAGE_CONSUMER_S3=1 "$binary"
+    export UWZ_PACKAGE_CONSUMER_S3=1
+    case ${UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER:-} in
+        ''|*'*'*) "$binary" ;;
+        *) "$UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER" --library-path "$UWEBZOCKETS_RUNTIME_LIBRARY_PATH" "$binary" ;;
+    esac
     printf '%s\n' "Consumer $cohort passed with S3 symbols=$actual"
 )
 

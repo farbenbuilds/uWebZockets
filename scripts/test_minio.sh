@@ -95,8 +95,13 @@ export UWZ_MINIO_ACCESS_KEY="$UWZ_MINIO_TEST_USER" UWZ_MINIO_SECRET_KEY="$UWZ_MI
 export UWZ_MINIO_REGION=us-east-1 UWZ_MINIO_BUCKET=uwz-integration UWZ_MINIO_KEY=example.txt
 unset UWZ_MINIO_SESSION_TOKEN
 export UWZ_HTTP_PORT=$((32000 + seed % 12000))
-"$directory/examples/bin/s3_presigned_upload" >"$directory/upload.log" 2>&1
-"$directory/examples/bin/s3_minio" >"$directory/route.log" 2>&1 &
+# Keep the actual HTTP server PID when starting through the Nix loader.
+case ${UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER:-} in
+    ''|*'*'*) set -- ;;
+    *) set -- "$UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER" --library-path "$UWEBZOCKETS_RUNTIME_LIBRARY_PATH" ;;
+esac
+"$@" "$directory/examples/bin/s3_presigned_upload" >"$directory/upload.log" 2>&1
+"$@" "$directory/examples/bin/s3_minio" >"$directory/route.log" 2>&1 &
 app_pid=$!
 curl -q --noproxy '*' --fail --silent --show-error --max-time 5 --retry 5 --retry-connrefused \
     --retry-delay 1 --dump-header "$directory/headers" --output "$directory/body" \
