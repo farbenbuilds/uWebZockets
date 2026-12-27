@@ -4,7 +4,7 @@ const std = @import("std");
 const xev = @import("xev");
 const modules = @import("../modules/service.zig");
 const Loop = @import("../core/loop.zig").Loop;
-const Scheduler = @import("../core/timer.zig").Scheduler;
+const timers = @import("../core/timer.zig");
 const TimerNode = @import("../core/timer_wheel.zig").TimerNode;
 const tls = @import("../crypto/tls_client.zig");
 const client = @import("../client/client.zig");
@@ -59,8 +59,9 @@ pub const S3 = struct {
     tls_context: ?tls.ClientContext = null,
     loop: *xev.Loop = undefined,
     io: std.Io = undefined,
-    scheduler: *Scheduler = undefined,
+    scheduler: *timers.Scheduler = undefined,
     timer: TimerNode = .{},
+    retry_waiter: timers.FailureWaiter = .{},
     pending: ?Pending = null,
     stopping: bool = false,
 };
@@ -135,6 +136,7 @@ pub fn cancel(service: *S3) bool {
     if (service.connection.is_active()) {
         service.connection.cancel();
     } else {
+        _ = service.scheduler.unwatch_failure(&service.retry_waiter);
         _ = service.scheduler.cancel(&service.timer);
         finish(service, .{ .outcome = .{ .failure = error.Canceled } });
     }
@@ -268,17 +270,31 @@ fn on_released(context: *anyopaque, _: *client.ClientConnection) void {
         return finish(service, pending.result);
     }
     if (!policy.may_retry(pending.input, pending.result.outcome.failure, pending.consumed)) return finish(service, pending.result);
-    if (service.scheduler.failed or service.scheduler.stopping) return finish(service, pending.result);
+    if (service.scheduler.stopping) return finish(service, pending.result);
     var random: u32 = undefined;
     service.io.random(std.mem.asBytes(&random));
     const delay = policy.retry_delay_ms(service.config.retry, pending.attempts, pending.retry_ms, random, remaining) orelse
         return finish(service, pending.result);
+    if (!service.scheduler.watch_failure(&service.retry_waiter, on_driver_failure, service)) {
+        return finish(service, pending.result);
+    }
     service.scheduler.schedule_after(&service.timer, delay, on_retry, service);
+}
+
+/// The driver detached its waiter. Remove the parked node before the callback
+/// can submit another operation using the same storage.
+fn on_driver_failure(context: *anyopaque) void {
+    const service: *S3 = @ptrCast(@alignCast(context));
+    _ = service.scheduler.cancel(&service.timer);
+    const pending = &service.pending.?;
+    if (remaining_ms(service) == 0) pending.result.outcome = .{ .failure = error.DeadlineExceeded };
+    finish(service, pending.result);
 }
 
 /// Re-sign on every attempt, including waits that cross UTC midnight.
 fn on_retry(context: *anyopaque) void {
     const service: *S3 = @ptrCast(@alignCast(context));
+    _ = service.scheduler.unwatch_failure(&service.retry_waiter);
     const pending = &service.pending.?;
     if (remaining_ms(service) == 0) return finish(service, .{ .outcome = .{ .failure = error.DeadlineExceeded } });
     const wire = request.prepare(&service.signed, service.config, pending.input, clock.unix_ns(service.io) / std.time.ns_per_s) catch

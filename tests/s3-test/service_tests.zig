@@ -441,6 +441,39 @@ test "s3: worker cancels a parked retry without opening another socket" {
     try testing.expect(worker.scheduler.wheel.next_deadline() == null);
 }
 
+test "s3: worker releases a parked retry when its scheduler fails" {
+    const busy = "HTTP/1.1 503 Busy\r\nRetry-After: 4\r\nContent-Length: 0\r\nx-amz-request-id: busy-2\r\n\r\n";
+    for ([_]bool{ false, true }) |expired| {
+        var harness: Harness = .{};
+        try start(&harness, &.{ busy, ok }, .{});
+        defer stop(&harness);
+        const worker = &harness.worker;
+        // Inject the driver's terminal callback without arming a second real tick.
+        worker.scheduler.loop = null;
+        var output: runner.Capture = .{};
+        try s3.submit(&worker.service, head, .{ .context = &output, .callback = runner.capture });
+        while (worker.service.connection.is_active()) try worker.loop.xev_loop.run(.once);
+        try testing.expectEqual(0, output.calls);
+        try testing.expect(worker.scheduler.wheel.next_deadline() != null);
+        if (expired) worker.service.pending.?.deadline_ms = 0;
+        worker.scheduler.record_tick_error(error.Unexpected);
+        try testing.expectEqual(1, output.calls);
+        const expected: s3.Failure = if (expired) error.DeadlineExceeded else error.ServiceUnavailable;
+        try testing.expectEqual(expected, output.result.outcome.failure);
+        try testing.expectEqual(1, output.result.attempts);
+        try testing.expectEqual(503, output.result.status);
+        try testing.expectEqualStrings("busy-2", output.result.request_id);
+        try testing.expect(worker.scheduler.wheel.next_deadline() == null);
+        try testing.expect(!s3.cancel(&worker.service));
+        worker.scheduler.record_tick_error(error.Unexpected);
+        try testing.expectEqual(1, output.calls);
+        const next = try runner.run(worker, head, &output);
+        try testing.expect(next.outcome == .object);
+        worker.modules.stop(&worker.context);
+        try testing.expectEqual(1, output.calls);
+    }
+}
+
 const Chain = struct {
     service: *s3.S3,
     received: u8 = 0,
