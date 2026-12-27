@@ -1,6 +1,8 @@
 const std = @import("std");
 const async_response = @import("async_response.zig");
 const response_fields = @import("response_fields.zig");
+const sse_module = @import("sse.zig");
+const Request = @import("request.zig").Request;
 const is_tchar = response_fields.is_tchar;
 const tcp = @import("../core/tcp.zig");
 const tcp_file = @import("../core/tcp_file.zig");
@@ -8,6 +10,7 @@ const streams = @import("streams.zig");
 const cookie_module = @import("cookie.zig");
 const http_status = @import("status.zig");
 const dev_log = @import("../observability/dev_log.zig");
+const observe = @import("../observability/http.zig");
 const CompressionPool = @import("compression_pool.zig").Pool;
 const TcpConnection = tcp.TcpConnection;
 
@@ -129,6 +132,8 @@ pub const Http2Target = struct {
     stream_file_fn: ?Http2FileBeginFn = null,
     /// Optional per-worker gzip pool for `Response.end_gzip`.
     compression_pool: ?*CompressionPool = null,
+    /// Set by TCP-owned HTTP/2 targets that can arm persistent SSE sessions.
+    sse_connection: ?*TcpConnection = null,
 };
 
 /// Active transport receiving response bytes.
@@ -175,6 +180,53 @@ fn log_http_request(conn: *TcpConnection, status: u16) void {
     });
 }
 
+/// Commit the complete head atomically, including the shutdown directive on
+/// fixed, chunked and file responses that have yet to send their fields.
+pub fn write_http1_parts(
+    conn: *TcpConnection,
+    framing: []const u8,
+    pending: []const u8,
+    headers: []const u8,
+    body: []const u8,
+) !void {
+    if (!conn.draining) return tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n", body });
+    if (conn.closing or conn.close_when_drained) return error.ConnectionClosed;
+    var parts = response_fields.ResponseParts{
+        .current = framing,
+        .pending = pending,
+        .headers = headers,
+        .body = body,
+        .draining = true,
+    };
+    const length = try parts.measure(conn.write_queue.len);
+    if (conn.ssl != null) return write_closing_tls(conn, &parts, length);
+
+    try tcp_file.preflight_plain_write(conn, length);
+    const tail = (conn.write_head + conn.write_len) % conn.write_queue.len;
+    const first = @min(length, conn.write_queue.len - tail);
+    parts.fill(conn.write_queue[tail..][0..first]);
+    parts.fill(conn.write_queue[0 .. length - first]);
+    tcp_file.commit_plain_write(conn, length);
+}
+
+// Keep the record scratch off the ordinary response path. Coalescing makes
+// admission depend on the filtered bytes even for many short fields.
+noinline fn write_closing_tls(
+    conn: *TcpConnection,
+    parts: *response_fields.ResponseParts,
+    length: usize,
+) !void {
+    var record: [tcp.tls_plaintext_record_capacity]u8 = undefined;
+    try conn.preflight_tls_write(length, @divCeil(length, record.len));
+    var remaining = length;
+    while (remaining != 0) {
+        const chunk = record[0..@min(record.len, remaining)];
+        parts.fill(chunk);
+        try conn.write_preflighted_tls_parts(&.{chunk}, .standard);
+        remaining -= chunk.len;
+    }
+}
+
 /// Renders a prevalidated async response directly into an empty plaintext ring.
 pub fn write_http1_rendered(
     conn: *TcpConnection,
@@ -193,9 +245,11 @@ pub fn write_http1_rendered(
     // against the first body byte so the rendered body never moves.
     var framing_buffer: [128]u8 = undefined;
     const largest_head = try http_status.format_http1_framing(&framing_buffer, status, std.math.maxInt(usize));
-    const framing_space = largest_head.len + "\r\n".len;
-    if (framing_space > conn.write_queue.len or headers.len > conn.write_queue.len - framing_space) return error.WouldBlock;
-    const body_start = framing_space + headers.len;
+    if (largest_head.len > conn.write_queue.len) return error.WouldBlock;
+    var fields = response_fields.ResponseParts{ .headers = headers, .draining = conn.draining };
+    const fields_len = try fields.measure(conn.write_queue.len - largest_head.len);
+    const body_start = largest_head.len + fields_len;
+    fields.fill(conn.write_queue[largest_head.len..body_start]);
     const body_length = length: {
         if (conn.suppress_response_body) {
             var discard_buffer: [64]u8 = undefined;
@@ -209,17 +263,18 @@ pub fn write_http1_rendered(
     };
 
     const framing = try http_status.format_http1_framing(&framing_buffer, status, body_length);
-    const header_start = body_start - (framing.len + headers.len + "\r\n".len);
+    const header_start = body_start - (framing.len + fields_len);
     const head_length = body_start - header_start;
     @memcpy(conn.write_queue[header_start..][0..framing.len], framing);
-    @memcpy(conn.write_queue[header_start + framing.len ..][0..headers.len], headers);
-    @memcpy(conn.write_queue[body_start - "\r\n".len .. body_start], "\r\n");
     conn.write_head = header_start;
-    conn.write_len = head_length + if (conn.suppress_response_body) 0 else body_length;
+    const sent_length = if (conn.suppress_response_body) 0 else body_length;
+    conn.set_write_len(head_length + sent_length);
+    observe.sent(&conn.req, sent_length);
+    observe.finish(&conn.req, code, conn.peer_ip());
     if (conn.write_batch_depth == 0) tcp_file.flush_batched(conn);
     if (conn.write_len >= conn.write_queue.len / 2) conn.was_backpressured = true;
     log_http_request(conn, code);
-    if (headers_have_token(headers, "Connection", "close")) tcp.close_after_flush(conn);
+    if (conn.draining or headers_have_token(headers, "Connection", "close")) tcp.close_after_flush(conn);
 }
 
 /// Transport-neutral synchronous response writer.
@@ -228,6 +283,9 @@ pub const Response = struct {
 
     target: ConnectionTarget,
     state: ResponseState = .idle,
+    // Persistent SSE owns terminal framing even if it closes inside the route.
+    sse_started: bool = false,
+    sse_pool: ?*sse_module.Pool = null,
     close_after_end: bool = false,
     stream_framing: StreamFraming = .chunked,
     pending_headers: [pending_header_capacity]u8 = undefined,
@@ -302,13 +360,12 @@ pub const Response = struct {
 
                 // Write the head as scatter parts so header size is bounded by
                 // the write ring, not by a fixed concatenation buffer.
-                if (conn.suppress_response_body or status_forbids_body(code)) {
-                    try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n" });
-                } else {
-                    try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n", body });
-                }
+                const payload = if (conn.suppress_response_body or status_forbids_body(code)) "" else body;
+                try write_http1_parts(conn, framing, pending, headers, payload);
+                if (payload.len != 0) observe.sent(&conn.req, payload.len);
+                observe.finish(&conn.req, code, conn.peer_ip());
                 log_http_request(conn, code);
-                if (close_requested) tcp.close_after_flush(conn);
+                if (conn.draining or close_requested) tcp.close_after_flush(conn);
             },
             .http3 => |target| {
                 var combined_buffer: [pending_header_capacity * 2]u8 = undefined;
@@ -393,7 +450,7 @@ pub const Response = struct {
                     file,
                     offset,
                     length,
-                    close_requested,
+                    conn.draining or close_requested,
                 );
                 log_http_request(conn, code);
             },
@@ -423,7 +480,7 @@ pub const Response = struct {
                 const pending = self.pending_headers[0..self.pending_header_length];
                 const close_requested = headers_have_token(pending, "Connection", "close") or
                     headers_have_token(headers, "Connection", "close");
-                try conn.begin_buffered_file_response(status, pending, headers, source, close_requested);
+                try conn.begin_buffered_file_response(status, pending, headers, source, conn.draining or close_requested);
                 log_http_request(conn, code);
             },
             .http2 => |target| {
@@ -457,13 +514,14 @@ pub const Response = struct {
         switch (self.target) {
             .tcp => |conn| {
                 const pending = self.pending_headers[0..self.pending_header_length];
-                self.close_after_end = headers_have_token(pending, "Connection", "close") or
+                self.close_after_end = conn.draining or headers_have_token(pending, "Connection", "close") or
                     headers_have_token(headers, "Connection", "close");
                 if (conn.suppress_response_body) return error.BodyNotAllowed;
 
                 var framing_buffer: [128]u8 = undefined;
                 const framing = try http_status.format_http1_chunked_framing(&framing_buffer, status);
-                try tcp_file.write_data_parts(conn, &.{ framing, pending, headers, "\r\n" });
+                try write_http1_parts(conn, framing, pending, headers, "");
+                conn.req.observation.status = code;
                 log_http_request(conn, code);
             },
             .http3 => |target| {
@@ -538,7 +596,10 @@ pub const Response = struct {
         switch (self.target) {
             .tcp => |conn| switch (self.stream_framing) {
                 .chunked => try @import("chunked.zig").send_chunk(conn, chunk),
-                .fixed_length => try tcp_file.write_data_parts(conn, &.{chunk}),
+                .fixed_length => {
+                    try tcp_file.write_data_parts(conn, &.{chunk});
+                    observe.sent(&conn.req, chunk.len);
+                },
             },
             .http3 => |target| try target.write_fn(target.context, chunk),
             .http2 => |target| try target.write_fn(target.context, target.stream_id, chunk),
@@ -556,6 +617,7 @@ pub const Response = struct {
                     // Keep pipelined heads out until the known-length tail drains.
                     .fixed_length => if (conn.write_len != 0) return error.WouldBlock,
                 }
+                observe.finish(&conn.req, conn.req.observation.status, conn.peer_ip());
                 if (self.close_after_end) tcp.close_after_flush(conn);
             },
             .http3 => |target| try target.finish_fn(target.context),
@@ -657,6 +719,67 @@ pub const Response = struct {
             "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\n",
         );
         return .{ .response = self };
+    }
+
+    /// Opens a worker-local HTTP/1.1 or HTTP/2 event stream that outlives the handler.
+    /// The request is borrowed for cursor lookup only. Feed and resync context
+    /// must belong to the worker. An unknown cursor requires a resync callback.
+    pub fn begin_sse(self: *Response, request: *const Request, options: sse_module.Options) !sse_module.Session {
+        if (self.state != .idle) return error.ResponseAlreadyStarted;
+        if (!self.request_body_complete) return error.BodyNotComplete;
+        if (std.mem.eql(u8, request.method, "HEAD") or std.mem.eql(u8, request.method, "CONNECT")) {
+            return error.BodyNotAllowed;
+        }
+
+        const connection = switch (self.target) {
+            .tcp => |conn| conn,
+            .http2 => |target| target.sse_connection orelse return error.SseUnsupported,
+            .http3 => return error.SseUnsupported,
+        };
+        var route_options = options;
+        const stream_id = switch (self.target) {
+            .tcp => blk: {
+                const capacity = connection.sse_http1_record_capacity();
+                route_options.max_record_bytes = @min(options.max_record_bytes orelse capacity, capacity);
+                break :blk 0;
+            },
+            .http2 => |target| target.stream_id,
+            .http3 => return error.SseUnsupported,
+        };
+        const pool = self.sse_pool orelse return error.SseDisabled;
+
+        const raw_cursor = request.get_header("last-event-id");
+        var cursor: ?[]const u8 = null;
+        if (raw_cursor) |id| {
+            if (request.count_headers("last-event-id") != 1 or !sse_module.valid_event_id(id)) {
+                return error.InvalidLastEventId;
+            }
+            if (id.len != 0) cursor = id;
+        }
+
+        const session = try pool.acquire(route_options);
+        errdefer session.release();
+        try prepare_sse(session, cursor, route_options);
+        try self.begin_stream(
+            "200 OK",
+            "Content-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\n",
+            session.slot,
+            TcpConnection.produce_sse,
+        );
+        self.sse_started = true;
+        if (!session.is_active()) return error.SseSessionClosed;
+        session.slot.activate(connection.sse_binding(stream_id));
+        return session;
+    }
+
+    fn prepare_sse(session: sse_module.Session, cursor: ?[]const u8, options: sse_module.Options) !void {
+        if (options.feed) |feed| {
+            if (try feed.prepare(session, cursor)) return;
+        }
+        const id = cursor orelse return;
+        const resync = options.on_resync orelse return error.UnknownEventId;
+        try resync(options.resync_context, id);
+        if (options.feed) |feed| _ = try feed.prepare(session, null);
     }
 
     /// Sends a 200 OK plain text response (Web Standards Response.text).

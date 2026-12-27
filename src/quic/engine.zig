@@ -4,6 +4,8 @@ const pool = @import("../core/pool.zig");
 const Router = @import("../router/radix.zig").Router;
 const api = @import("lsquic_api.zig");
 const stream = @import("stream.zig");
+const metrics = @import("../observability/metrics.zig");
+const metrics_enabled = @import("module_options").metrics;
 const backend = @import("webtransport/backend.zig");
 const runtime = @import("webtransport/runtime.zig");
 const wt_binding = @import("webtransport/binding.zig");
@@ -769,6 +771,11 @@ pub fn quic_engine(
             self.callback_depth += 1;
             defer self.leave_callback();
 
+            if (metrics_enabled) {
+                if (self.worker_metrics()) |registry| {
+                    metrics.add(registry, .bytes_received, data.len);
+                }
+            }
             const peer_address = api.Sockaddr.init(peer);
             const result = c.lsquic_engine_packet_in(
                 engine,
@@ -1395,6 +1402,13 @@ pub fn quic_engine(
                 header_extra_names,
                 header_extra_values,
             );
+            if (self.router.observer) |observer| {
+                if (observer.access_log != null) {
+                    if (connection.native) |native| {
+                        quic_stream.peer_address = api.peer_address(native);
+                    }
+                }
+            }
             var info: backend.StreamInfo = .{};
             switch (backend.read_stream(lsquic_stream, &info)) {
                 .ok => std.debug.assert(context.state.classify(info)),
@@ -1425,6 +1439,9 @@ pub fn quic_engine(
                 return null;
             };
             self.active_connections += 1;
+            if (metrics_enabled) {
+                if (self.worker_metrics()) |registry| metrics.add(registry, .quic_connections, 1);
+            }
             self.cache_peer(slot);
             return @ptrCast(slot);
         }
@@ -2277,13 +2294,24 @@ pub fn quic_engine(
             header_set.release();
         }
 
+        fn worker_metrics(self: *const Self) ?*metrics.Registry {
+            const observer = self.router.observer orelse return null;
+            return observer.registry;
+        }
+
         fn packets_out(
             context: ?*anyopaque,
             specs: [*c]const c.lsquic_out_spec,
             count: c_uint,
         ) callconv(.c) c_int {
             const self: *Self = @ptrCast(@alignCast(context orelse return -1));
-            return api.send_packets(self.udp_fd, specs, count);
+            const sent = api.send_packets(self.udp_fd, specs, count);
+            if (metrics_enabled and sent > 0) {
+                if (self.worker_metrics()) |registry| {
+                    metrics.add(registry, .bytes_sent, api.sent_packet_bytes(specs, sent));
+                }
+            }
+            return sent;
         }
 
         fn get_ssl_context(

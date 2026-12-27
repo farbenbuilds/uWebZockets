@@ -69,12 +69,45 @@ pub inline fn is_kqueue() bool {
     return std.mem.eql(u8, @tagName(api.backend), "kqueue");
 }
 
+/// Linux epoll accepts on the event-loop thread. io_uring submits the accept.
+pub inline fn linux_listener_needs_nonblocking() bool {
+    return api.backend == .epoll;
+}
+
+/// Run a nonblocking TCP close on the owning loop. Otherwise a peer can
+/// observe FIN and reconnect before epoll collects the thread-pool result.
+pub fn order_tcp_close(completion: *Completion) void {
+    if (comptime !api.dynamic or !@hasField(Backend, "epoll")) return;
+    if (api.backend != .epoll) return;
+
+    // The pinned epoll backend queues close behind the socket's cancels.
+    // Submission runs both close and its callback before polling accepts.
+    const pending = &completion.value.epoll;
+    std.debug.assert(pending.flags.state == .adding);
+    const linux = std.os.linux;
+    var linger: linux.linger = undefined;
+    var size: linux.socklen_t = @sizeOf(linux.linger);
+    const fd = pending.op.close.fd;
+    const result = linux.getsockopt(fd, linux.SOL.SOCKET, linux.SO.LINGER, @ptrCast(&linger), &size);
+    // Inherited sockets may have a blocking linger policy. If the query
+    // fails, keep the backend's worker-thread default.
+    if (linux.errno(result) != .SUCCESS or size != @sizeOf(linux.linger)) return;
+    if (linger.onoff != 0 and linger.linger != 0) return;
+    pending.flags.threadpool = false;
+}
+
 /// Reports whether canceling an armed fd completion abandons that completion's
 /// callback. epoll removes the registration without invoking it; the close
 /// callback must clear the flags such a completion would otherwise clear.
 /// kqueue and io_uring deliver a Canceled callback once the target is active.
 pub inline fn cancel_abandons_target() bool {
     return std.mem.eql(u8, @tagName(api.backend), "epoll");
+}
+
+/// A cancel queued in the current epoll batch unregisters the fd next tick.
+/// A ready callback in this batch must leave its registration intact.
+pub inline fn cancel_owns_registration(pending: bool) bool {
+    return pending and cancel_abandons_target();
 }
 
 /// Reports whether a close path must flush queued completions before canceling.
@@ -229,6 +262,15 @@ fn cancel_dynamic(
                         raw_completion: *BackendApi.Completion,
                         result: BackendApi.Result,
                     ) BackendApi.CallbackAction {
+                        if (comptime std.mem.eql(u8, @tagName(tag), "epoll")) {
+                            // The pinned backend closes its duplicate on normal
+                            // disarm, but cancellation only unregisters it.
+                            const target = raw_completion.op.cancel.c;
+                            const canceled = if (result.cancel) |_| true else |_| false;
+                            if (canceled and target.flags.dup) {
+                                _ = std.os.linux.close(target.flags.dup_fd);
+                            }
+                        }
                         const typed_loop: *Loop = @fieldParentPtr(
                             "backend",
                             @as(*Loop.Union, @fieldParentPtr(@tagName(tag), raw_loop)),

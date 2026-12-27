@@ -10,6 +10,12 @@ checkouts need:
   build/vendor agents.
 - [Protobuf](proto.md) records the standalone codec's schema and storage contracts.
 - [gRPC](grpc.md) records the native HTTP/2 profile and supported call modes.
+- [Metrics](metrics.md) specifies scrape formats, worker aggregation, warning
+  thresholds and access log ownership.
+- [Tracing](tracing.md) specifies context propagation, span bounds and OTLP
+  delivery. [ADR 0026](adr/0026-observability.md) records the ownership choices.
+- [ADR 0027](adr/0027-graceful-drain.md) defines worker drain deadlines,
+  protocol shutdown and Linux listener ownership.
 
 Narrative guides, protocol descriptions, deployment instructions, and
 operational runbooks live in the GitHub wiki:

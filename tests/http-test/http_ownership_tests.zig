@@ -219,6 +219,120 @@ test "http ownership: direct render writes into the ring and commits complete fr
     try std.testing.expectEqualStrings(expected[0 .. expected.len - body.len], queue[conn.write_head..][0..conn.write_len]);
 }
 
+const alternating_headers = support.repeat_fixture("X: y\r\nKeep-Alive: timeout=1\r\n", 128);
+const closing_fields = support.repeat_fixture("X: y\r\n", 128) ++ "Connection: close\r\n\r\n";
+
+test "http ownership: draining reserves only retained fields and body before wrapping" {
+    const body = support.repeat_fixture("b", 3200);
+    const expected = "HTTP/1.1 200 OK\r\nContent-Length: 3200\r\nX-First: 1\r\n" ++
+        closing_fields ++ body;
+    var queue: [4096]u8 = undefined;
+    var conn = support.tcp.TcpConnection{
+        .socket = undefined,
+        .write_queue = queue[0 .. expected.len - 1],
+        .write_batch_depth = 1,
+        .draining = true,
+    };
+    var output = response.Response{ .target = .{ .tcp = &conn } };
+    try output.append_header("Connection", "keep-alive");
+    try output.append_header("X-First", "1");
+    try std.testing.expectError(error.WouldBlock, output.end_with_headers(
+        "200 OK",
+        alternating_headers,
+        body,
+    ));
+    try std.testing.expectEqual(0, conn.write_len);
+    try std.testing.expect(!output.is_started());
+    try std.testing.expect(!conn.close_when_drained);
+
+    conn.write_queue = &queue;
+    conn.write_head = queue.len - 7;
+    conn.set_write_len(3);
+    @memcpy(queue[conn.write_head..][0..3], "old");
+    try output.end_with_headers("200 OK", alternating_headers, body);
+    try std.testing.expectEqual(expected.len + 3, conn.write_len);
+    try std.testing.expectEqualStrings("oldHTTP", queue[conn.write_head..]);
+    try std.testing.expectEqualStrings(expected[4..], queue[0 .. conn.write_len - 7]);
+    try std.testing.expect(conn.close_when_drained);
+}
+
+test "http ownership: draining preserves alternating fields on chunked responses" {
+    var queue: [4096]u8 = undefined;
+    var conn = support.tcp.TcpConnection{
+        .socket = undefined,
+        .write_queue = &queue,
+        .write_batch_depth = 1,
+        .draining = true,
+    };
+    var output = response.Response{ .target = .{ .tcp = &conn } };
+    try output.begin_chunked("200 OK", alternating_headers);
+    try output.end_chunks();
+    try std.testing.expectEqualStrings(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" ++ closing_fields ++ "0\r\n\r\n",
+        queue[0..conn.write_len],
+    );
+
+    try std.testing.expect(conn.close_when_drained);
+}
+
+test "http ownership: draining preserves alternating fields during direct rendering" {
+    var queue: [4096]u8 = undefined;
+    var conn = support.tcp.TcpConnection{
+        .socket = undefined,
+        .write_queue = &queue,
+        .write_batch_depth = 1,
+        .draining = true,
+    };
+    var body: []const u8 = "body";
+    try response.write_http1_rendered(
+        &conn,
+        "200 OK",
+        alternating_headers,
+        @ptrCast(&body),
+        RenderCapture.render,
+    );
+    try std.testing.expectEqualStrings(
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n" ++ closing_fields ++ "body",
+        queue[conn.write_head..][0..conn.write_len],
+    );
+    try std.testing.expect(conn.close_when_drained);
+}
+
+test "http ownership: draining keeps the file with the caller until the head fits" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "asset", .{});
+    var caller_owns = true;
+    defer if (caller_owns) file.close(std.testing.io);
+    var buffer: [16]u8 = undefined;
+    const source = response.FileSource{
+        .io = std.testing.io,
+        .file = file,
+        .buffer = &buffer,
+        .offset = 0,
+        .length = 0,
+    };
+    const expected = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n" ++ closing_fields;
+    var queue: [expected.len]u8 = undefined;
+    var conn = support.tcp.TcpConnection{
+        .socket = undefined,
+        .write_queue = queue[0 .. expected.len - 1],
+        .write_batch_depth = 1,
+        .draining = true,
+    };
+    var output = response.Response{ .target = .{ .tcp = &conn } };
+    const result = output.stream_file("200 OK", alternating_headers, source);
+    caller_owns = std.meta.isError(result);
+    try std.testing.expectError(error.WouldBlock, result);
+    try std.testing.expectEqual(0, conn.write_len);
+    try std.testing.expect(!output.is_started());
+    conn.write_queue = &queue;
+    try output.stream_file("200 OK", alternating_headers, source);
+    caller_owns = false;
+    try std.testing.expectEqualStrings(expected, queue[0..conn.write_len]);
+    try std.testing.expect(conn.close_when_drained);
+}
+
 test "http ownership: HEAD direct render counts a body larger than the ring" {
     var queue: [128]u8 = undefined;
     var conn = support.tcp.TcpConnection{

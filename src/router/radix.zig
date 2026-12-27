@@ -195,6 +195,8 @@ const all_method_mask: u16 = ((@as(u16, 1) << method_count) - 1) &
 pub const RouteMatch = struct {
     /// Borrowed request path used for this lookup.
     path: []const u8,
+    /// Matched literal or registered pattern, with captures left unexpanded.
+    template: []const u8,
     /// Selected callback for the requested method, when registered.
     handler: ?RouteHandler,
     /// Legacy synchronous callback when `handler` is synchronous.
@@ -591,6 +593,10 @@ pub const DefaultBundle = Bundle(default_capacities);
 
 /// Allocation-free radix router over caller-provided storage.
 pub const Router = struct {
+    /// The worker owns this binding for the entire listener lifetime.
+    observer: ?*const @import("../observability/http.zig").Worker = null,
+    /// Shared worker resource bound when the TCP listener is armed.
+    sse_pool: ?*@import("../http/sse.zig").Pool = null,
     route_storage: []u8 = &.{},
     /// Largest accepted route path length, copied from `Storage`.
     max_route_path_size: usize = radix_pattern.max_route_path_size,
@@ -1228,6 +1234,7 @@ pub const Router = struct {
         const handler = select_handler(&self.http_handlers[node], method, selection);
         return .{
             .path = path,
+            .template = path,
             .handler = handler,
             .http_handler = legacy_handler(handler),
             .ws_behavior = self.ws_behaviors[node],
@@ -1247,6 +1254,7 @@ pub const Router = struct {
         const handler = select_handler(&route.handlers, method, selection);
         return .{
             .path = path,
+            .template = self.pattern_path(pattern_index),
             .handler = handler,
             .http_handler = legacy_handler(handler),
             .ws_behavior = route.ws_behavior,

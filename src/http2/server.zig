@@ -4,6 +4,7 @@ const hpack = @import("hpack.zig");
 const profile = @import("profile.zig");
 const storage_module = @import("session_storage.zig");
 const request_module = @import("../http/request.zig");
+const observe = @import("../observability/http.zig");
 const Request = request_module.Request;
 
 /// HTTP/2 error codes emitted by the bounded server session.
@@ -24,6 +25,12 @@ pub const ErrorCode = enum(u32) {
 const PendingReset = struct {
     stream_id: u32,
     code: ErrorCode,
+};
+
+/// A draining session retains each PING payload beyond the receive buffer.
+const PendingAck = union(enum) {
+    settings,
+    ping: [8]u8,
 };
 
 /// Retains stream identity until its last profile callback has unwound.
@@ -58,8 +65,10 @@ pub const BodyChunkResult = struct { consumed: usize, paused: bool, closed: bool
 /// session can retry the frame. Stream DATA retries through the pending
 /// response state. RST_STREAM intents use a FIFO bounded by `max_streams`;
 /// exhaustion returns `PendingResetCapacityReached` before closing a new stream.
-/// Other control frames (SETTINGS/PING acknowledgements, GOAWAY) are unbuffered:
-/// a `WouldBlock` while sending one still closes the connection.
+/// Graceful GOAWAY retries through `begin_drain` or `flush_pending`.
+/// During drain up to eight SETTINGS/PING acknowledgements may wait behind
+/// GOAWAY. Exhaustion returns `PendingAckCapacityReached`. Outside drain
+/// acknowledgements are unbuffered, as is a fatal GOAWAY.
 /// `request_fn` receives a session-owned request that stays valid until the
 /// corresponding stream slot is released.
 pub const Callbacks = struct {
@@ -75,6 +84,9 @@ pub const Callbacks = struct {
     profile: ?*const profile.Profile = null,
     /// Largest nonempty frame payload that can fit an otherwise empty transport.
     max_frame_payload: usize = connection_module.maximum_frame_size,
+    /// Both borrows remain stable through the last profile callback.
+    observer: ?*const observe.Worker = null,
+    peer_ip: []const u8 = "",
 };
 
 /// Returns an allocation-free HTTP/2 server session over caller-carved storage.
@@ -106,7 +118,6 @@ pub fn server_session(comptime max_streams: usize) type {
             registration: ?*const profile.Profile = null,
             callbacks: ?Callbacks = null,
             transport_failed: bool = false,
-            connection_credit: u32 = 0,
             /// Preserved across accepts on the same pooled connection.
             generation: u64 = 0,
         };
@@ -168,6 +179,8 @@ pub fn server_session(comptime max_streams: usize) type {
         /// The carved `body_stride` remains the hard upper bound.
         request_body_limit: usize = 0,
         pending_header_lengths: [max_streams]usize = @splat(0),
+        // A blocked HEADERS frame has no committed status if the peer cancels.
+        pending_statuses: [max_streams]u16 = @splat(0),
         pending_body_lengths: [max_streams]usize = @splat(0),
         pending_body_offsets: [max_streams]usize = @splat(0),
         expected_content_lengths: [max_streams]?usize = @splat(null),
@@ -191,6 +204,12 @@ pub fn server_session(comptime max_streams: usize) type {
         pending_resets: [max_streams]PendingReset = undefined,
         pending_reset_head: usize = 0,
         pending_reset_count: usize = 0,
+        pending_acks: [8]PendingAck = undefined,
+        pending_ack_head: u8 = 0,
+        pending_ack_count: u8 = 0,
+        // Unreturned connection credit bounds this sum until WINDOW_UPDATE
+        // is accepted, including discarded and padded DATA.
+        pending_connection_credit: u32 = 0,
 
         header_block_length: usize = 0,
         header_stream_index: ?u16 = null,
@@ -304,6 +323,14 @@ pub fn server_session(comptime max_streams: usize) type {
             if (storage.lowercase_names.len == 0) return error.InvalidSessionStorage;
         }
 
+        /// End accepted requests before the transport recycles its connection storage.
+        pub fn abort_observations(self: *Self, peer_ip: []const u8) void {
+            for (self.requests, 0..) |*request, index| {
+                // A refused CONNECT can have pending output without admitting DATA.
+                if (self.initial_seen[index]) observe.abort(request, peer_ip);
+            }
+        }
+
         /// Reinitializes all protocol state at a stable memory address.
         pub fn reset(self: *Self) hpack.Error!void {
             if (self.profile_runtime) |runtime| {
@@ -311,8 +338,9 @@ pub fn server_session(comptime max_streams: usize) type {
                 runtime.callbacks = null;
                 runtime.generation +%= 1;
                 runtime.transport_failed = false;
-                runtime.connection_credit = 0;
             }
+            // A standalone session can be recycled without a transport close.
+            if (self.dynamic_table != null) self.abort_observations("");
             self.connection = .{};
             self.dynamic_table = try hpack.DynamicTable.init(
                 self.dynamic_entries,
@@ -332,16 +360,19 @@ pub fn server_session(comptime max_streams: usize) type {
             self.closed = false;
             self.pending_reset_head = 0;
             self.pending_reset_count = 0;
+            self.pending_ack_head = 0;
+            self.pending_ack_count = 0;
+            self.pending_connection_credit = 0;
             @memset(&self.request_storage_lengths, 0);
             @memset(&self.body_lengths, 0);
             self.request_body_limit = self.body_stride;
             @memset(&self.pending_header_lengths, 0);
+            @memset(&self.pending_statuses, 0);
             @memset(&self.pending_body_lengths, 0);
             @memset(&self.pending_body_offsets, 0);
             @memset(&self.expected_content_lengths, null);
             @memset(&self.headers_ready, false);
             @memset(&self.streaming, false);
-            @memset(&self.pending_header_lengths, 0);
             @memset(&self.streaming_middleware_header_lengths, 0);
             @memset(&self.streaming_paused, false);
             @memset(&self.streaming_end_pending, false);
@@ -464,6 +495,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 transmitted_body,
             );
             self.pending_header_lengths[index] = block.len;
+            self.pending_statuses[index] = code;
             self.pending_body_lengths[index] = transmitted_body.len;
             self.pending_body_offsets[index] = 0;
             self.pending_header_ready[index] = true;
@@ -472,11 +504,19 @@ pub fn server_session(comptime max_streams: usize) type {
             try self.flush_pending_stream(index, callbacks);
         }
 
-        /// Retries every buffered response after transport capacity becomes available.
+        /// Retries pending control frames and responses after transport capacity returns.
         pub fn flush_pending(self: *Self, callbacks: Callbacks) !void {
+            if (self.connection.drain_state == .pending or self.pending_ack_count != 0) {
+                self.begin_drain(callbacks) catch |err| {
+                    if (err == error.WouldBlock) return;
+                    return err;
+                };
+            }
             if (!try self.flush_pending_resets(callbacks)) return;
-            if (!try self.flush_profile_credit(callbacks)) return;
+            if (!try self.flush_connection_credit(callbacks)) return;
             for (0..max_streams) |index| {
+                if (self.streaming_pending_credits[index] != 0 and
+                    !try self.flush_stream_credit(@intCast(index), callbacks)) return;
                 if (!self.pending_response_active[index] and
                     !self.pending_stream_end[index]) continue;
                 try self.flush_pending_stream(@intCast(index), callbacks);
@@ -518,6 +558,12 @@ pub fn server_session(comptime max_streams: usize) type {
             try self.send_headers(stream_id, block, false, callbacks);
             self.response_started[index] = true;
             self.stream_write_retry_required[index] = false;
+            const request = &self.requests[index];
+            request.observation.status = code;
+            // RFC 8441 section 5 completes the handshake before tunnel DATA.
+            if (code == 200 and std.mem.eql(u8, request.protocol, "websocket")) {
+                observe.finish(request, code, callbacks.peer_ip);
+            }
         }
 
         /// Commits known-length framing atomically; HEAD and empty files end in HEADERS.
@@ -561,6 +607,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 self.response_encode,
             );
             try self.send_headers(stream_id, block, terminal, callbacks);
+            self.requests[index].observation.status = code;
             self.response_started[index] = true;
             self.stream_write_retry_required[index] = false;
             if (terminal) {
@@ -618,6 +665,60 @@ pub fn server_session(comptime max_streams: usize) type {
             return self.closed;
         }
 
+        /// Stops admission immediately and queues one graceful GOAWAY (RFC 9113
+        /// section 6.8). On WouldBlock the same boundary survives the retry.
+        pub fn begin_drain(self: *Self, callbacks: Callbacks) !void {
+            if (self.closed) return;
+            if (self.dynamic_table == null) return error.SessionNotInitialized;
+            if (self.connection.drain_state != .sent) {
+                self.connection.drain_state = .pending;
+                // A drain can race the client preface. SETTINGS must still be
+                // our first frame (RFC 9113 section 3.4).
+                try self.send_settings(callbacks);
+                try self.write_goaway(.no_error, callbacks);
+                self.connection.drain_state = .sent;
+            }
+            while (self.pending_ack_count != 0) {
+                try self.write_ack(self.pending_acks[self.pending_ack_head], callbacks);
+                self.pending_ack_head = @intCast((self.pending_ack_head + 1) % self.pending_acks.len);
+                self.pending_ack_count -= 1;
+            }
+        }
+
+        /// The transport may close once it flushes all bytes already accepted.
+        pub fn drain_complete(self: *const Self) bool {
+            if (self.closed) return true;
+            return self.connection.drain_state == .sent and
+                self.connection.streams.active_count == 0 and
+                self.pending_ack_count == 0 and
+                self.pending_reset_count == 0 and self.pending_connection_credit == 0;
+        }
+
+        /// RFC 9113 sections 6.5.3 and 6.7 require one ACK for every non-ACK
+        /// SETTINGS or PING. Never replace an earlier PING's opaque payload.
+        fn acknowledge(self: *Self, ack: PendingAck, callbacks: Callbacks) !void {
+            if (self.connection.drain_state == .idle) return self.write_ack(ack, callbacks);
+            if (self.pending_ack_count == self.pending_acks.len) {
+                self.begin_drain(callbacks) catch |err| {
+                    if (err != error.WouldBlock) return err;
+                };
+                if (self.pending_ack_count == self.pending_acks.len) return error.PendingAckCapacityReached;
+            }
+            const tail = (self.pending_ack_head + self.pending_ack_count) % self.pending_acks.len;
+            self.pending_acks[tail] = ack;
+            self.pending_ack_count += 1;
+            self.begin_drain(callbacks) catch |err| {
+                if (err != error.WouldBlock) return err;
+            };
+        }
+
+        fn write_ack(self: *Self, ack: PendingAck, callbacks: Callbacks) !void {
+            switch (ack) {
+                .settings => try self.send_empty_frame(.settings, 0x1, 0, callbacks),
+                .ping => |payload| try self.send_frame(.ping, 0x1, 0, &payload, callbacks),
+            }
+        }
+
         /// Terminates one active stream and invalidates its retained callback state.
         pub fn reset_stream(
             self: *Self,
@@ -644,7 +745,11 @@ pub fn server_session(comptime max_streams: usize) type {
 
             const event = self.connection.receive_frame(frame) catch |err| {
                 try self.handle_frame_error(header.stream_id, err, callbacks);
-                if (err == error.StreamFlowControlError and header.frame_type == @backingInt(connection_module.FrameType.data)) {
+                // Both stream errors debit the connection window before the
+                // frame is rejected (RFC 9113 section 6.9).
+                if (header.frame_type == @backingInt(connection_module.FrameType.data) and
+                    (err == error.StreamFlowControlError or err == error.StreamClosed))
+                {
                     try self.acknowledge_rejected_data(header.payload_length, callbacks);
                 }
                 return;
@@ -658,7 +763,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     };
                 },
                 .settings => {
-                    try self.send_empty_frame(.settings, 0x1, 0, callbacks);
+                    try self.acknowledge(.settings, callbacks);
                     try self.flush_pending(callbacks);
                 },
                 .window_update => |update| {
@@ -668,8 +773,9 @@ pub fn server_session(comptime max_streams: usize) type {
                         try self.flush_pending(callbacks);
                     }
                 },
-                .ping => |ping_data| try self.send_frame(.ping, 0x1, 0, &ping_data, callbacks),
+                .ping => |payload| try self.acknowledge(.{ .ping = payload }, callbacks),
                 .stream_reset => |reset_event| {
+                    observe.abort(&self.requests[reset_event.stream_index], callbacks.peer_ip);
                     self.close_profile(reset_event.stream_index, .reset);
                     self.notify_stream_closed(
                         reset_event.stream_id,
@@ -703,12 +809,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 .data => |data| {
                     try self.receive_data(header.payload_length, data, callbacks);
                 },
-                .discarded_data => |data| {
-                    const increment = try self.connection.restore_connection_receive_credit(
-                        data.flow_length,
-                    );
-                    if (increment != 0) try self.send_window_update(0, increment, callbacks);
-                },
+                .discarded_data => |data| try self.acknowledge_rejected_data(data.flow_length, callbacks),
             }
         }
 
@@ -971,6 +1072,9 @@ pub fn server_session(comptime max_streams: usize) type {
 
             if (std.mem.eql(u8, decoded.method, "CONNECT") and decoded.protocol == null) {
                 const stream_id = self.connection.streams.stream_ids[index];
+                if (callbacks.observer) |worker| {
+                    observe_connect_refusal(worker, &self.requests[index], decoded.fields);
+                }
                 self.finish_header_block();
                 try self.send_response(
                     stream_id,
@@ -999,6 +1103,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 return;
             };
             self.headers_ready[index] = true;
+            observe.begin(callbacks.observer, &self.requests[index], .http2);
             self.finish_header_block();
             if (decoded.protocol == null) {
                 if (try self.open_profile(index, callbacks)) {
@@ -1081,7 +1186,16 @@ pub fn server_session(comptime max_streams: usize) type {
             self.finish_header_block();
             switch (action) {
                 .ignore => {},
-                .refuse => try self.send_reset(stream_id, .refused_stream, callbacks),
+                .refuse => {
+                    // GOAWAY already excludes these IDs (RFC 9113 section 6.8).
+                    // Reserve reset slots for admitted streams under pressure.
+                    if (self.connection.drain_state != .idle and
+                        self.pending_reset_count + self.connection.streams.active_count >= max_streams)
+                    {
+                        return;
+                    }
+                    try self.send_reset(stream_id, .refused_stream, callbacks);
+                },
                 .stream_closed => try self.send_reset(stream_id, .stream_closed, callbacks),
             }
         }
@@ -1096,6 +1210,7 @@ pub fn server_session(comptime max_streams: usize) type {
             const stream_id = self.connection.streams.stream_ids[index];
             if (!self.headers_ready[index] or (self.dispatched[index] and self.requests[index].protocol.len == 0)) {
                 try self.send_reset(stream_id, .protocol_error, callbacks);
+                try self.acknowledge_rejected_data(flow_length, callbacks);
                 return;
             }
             if (self.profile_active(index)) {
@@ -1103,19 +1218,17 @@ pub fn server_session(comptime max_streams: usize) type {
                 return;
             }
 
-            const increment = if (self.streaming[index])
-                try self.connection.restore_connection_receive_credit(flow_length)
-            else
-                try self.connection.restore_receive_credit(index, flow_length);
-            if (increment != 0) {
-                try self.send_window_update(0, increment, callbacks);
-                if (self.streaming[index]) {
-                    const pending = self.streaming_pending_credits[index];
-                    self.streaming_pending_credits[index] = std.math.add(u32, pending, increment) catch
-                        return error.StreamWindowOverflow;
-                } else {
-                    try self.send_window_update(stream_id, increment, callbacks);
-                }
+            // RFC 9113 section 6.9.1 accounts for the two windows separately.
+            // A full write ring must not prevent delivery of an RFC 8441 Close.
+            self.pending_connection_credit += flow_length;
+            self.streaming_pending_credits[index] = std.math.add(
+                u32,
+                self.streaming_pending_credits[index],
+                flow_length,
+            ) catch return error.StreamWindowOverflow;
+            const connection_ready = try self.flush_connection_credit(callbacks);
+            if (connection_ready and !self.streaming[index]) {
+                _ = try self.flush_stream_credit(index, callbacks);
             }
             if (self.dispatched[index] and self.requests[index].protocol.len > 0) {
                 const ws_data_fn = callbacks.ws_data_fn orelse {
@@ -1178,7 +1291,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     if (event.end_stream) self.streaming_end_pending[index] = true;
                     return;
                 }
-                try self.flush_stream_credit(index, callbacks);
+                if (connection_ready) _ = try self.flush_stream_credit(index, callbacks);
                 if (event.end_stream) try self.finish_remote(index, stream_id, callbacks);
                 return;
             }
@@ -1209,15 +1322,23 @@ pub fn server_session(comptime max_streams: usize) type {
             }
         }
 
-        fn flush_stream_credit(self: *Self, index: u16, callbacks: Callbacks) !void {
+        fn flush_stream_credit(self: *Self, index: u16, callbacks: Callbacks) !bool {
             const credit = self.streaming_pending_credits[index];
-            if (credit == 0) return;
+            if (credit == 0) return true;
+            // A paused body sink has not released its retained suffix yet.
+            // Profiles separately count only accepted bytes.
+            if (self.streaming[index] and self.streaming_paused[index]) return true;
             const stream_id = self.connection.streams.stream_ids[index];
-            if (stream_id != 0) {
-                try self.send_window_update(stream_id, credit, callbacks);
+            const state = self.connection.streams.states[index];
+            if (stream_id != 0 and (state == .open or state == .half_closed_local)) {
+                self.send_window_update(stream_id, credit, callbacks) catch |err| {
+                    if (err == error.WouldBlock) return false;
+                    return err;
+                };
                 try self.connection.restore_stream_receive_credit(index, credit);
             }
             self.streaming_pending_credits[index] = 0;
+            return true;
         }
 
         /// Retries retained DATA after an application pause.
@@ -1251,7 +1372,9 @@ pub fn server_session(comptime max_streams: usize) type {
                 if (result.paused) return;
             }
             self.streaming_paused[index] = false;
-            try self.flush_stream_credit(index, callbacks);
+            if (try self.flush_connection_credit(callbacks)) {
+                _ = try self.flush_stream_credit(index, callbacks);
+            }
             if (self.streaming_end_pending[index]) {
                 self.streaming_end_pending[index] = false;
                 _ = try chunk_fn(callbacks.context, stream_id, "", true);
@@ -1282,6 +1405,27 @@ pub fn server_session(comptime max_streams: usize) type {
             };
             self.callback_active[index] = false;
             if (self.connection.streams.find(stream_id) == null) self.clear_stream(index);
+        }
+
+        fn observe_connect_refusal(
+            worker: *const observe.Worker,
+            request: *Request,
+            fields: []const hpack.Header,
+        ) void {
+            // Ordinary CONNECT has no path. Never log its authority as the target.
+            request.method = "CONNECT";
+            // HPACK storage is valid only until the next block. begin copies the parent.
+            defer request.header_count = 0;
+            for (fields) |field| {
+                if (!std.mem.eql(u8, field.name, "traceparent") and
+                    !std.mem.eql(u8, field.name, "tracestate")) continue;
+                request.add_header(field.name, field.value) catch {
+                    // An incomplete context must start a fresh trace.
+                    request.header_count = 0;
+                    break;
+                };
+            }
+            observe.begin(worker, request, .http2);
         }
 
         fn copy_request(self: *Self, index: u16, decoded: hpack.Request) !void {
@@ -1465,6 +1609,7 @@ pub fn server_session(comptime max_streams: usize) type {
                     if (err == error.WouldBlock) return;
                     return err;
                 };
+                self.requests[index].observation.status = self.pending_statuses[index];
                 self.pending_header_ready[index] = false;
                 if (end_stream) {
                     self.clear_pending_response(index);
@@ -1533,11 +1678,14 @@ pub fn server_session(comptime max_streams: usize) type {
                 self.connection.refund_send_credit(index, bytes.len);
                 return err;
             };
+            observe.sent(&self.requests[index], bytes.len);
         }
 
         fn finish_local(self: *Self, index: u16, callbacks: Callbacks) !void {
             const stream_id = self.connection.streams.stream_ids[index];
             const released = try self.connection.close_local(index);
+            const request = &self.requests[index];
+            observe.finish(request, request.observation.status, callbacks.peer_ip);
             if (!released) return;
             self.close_profile(index, .completed);
             self.notify_stream_closed(stream_id, index, callbacks);
@@ -1594,6 +1742,7 @@ pub fn server_session(comptime max_streams: usize) type {
             // reset must follow it, never precede it (RFC 9113 section 6.4).
             var reset_by_callback = false;
             if (self.connection.streams.find(stream_id)) |index| {
+                observe.abort(&self.requests[index], callbacks.peer_ip);
                 self.close_profile(index, .reset);
                 self.notify_stream_closed(stream_id, index, callbacks);
                 reset_by_callback = self.connection.was_locally_reset(stream_id);
@@ -1646,8 +1795,18 @@ pub fn server_session(comptime max_streams: usize) type {
         fn send_goaway(self: *Self, code: ErrorCode, callbacks: Callbacks) !void {
             if (self.closed) return;
             self.closed = true;
+            self.abort_observations(callbacks.peer_ip);
+            try self.write_goaway(code, callbacks);
+        }
+
+        fn write_goaway(self: *Self, code: ErrorCode, callbacks: Callbacks) !void {
+            // A later fatal GOAWAY must never increase the boundary (RFC 9113 section 6.8).
+            const last_id = if (self.connection.drain_state == .idle)
+                self.connection.highest_peer_stream_id
+            else
+                self.connection.last_admitted_stream_id;
             var payload: [8]u8 = undefined;
-            std.mem.writeInt(u32, payload[0..4], self.connection.highest_peer_stream_id, .big);
+            std.mem.writeInt(u32, payload[0..4], last_id, .big);
             std.mem.writeInt(u32, payload[4..8], @backingInt(code), .big);
             try self.send_frame(.goaway, 0, 0, &payload, callbacks);
         }
@@ -1704,6 +1863,13 @@ pub fn server_session(comptime max_streams: usize) type {
             payload: []const u8,
             callbacks: Callbacks,
         ) !void {
+            // A shorter DATA, reset or credit update cannot overtake a
+            // parked GOAWAY or ACK, even when it fits the remaining ring.
+            if ((self.connection.drain_state == .pending or self.pending_ack_count != 0) and
+                frame_type != .goaway and frame_type != .settings and frame_type != .ping)
+            {
+                return error.WouldBlock;
+            }
             if ((frame_type == .headers or frame_type == .data) and
                 !try self.flush_pending_resets(callbacks)) return error.WouldBlock;
             var frame_header: [9]u8 = undefined;
@@ -1763,6 +1929,7 @@ pub fn server_session(comptime max_streams: usize) type {
 
         fn clear_pending_response(self: *Self, index: u16) void {
             self.pending_header_lengths[index] = 0;
+            self.pending_statuses[index] = 0;
             self.pending_body_lengths[index] = 0;
             self.pending_body_offsets[index] = 0;
             self.pending_header_ready[index] = false;
@@ -1848,7 +2015,7 @@ pub fn server_session(comptime max_streams: usize) type {
             callbacks: Callbacks,
         ) !void {
             const runtime = self.profile_runtime.?;
-            runtime.connection_credit += flow_length;
+            self.pending_connection_credit += flow_length;
             const id = runtime.slots[index].id;
             // A connection may progress while one consumer withholds its own
             // window. Restore the stream window only for accepted bytes.
@@ -1873,7 +2040,7 @@ pub fn server_session(comptime max_streams: usize) type {
                         // Before ACK, RFC 9113 section 6.9.3 permits resetting
                         // a stream whose old window exceeds the new bound.
                         try self.send_reset(id, .flow_control_error, callbacks);
-                        _ = try self.flush_profile_credit(callbacks);
+                        _ = try self.flush_receive_credit(callbacks);
                         return;
                     }
                     @memcpy(self.body_bytes(index)[pending..][0..suffix.len], suffix);
@@ -1881,7 +2048,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 }
             }
             if (event.end_stream) try self.end_profile_input(index, callbacks);
-            _ = try self.flush_profile_credit(callbacks);
+            _ = try self.flush_receive_credit(callbacks);
         }
 
         fn consume_profile_bytes(
@@ -1933,32 +2100,25 @@ pub fn server_session(comptime max_streams: usize) type {
             return binding.data(self.profile_call(index), bytes, end_stream);
         }
 
-        fn flush_profile_credit(self: *Self, callbacks: Callbacks) !bool {
+        fn flush_connection_credit(self: *Self, callbacks: Callbacks) !bool {
+            const connection_credit = self.pending_connection_credit;
+            if (connection_credit == 0) return true;
+            self.send_window_update(0, connection_credit, callbacks) catch |err| {
+                if (err == error.WouldBlock) return false;
+                return err;
+            };
+            _ = try self.connection.restore_connection_receive_credit(connection_credit);
+            self.pending_connection_credit = 0;
+            return true;
+        }
+
+        fn flush_receive_credit(self: *Self, callbacks: Callbacks) !bool {
+            if (!try self.flush_connection_credit(callbacks)) return false;
             const runtime = self.profile_runtime orelse return true;
             if (runtime.callbacks == null) return true;
-            const connection_credit = runtime.connection_credit;
-            if (connection_credit != 0) {
-                self.send_window_update(0, connection_credit, callbacks) catch |err| {
-                    if (err == error.WouldBlock) return false;
-                    return err;
-                };
-                _ = try self.connection.restore_connection_receive_credit(connection_credit);
-                runtime.connection_credit = 0;
-            }
             for (runtime.slots, 0..) |slot, index| {
                 if (slot.id == 0 or !self.connection.streams.active[index]) continue;
-                const credit = self.streaming_pending_credits[index];
-                if (credit == 0) continue;
-                if (self.connection.streams.states[index] == .half_closed_remote) {
-                    self.streaming_pending_credits[index] = 0;
-                    continue;
-                }
-                self.send_window_update(slot.id, credit, callbacks) catch |err| {
-                    if (err == error.WouldBlock) return false;
-                    return err;
-                };
-                try self.connection.restore_stream_receive_credit(@intCast(index), credit);
-                self.streaming_pending_credits[index] = 0;
+                if (!try self.flush_stream_credit(@intCast(index), callbacks)) return false;
             }
             return true;
         }
@@ -1968,7 +2128,7 @@ pub fn server_session(comptime max_streams: usize) type {
             const runtime = self.profile_runtime orelse return;
             const binding = (runtime.callbacks orelse return).profile.?;
             if (runtime.transport_failed) return error.ProfileTransportFailed;
-            if (!try self.flush_profile_credit(callbacks)) return;
+            if (!try self.flush_receive_credit(callbacks)) return;
             for (0..max_streams) |index| {
                 const slot = &runtime.slots[index];
                 if (!slot.waiting) continue;
@@ -1981,7 +2141,7 @@ pub fn server_session(comptime max_streams: usize) type {
                 if (self.streaming_paused[index]) try self.resume_profile_input(@intCast(index), callbacks);
                 if (runtime.transport_failed) return error.ProfileTransportFailed;
             }
-            _ = try self.flush_profile_credit(callbacks);
+            _ = try self.flush_receive_credit(callbacks);
         }
 
         fn resume_profile_input(self: *Self, index: u16, callbacks: Callbacks) !void {
@@ -2005,6 +2165,9 @@ pub fn server_session(comptime max_streams: usize) type {
             const runtime = self.profile_runtime orelse return;
             const slot = &runtime.slots[index];
             if (slot.id == 0 or slot.close_reason != null) return;
+            if (reason == .connection_closed) {
+                observe.abort(&self.requests[index], runtime.callbacks.?.peer_ip);
+            }
             slot.close_reason = reason;
             if (!slot.callback_active) self.end_profile_callback(index);
         }
@@ -2023,15 +2186,8 @@ pub fn server_session(comptime max_streams: usize) type {
         }
 
         fn acknowledge_rejected_data(self: *Self, amount: u32, callbacks: Callbacks) !void {
-            if (self.profile_runtime) |runtime| {
-                if (runtime.callbacks != null) {
-                    runtime.connection_credit += amount;
-                    _ = try self.flush_profile_credit(callbacks);
-                    return;
-                }
-            }
-            const increment = try self.connection.restore_connection_receive_credit(amount);
-            if (increment != 0) try self.send_window_update(0, increment, callbacks);
+            self.pending_connection_credit += amount;
+            _ = try self.flush_receive_credit(callbacks);
         }
 
         /// Invalidates every admitted profile before its connection is released.
@@ -2086,6 +2242,7 @@ pub fn server_session(comptime max_streams: usize) type {
             self.send_headers(stream.id, block, kind != .initial, callbacks) catch |err| {
                 return self.profile_write_failure(index, err);
             };
+            if (kind != .trailers) self.requests[index].observation.status = status;
             self.response_started[index] = true;
             if (kind == .initial) return;
             self.finish_local(index, callbacks) catch |err| return self.profile_write_failure(index, err);

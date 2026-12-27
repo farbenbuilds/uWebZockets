@@ -5,6 +5,7 @@ const support = @import("test_support");
 const response = support.http_response;
 const tls_helpers = @import("../transport-test/tls_tests.zig");
 const loopback = @import("../support/loopback.zig");
+const logging = support.public_api.logging;
 
 /// Counts only file effects while preserving the real positional I/O backend.
 const FileIo = struct {
@@ -136,6 +137,11 @@ test "file stream: known-length body survives bounded drains and ends the caller
     try fixture.init(&ring);
     defer fixture.deinit();
     const conn = &fixture.connection;
+    var lines: [1]logging.Line = undefined;
+    var log: logging.Ring = undefined;
+    try logging.init(&log, &lines, .{});
+    const observer: support.observe_http.Worker = .{ .io = std.testing.io, .access_log = &log };
+    support.observe_http.begin(&observer, &conn.req, .http1);
     var res = response.Response{ .target = .{ .tcp = conn } };
     try res.stream_file("200 OK", "X-File: yes\r\n", .{
         .io = effects.io(),
@@ -149,6 +155,7 @@ test "file stream: known-length body survives bounded drains and ends the caller
     try std.testing.expectError(error.ResponseNotStreaming, res.write_chunk("extra"));
     try std.testing.expectError(error.ResponseNotStreaming, res.end_chunks());
     try std.testing.expect(conn.stream_producer != null);
+    try std.testing.expectEqual(0, logging.pending(&log));
     var output: [2048]u8 = undefined;
     var length: usize = 0;
     var rounds: usize = 0;
@@ -170,6 +177,11 @@ test "file stream: known-length body survives bounded drains and ends the caller
     try std.testing.expectEqual(reads, effects.reads);
     try std.testing.expectEqual(ring[0..].ptr, conn.write_queue.ptr);
     try std.testing.expectEqual(ring.len, conn.write_queue.len);
+    var record: logging.Line = undefined;
+    const access = logging.read(&log, &record) orelse return error.MissingAccess;
+    const fields = std.fmt.comptimePrint("\"status\":200,\"bytes_sent\":{d},", .{body.len - 13});
+    try std.testing.expect(std.mem.find(u8, access, fields) != null);
+    try std.testing.expectEqual(0, logging.dropped(&log));
 }
 
 test "file stream: HEAD and empty bodies close without a file read" {
@@ -186,6 +198,11 @@ test "file stream: HEAD and empty bodies close without a file read" {
         try fixture.init(&ring);
         defer fixture.deinit();
         fixture.connection.suppress_response_body = head;
+        var lines: [1]logging.Line = undefined;
+        var log: logging.Ring = undefined;
+        try logging.init(&log, &lines, .{});
+        const observer: support.observe_http.Worker = .{ .io = std.testing.io, .access_log = &log };
+        support.observe_http.begin(&observer, &fixture.connection.req, .http1);
         var res = response.Response{ .target = .{ .tcp = &fixture.connection } };
         try res.stream_file("200 OK", "", .{
             .io = effects.io(),
@@ -198,6 +215,9 @@ test "file stream: HEAD and empty bodies close without a file read" {
         try std.testing.expectEqual(@as(usize, 0), effects.reads);
         try std.testing.expectEqual(@as(usize, 1), effects.closes);
         try std.testing.expect(fixture.connection.stream_producer == null);
+        var record: logging.Line = undefined;
+        const access = logging.read(&log, &record) orelse return error.MissingAccess;
+        try std.testing.expect(std.mem.find(u8, access, "\"status\":200,\"bytes_sent\":0,") != null);
         try std.testing.expectEqualStrings(
             if (head) "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n" else "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
             ring[0..fixture.connection.write_len],
