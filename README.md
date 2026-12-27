@@ -35,6 +35,9 @@ includes metrics by default. Other modules are opt-in. Register resources
 with `app.provide` before binding. [Module hooks](https://github.com/farbenbuilds/uWebZockets/wiki/modules)
 govern worker startup and shutdown. Optional modules stay Zig-only.
 
+Enable [MCP tools](docs/mcp.md) with `-Dmcp=true` to expose selected
+HTTP routes or JSON-RPC procedures over Streamable HTTP.
+
 Enable [PostgreSQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql)
 with `-Dsql=true`. Add `-Dsqlite=true` for [SQLite CRUD](examples/readme_examples_test.md#sqlite-crud).
 
@@ -556,14 +559,30 @@ Run `zig build cache_fragments -Dcache=true` for a rendered fragment or
 check before every preferences lookup. The [reservation example](examples/cache_idempotency.zig)
 uses SQLite to resolve retries even after the local entry expires.
 
+## MCP tools
+
+Attach a schema and `.mcp = .{}` to a registered route with `app.describe`.
+Mount a worker-owned `uz.mcp.Server` using `app.mcp`. The handler runs
+through the existing middleware. Authentication is required by default.
+The [contract](docs/mcp.md) covers session affinity, approval for destructive
+operations and the 2025-11-25 and 2025-06-18 tools-only profiles.
+
+Run the [example](examples/mcp_server.zig) with disposable credentials
+and a local client using these commands.
+
+```sh
+zig build mcp-example -Dmcp=true
+python3 -B scripts/check_mcp.py
+```
+
 ## Examples
 
-From a checkout, install all 17 optional examples without starting them.
+From a checkout, install all 18 optional examples without starting them.
 `-Dgrpc=true` also enables the standalone Proto codec.
 
 ```sh
 zig build module-examples -Dsql=true -Dsqlite=true -Djobs=true -Ds3=true \
-  -Dsessions=true -Djwt=true -Dcache=true -Dgrpc=true -Dtrace=true
+  -Dsessions=true -Djwt=true -Dcache=true -Dgrpc=true -Dtrace=true -Dmcp=true
 ```
 
 The [recipes](docs/modules.md#reproduce-the-matrix) explain which binaries
@@ -579,6 +598,7 @@ run once, which start servers and which need external services.
 | `zig build custom_builder` | Fluent overrides and the 50 MiB body path |
 | `zig build chat_server` | WebSocket pub/sub with bounded topics |
 | `zig build rpc_server` | Typed JSON-RPC procedures |
+| `zig build mcp-example -Dmcp=true` | Install the authenticated tool server with SSE progress and cancellation |
 | `zig build http3_server` | HTTP/3 over QUIC with an in-memory certificate |
 | `zig build s3-examples -Ds3=true` | Local MinIO route and presigned PUT uploader |
 | `zig build jobs-examples -Dsql=true -Djobs=true -Dsqlite=true` | PostgreSQL, transactional SQLite and interval job workers |

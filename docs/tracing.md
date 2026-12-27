@@ -28,6 +28,14 @@ delivered, pending and dropped spans. Pending counts queued spans. A batch
 in flight can leave the queue before it contributes to delivered totals.
 The page renders no span names, attributes or trace IDs.
 
+Build the example with `-Dtrace=true -Dmcp=true` and set `UWZ_MCP_TOKEN`
+to enable [MCP tool calls](mcp.md#audit-and-verification). A successful
+`item_lookup` completes the `cache.hit` span before `mcp.tools.call` and
+then the parent HTTP span. The tool span uses its registered name as
+`mcp.tool.name` and omits arguments, results, principal and session ID.
+The server records `mcp.session.open`, `mcp.session.close`, `mcp.rate_limit`
+and `mcp.drop` without attributes. The last two have failed status.
+
 ## Worker and request lifetime
 
 Give each worker stable storage for its active spans and completed queue.

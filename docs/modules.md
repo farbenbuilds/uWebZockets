@@ -1,6 +1,6 @@
 # Optional application modules
 
-This is the native module matrix for 2.13.0. In this table `uz` means
+This is the native module matrix for 2.14.0. In this table `uz` means
 `@import("uWebZockets")`. The two quoted names are separate package modules.
 A downstream `b.dependency` accepts the same options as the command line,
 for example `.sql = true, .sqlite = true`. Enable only the features you use.
@@ -17,6 +17,7 @@ for example `.sql = true, .sqlite = true`. Enable only the features you use.
 | [`uz.memory_cache`](cache.md) | `-Dcache=true` | Worker-owned records or byte blocks. Core `uz.cache` still handles HTTP validators | [Fragments](../examples/cache_fragments.zig). Add `-Dsessions=true` for [preferences](../examples/cache_sessions.zig) or `-Dsql=true -Dsqlite=true` for [retries](../examples/cache_idempotency.zig) |
 | [`uz.sessions`](adr/0023-sealed-sessions.md) | `-Dsessions=true` | Worker keys, caller-owned nonce source. Shared revocation needs SQL | [Login and CSRF](../examples/auth_routes.zig) with JWT |
 | [`uz.jwt`](adr/0024-jwt-verification.md) | `-Djwt=true` | Caller's verification scratch, optional HTTPS JWKS cache per worker | [Local and remote bearer routes](../examples/auth_routes.zig) with sessions |
+| [`uz.mcp`](mcp.md) | `-Dmcp=true` | Worker-owned tool catalog, session table and deferred calls. Uses the app's SSE pool. Cookie sessions and JWT remain optional | [Authenticated tools](../examples/mcp_server.zig) |
 | [`"uz.proto"`](proto.md) | `-Dproto=true` | Standalone codec, caller supplies buffers and limits | [GetSum codec](../examples/grpc_codec_bench.zig) |
 | [`"uz.grpc"`](grpc.md) | `-Dgrpc=true` | Enables public `"uz.proto"`. Native HTTP/2 stream storage per worker | [GetSum server](../examples/grpc_httparena.zig) |
 | [`uz.metrics`](metrics.md) | `-Dmetrics=true` (default) | Opt into the registry and scrape route on the app | [Dashboard and scrapes](../examples/observability.zig) with tracing |
@@ -56,7 +57,7 @@ Run from a source checkout. This installs the enabled binaries into
 ```sh
 zig build module-examples -Dsql=true -Dsqlite=true -Djobs=true \
   -Ds3=true -Dcache=true -Dsessions=true -Djwt=true -Dgrpc=true \
-  -Dmetrics=true -Dtrace=true
+  -Dmetrics=true -Dtrace=true -Dmcp=true
 ```
 
 For a smaller build, `zig build module-examples -Dcache=true` installs only
@@ -98,6 +99,9 @@ zig-out/bin/grpc_codec_bench 1000
   server produces a skip, which supplies no live evidence.
 - `zig-out/bin/grpc_httparena 127.0.0.1 50051` starts the HTTP/2 example.
   See the [interop gate](../CI_CD_PIPELINE.md#protobuf-and-grpc-gates).
+- `python3 -B scripts/check_mcp.py` runs the installed MCP server on
+  loopback with disposable credentials. For interactive use, follow the
+  [tool and approval contract](mcp.md#audit-and-verification).
 - `zig-out/bin/observability` serves [the dashboard](http://127.0.0.1:3000/dashboard),
   `/ready` and `/metrics` on loopback. The page shows a single worker.
   See [metrics and tracing](../examples/readme_examples_test.md#metrics-and-distributed-tracing).
@@ -114,4 +118,5 @@ Module handles, service hooks and protocol packages stay Zig-only. See
 No recipe adds a Zig request-path allocator. The existing
 [SQLite and PostgreSQL TLS allocation limits](adr/0013-worker-local-sql.md)
 and [S3 TLS limitation](adr/0020-s3-worker-storage.md) still apply.
-Symbol checks on the cache and S3 codec do not measure driver or TLS allocations.
+Symbol checks cover the cache, S3 codec and MCP data paths. Driver and TLS
+allocations are outside those probes.

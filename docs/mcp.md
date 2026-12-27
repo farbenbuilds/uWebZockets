@@ -159,7 +159,6 @@ Progress must increase and the total must remain consistent. Without a
 token the server sends no progress. Incoming progress notifications do
 not generate tool output.
 
-
 ## Authorization and trust
 
 - Require TLS outside local development. `Config.auth.authenticate` runs for

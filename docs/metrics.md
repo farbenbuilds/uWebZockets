@@ -82,8 +82,9 @@ complete registry.
 ## Series and bounds
 
 Series have the `uwz_` prefix. Counters saturate at the largest `u64`.
-Labels come from fixed response classes, histogram bounds and S3 operation
-names. No route, address, SQL text, object key or trace ID becomes a label.
+Labels come from fixed response classes, histogram bounds, S3 operation
+names and MCP event kinds. No route, address, SQL text, object key, tool
+name or trace ID becomes a label.
 
 | Series or group | Meaning |
 | --- | --- |
@@ -102,6 +103,7 @@ names. No route, address, SQL text, object key or trace ID becomes a label.
 | `jobs_claimed_total`, `jobs_retried_total`, `jobs_dead_total`, `jobs_lease_expired_total` | Successful claims, scheduled retries, dead letters and expired rows recovered by this worker. |
 | `jobs_queue_depth`, `jobs_oldest_age_ms` | Queued rows including delayed jobs, and age since the oldest queued row was created. |
 | `cache_hits_total`, `cache_misses_total`, `cache_evictions_total` | Cache lookups and live entries evicted under pressure. |
+| `mcp_events_total{event}` | With `-Dmcp=true`, count `session_opened`, `session_closed`, `call`, `failed`, `cancelled`, `dropped` and `rate_limited`. A cancellation or drop can also count as a failed call. |
 | `trace_export_drops_total`, `access_log_drops_total` | Lost spans and access records. |
 
 Set `sql.db.diagnostics.metrics`, `sql.sqlite.Options.metrics`,

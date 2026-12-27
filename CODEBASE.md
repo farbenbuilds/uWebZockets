@@ -351,6 +351,26 @@ monotonic time, storage and optional worker diagnostics.
 [ADR 0022](docs/adr/0022-memory-cache.md) explains the isolation and
 eviction tradeoffs.
 
+## MCP tools
+
+`-Dmcp=true` enables the [native tools profile](docs/mcp.md). The radix
+route record borrows one immutable OpenAPI declaration. The worker builds a
+fixed `src/mcp/registry.zig` catalog before `app.mcp` mounts the endpoint.
+`schema.zig` validates declarations and actual JSON values. `wire.zig`
+reuses the JSON-RPC parser. `security.zig` handles credential callbacks
+and browser policy. `sessions.zig` owns fixed windows and generation checks.
+
+`server.zig` drives one timer for the worker. `invocation.zig` matches a
+synthetic request back to its declared route, runs middleware and owns a
+deferred token until retirement. `capture.zig` translates handler output.
+`reply.zig` checks the event pool and HTTP transport before opening SSE.
+`observation.zig` borrows the worker registry and HTTP trace parent.
+The [lifetime decision](docs/adr/0029-mcp-tools.md) covers teardown.
+
+On 64-bit Linux the default 320 route records and nine request slots per
+connection add 76,288 bytes at 1,024 connections. The caller supplies a
+separate `uz.mcp.Server` per worker. An off build omits both bindings.
+
 ## Shutdown signals and listener takeover
 
 `src/core/signal.zig` installs a process-wide graceful-shutdown watcher. On
@@ -624,16 +644,17 @@ Unit tests live under `tests/`, grouped by subsystem in `*-test/` directories.
 `zig build test` runs the core suite from `main.zig` and the independent
 Protobuf and gRPC test roots. The core suite's
 `tests/fuzz-test/fuzz_main.zig` Smith corpus also serves as the root for
-extended `zig build fuzz` runs. Fifteen
+extended `zig build fuzz` runs. Sixteen
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
 QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
 incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,
 gRPC framing, JWT compact tokens, session envelopes, W3C trace context,
-OTLP span encoding and response decoding, S3 canonicalization and S3 XML.
+OTLP span encoding and response decoding, S3 canonicalization, S3 XML
+and MCP requests.
 `oss-fuzz/build.sh` links them with the
 Google-provided fuzzing engine, while `zig build oss-fuzz-smoke` exercises
 fixed local seeds. The reusable ClusterFuzzLite gate runs the OSS-Fuzz builder,
-bad-build validation, and bounded execution for all fifteen targets without
+bad-build validation, and bounded execution for all sixteen targets without
 assuming hosted-service enrollment. It advertises address builds only: Zig
 objects carry sanitizer coverage and `safe` checks, while the separate
 library sanitizer matrix instruments the C/C++ graph with ASan/UBSan/MSan.

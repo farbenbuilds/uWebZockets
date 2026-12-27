@@ -193,6 +193,24 @@ DragonFlyBSD share the build graph but are not officially supported and have
 no dedicated runtime CI coverage. Treat unverified platforms as community
 builds and validate them against your own deployment requirements.
 
+### MCP tools (SB-64)
+
+The [MCP endpoint](docs/mcp.md#authorization-and-trust) requires application
+authentication on every request. Bind a distinct public principal to each
+identity, verify cookie CSRF tokens, allow exact trusted origins and keep
+loopback development mode behind a local listener. Protect the original HTTP
+routes independently. Confirm each destructive operation outside model input.
+Session IDs, progress tokens and annotations confer no authority.
+
+Publish only reviewed metadata and successful results. The built-in audit
+omits arguments, results, credentials and session identifiers. Enforce the
+same policy in middleware, exporters and application logs. Treat tool output
+as untrusted data. The runtime never fetches icons or embedded resources.
+Handlers that fetch URLs own destination and redirect restrictions.
+The [conformance check](scripts/check_mcp.py) and
+[regression tests](tests/mcp-test) cover the initial tools profile.
+The broader review remains tracked under [SB-64](TODO.md#162-boundary-register-and-release-map).
+
 ## Disclosure
 
 Please allow a reasonable remediation and release window before publication.
