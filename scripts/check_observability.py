@@ -1,4 +1,5 @@
 """Check the live dashboard, both scrape formats and access/trace correlation."""
+import argparse
 import http.client
 import json
 import math
@@ -6,7 +7,6 @@ import os
 import re
 import socket
 import subprocess
-import sys
 import time
 
 from prometheus_client.openmetrics.parser import text_string_to_metric_families as openmetrics
@@ -16,6 +16,7 @@ from prometheus_client.parser import text_string_to_metric_families as prometheu
 TRACE = "11111111111111111111111111111111"
 SECRET = "never-expose-this-marker"
 HOST = "127.0.0.1"
+CLASSES = {"1xx", "2xx", "3xx", "4xx", "5xx", "other"}
 
 
 def require(condition, message):
@@ -34,14 +35,35 @@ def parse(text, parser):
     return samples
 
 
-def check_scrape(text, parser):
+def check_s3(samples, enabled):
+    # The catalog has no S3 traffic. Require every expected series at zero.
+    expected = {("uwz_s3_calls_total", ()), ("uwz_s3_errors_total", ())}
+    if enabled:
+        operations = ("get_object", "put_object", "delete_object", "head_object",
+                      "list_objects_v2", "copy_object", "create_multipart_upload",
+                      "upload_part", "complete_multipart_upload", "abort_multipart_upload")
+        limits = (100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000,
+                  500000, 1000000, 5000000, 30000000, 120000000, "+Inf")
+        expected.update(("uwz_s3_operations_total", (("operation", op),)) for op in operations)
+        expected.update(("uwz_s3_responses_total", (("class", status),)) for status in CLASSES)
+        expected.update(("uwz_s3_latency_microseconds_bucket", (("le", str(limit)),)) for limit in limits)
+        expected.update(("uwz_s3_" + name, ()) for name in (
+            "bytes_sent_total", "bytes_received_total", "retries_total",
+            "latency_microseconds_sum", "latency_microseconds_count"))
+    actual = {key for key in samples if key[0].startswith("uwz_s3_")}
+    require(actual == expected, "wrong S3 series or labels")
+    require(all(samples[key] == 0 for key in actual), "unexpected S3 activity")
+
+
+def check_scrape(text, parser, s3):
     require(SECRET not in text, "secret in scrape")
     samples = parse(text, parser)
+    check_s3(samples, s3)
     values = {key: value for (key, labels), value in samples.items() if not labels}
     counts = {}
     bounds = []
     for (name, labels), value in samples.items():
-        if not labels:
+        if not labels or name.startswith("uwz_s3_"):
             continue
         if name == "uwz_http_responses_total":
             require(len(labels) == 1 and labels[0][0] == "class", "unexpected status label")
@@ -52,7 +74,7 @@ def check_scrape(text, parser):
             require(len(labels) == 1 and labels[0][0] == "le", "unexpected bucket label")
             if name == "uwz_http_latency_microseconds_bucket":
                 bounds.append((float(labels[0][1]), value))
-    require(set(counts) == {"1xx", "2xx", "3xx", "4xx", "5xx", "other"}, "status classes")
+    require(set(counts) == CLASSES, "status classes")
     require(counts["2xx"] >= 1 and counts["4xx"] == 1, "response accounting")
     total = values["uwz_http_latency_microseconds_count"]
     require(total == sum(counts.values()), "inconsistent response count")
@@ -108,7 +130,7 @@ def check_dashboard(port, requests, hits, misses):
     return values["delivered"], values["pending"]
 
 
-def exercise(server, port):
+def exercise(server, port, s3):
     deadline = time.monotonic() + 10
     while True:
         try:
@@ -126,7 +148,7 @@ def exercise(server, port):
         require(status == 200 and headers.get_content_type() == mime, "wrong scrape representation")
         require(headers.get("Vary") == "Accept", "missing Vary header")
         require(text.endswith("# EOF\n") == (parser is openmetrics), "invalid EOF marker")
-        check_scrape(text, parser)
+        check_scrape(text, parser, s3)
     require(request(port, "/metrics", "application/json")[0] == 406, "unsupported scrape format")
     # Wait for six requests and both cache spans to reach the sink. A batch can
     # be in transit. Sample again until queued and delivered spans account for all.
@@ -144,6 +166,10 @@ def exercise(server, port):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--s3", action="store_true", help="expect the S3 operation and latency series")
+    args = parser.parse_args()
     for text in ("x NaN\n", "x +Inf\n", "x -Inf\n", "x 1\nx 2\n"):
         try:
             parse(text, prometheus)
@@ -155,14 +181,14 @@ def main():
         port = listener.getsockname()[1]
     env = {key: value for key, value in os.environ.items() if not key.startswith("UWZ_OTLP_")}
     env["UWZ_HTTP_PORT"] = str(port)
-    command = [sys.argv[1]]
+    command = [args.binary]
     loader = env.get("UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER")
     if loader and "*" not in loader:
         command = [loader, "--library-path", env["UWEBZOCKETS_RUNTIME_LIBRARY_PATH"], *command]
     server = subprocess.Popen(command, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        refreshes = exercise(server, port)
+        refreshes = exercise(server, port, args.s3)
     finally:
         server.terminate()
         try:
