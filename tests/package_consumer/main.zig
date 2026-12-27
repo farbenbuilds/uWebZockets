@@ -440,7 +440,9 @@ pub fn main(init: std.process.Init) !void {
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_MODULES") != null) {
         if (!consumer.grpc or !consumer.sql or !consumer.sqlite or !consumer.jobs or
             !consumer.cache or !consumer.s3 or !consumer.jwt or !consumer.sessions or
-            !consumer.metrics or !consumer.trace or consumer.exercise_observability != .otlp)
+            !consumer.metrics or !consumer.trace or consumer.exercise_observability != .otlp or
+            !consumer.exercise_cache or !consumer.exercise_jobs or !consumer.exercise_sql or
+            !consumer.exercise_auth or !consumer.exercise_s3)
             return error.MissingModule;
         try protocol_surface();
         try sql_surface(init.gpa);

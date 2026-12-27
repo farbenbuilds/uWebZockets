@@ -35,7 +35,22 @@ consumer()
     # Reject stripped executables before testing for absent symbols.
     grep -Eq 'router\.app\..*\.run$' "$output/$cohort.symbols" ||
         fail "Missing server symbols in $cohort consumer"
+)
 
+check_symbol()
+{
+    pattern="[[:space:]]_?$1"
+    grep -Eq "$pattern" "$output/on.symbols" || fail "Missing enabled symbol $1"
+    if grep -Eq "$pattern" "$output/$2.symbols"; then
+        fail "Unexpected $2 consumer symbol $1"
+    elif [ "$?" -ne 1 ]; then
+        fail "Unable to inspect $2 consumer"
+    fi
+}
+
+exports()
+(
+    cohort=$1
     nm -g "$output/$cohort/lib/libuWebZockets.a" >"$output/$cohort.archive"
     awk '$2 ~ /^[A-Z]$/ && $2 != "U" && $3 ~ /^_?uwz_/ {print $3}' \
         "$output/$cohort.archive" >"$output/$cohort.names"
@@ -47,6 +62,7 @@ consumer()
 zig build lib module-examples "$@" -Dmetrics=false -Dtrace=false --prefix "$output/off"
 [ ! -d "$output/off/bin" ] || fail "Disabled build installed module recipes"
 consumer off "$@" -Dmetrics=false -Dtrace=false
+exports off
 if (ulimit -c 0; zig build module-examples "$@" -Dsqlite=true -Dsql=false) \
     >"$output/invalid.log" 2>&1; then
     fail "SQLite built without SQL"
@@ -60,19 +76,19 @@ set -- "$@" -Dsql=true -Dsqlite=true -Djobs=true -Ds3=true -Dcache=true \
 zig build lib module-examples test-unit cache-allocations s3-allocations \
     "$@" --test-timeout 90s --prefix "$output/on" --summary all
 consumer on "$@" -Dexercise-observability=otlp
+exports on
 diff -u "$output/off.exports" "$output/on.exports"
 grep -Eo 'uwz_[[:alnum:]_]+\(' include/uWebZockets.h | sed 's/($//' | sort -u >"$output/header"
 diff -u "$output/header" "$output/on.exports"
 for symbol in 'sql\.' 'sqlite3_' 'jobs\.' 's3\.' 'cache\.' 'jwt\.' 'sessions\.' \
     'observability\.metrics\.' 'observability\.trace\.' 'trace\.otlp\.' 'trace\.codec\.' \
     'encode\.Encoder\.' 'decode\.Decoder\.' 'frame\.Reader\.'; do
-    pattern="[[:space:]]_?$symbol"
-    grep -Eq "$pattern" "$output/on.symbols" || fail "Missing enabled symbol $symbol"
-    if grep -Eq "$pattern" "$output/off.symbols"; then
-        fail "Disabled module retained $symbol"
-    elif [ "$?" -ne 1 ]; then
-        fail "Unable to inspect disabled consumer"
-    fi
+    check_symbol "$symbol" off
+done
+consumer unused "$@" -Dexercise-observability=otlp -Dexercise-cache=false \
+    -Dexercise-jobs=false -Dexercise-sql=false -Dexercise-auth=false -Dexercise-s3=false
+for probe in memory_cache jobs sql session session_postgres jwt s3; do
+    check_symbol "main\\.${probe}_surface$" unused
 done
 printf '%s\n' 'Enabled and disabled module symbols and C exports verified'
 

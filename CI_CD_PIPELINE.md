@@ -158,6 +158,8 @@ nix develop "path:.#observability" -c sh scripts/check_module_matrix.sh -j4
    gRPC to bring in the public Proto codec. Build all 17 examples, run the
    centralized tests and check the cache and S3 codec objects for allocations.
 3. Check each module's symbols in the enabled and disabled consumers.
+   Rebuild the enabled consumer with the SQL, jobs, cache, S3 and auth
+   exercises disabled. Confirm that its executable omits those probes.
    Compare the defined `uwz_` names from both libraries with
    [the header](include/uWebZockets.h). Run the combined consumer and
    compile it again from the manifest-filtered archive.

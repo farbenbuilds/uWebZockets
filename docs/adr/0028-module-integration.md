@@ -30,12 +30,13 @@ expose module handles or lifecycle hooks.
 
 ## Verification and consequences
 
-The [matrix](../modules.md) calls for two native builds. Disable every
+The [matrix](../modules.md) calls for two native library builds. Disable every
 module, including default-on metrics, in one build. In the other, enable
 the application modules and import gRPC with its implied Proto dependency.
 Exercise the APIs together and repeat the compile using the filtered archive.
 Require positive symbol matches in the enabled debug consumer before
-accepting negative matches in the disabled consumer. Compare the libraries'
+accepting negative matches in the disabled consumer. Check a third consumer
+with all modules enabled and the application probes turned off. Compare the libraries'
 defined `uwz_` exports with each other and with the header.
 
 Retain the individual disabled, unused and live-service checks. A combined
