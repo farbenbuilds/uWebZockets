@@ -165,6 +165,22 @@ test "jobs: sqlite preparation preserves caller slots and never opts into busy w
     try testing.expectEqual(0, result.count);
 }
 
+test "jobs: sqlite rejects UTF-16 databases before queue operations" {
+    var slots: [sqlite.statement_count + 1]sql.sqlite.Prepared = undefined;
+    var lookaside: [64 * 1024]u8 align(8) = undefined;
+    for ([_][]const u8{ "PRAGMA encoding='UTF-16le'", "PRAGMA encoding='UTF-16be'" }) |pragma| {
+        var db = try sql.sqlite.Db.init(.{}, &slots, &lookaside);
+        defer db.deinit();
+        try db.prepare(0, pragma);
+        try db.exec(0, &.{});
+        var failure: sql.migrate_sqlite.Failure = .{};
+        _ = try sql.migrate_sqlite.run(&db, &.{sqlite.migration(1)}, &failure);
+        try testing.expectError(error.InvalidConfiguration, sqlite.Store.prepare(&db, 1));
+        try testing.expect(slots[0].handle != null);
+        for (slots[1..]) |slot| try testing.expectEqual(null, slot.handle);
+    }
+}
+
 test "jobs: sqlite refuses slots another startup routine replaced before sealing" {
     var slots: [sqlite.statement_count]sql.sqlite.Prepared = undefined;
     var lookaside: [64 * 1024]u8 align(8) = undefined;

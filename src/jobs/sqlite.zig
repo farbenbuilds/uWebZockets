@@ -27,7 +27,7 @@ pub const Store = struct {
     first_slot: usize,
     verified: bool = false,
 
-    /// Run the migration first. A busy timeout would stall the worker loop.
+    /// Run the migration first. Requires UTF-8 and a zero busy timeout.
     pub fn prepare(db: *sqlite.Db, first_slot: usize) types.Error!Store {
         if (db.sealed or db.handle == null) return error.NotReady;
         if (db.active_index != null) return error.Busy;
@@ -51,7 +51,7 @@ pub const Store = struct {
             }
         }
 
-        check_busy_policy(db, first_slot) catch |err| return map_error(err);
+        check_connection(db, first_slot) catch |err| return map_error(err);
         for (std.enums.values(Statement), 0..) |statement, offset| {
             db.prepare(first_slot + offset, source(statement)) catch |err| return map_error(err);
         }
@@ -305,7 +305,15 @@ fn map_error(err: DbError) types.Error {
     };
 }
 
-fn check_busy_policy(db: *sqlite.Db, slot: usize) DbError!void {
+fn check_connection(db: *sqlite.Db, slot: usize) DbError!void {
+    // The schema checks text byte lengths and NULs in the database encoding.
+    {
+        try db.prepare(slot, "PRAGMA encoding");
+        var rows = try db.query(slot, &.{});
+        defer rows.deinit();
+        const row = try rows.next() orelse return error.InvalidConfiguration;
+        if (!std.mem.eql(u8, try row.get([]const u8, 0), "UTF-8")) return error.InvalidConfiguration;
+    }
     try db.prepare(slot, "PRAGMA busy_timeout");
     var rows = try db.query(slot, &.{});
     defer rows.deinit();

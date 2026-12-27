@@ -70,14 +70,16 @@ Startup waits for SQL and any registered migration barrier, then checks
 the queue and schedule columns without scanning stored jobs. The startup
 deadline includes the database reply.
 
-For SQLite, run `uz.sql.migrate_sqlite.run` with `jobs.sqlite.migration(id)`
-in the application history. Reserve `jobs.sqlite.statement_count` contiguous
+Use a UTF-8 SQLite database with a zero busy timeout. The migration checks
+text lengths in bytes, so `Store.prepare` rejects UTF-16 databases.
+Run `uz.sql.migrate_sqlite.run` with `jobs.sqlite.migration(id)` in the
+application history. Reserve `jobs.sqlite.statement_count` contiguous
 empty slots, call `jobs.sqlite.Store.prepare(&db, first_slot)`, then `db.seal()`.
 Pass `.{ .sqlite = &store }` to `Jobs.init`. Register the queue hooks and keep
 the connection open until the App drains. Prepared operations execute inline.
-SQLite uses `BEGIN IMMEDIATE` for claims and a zero busy timeout. A competing
-writer yields a bounded failure. Avoid holding a transaction or row cursor
-across event-loop turns. File I/O and large queries can still stall a worker.
+SQLite uses `BEGIN IMMEDIATE` for claims. A competing writer yields a bounded
+failure. Avoid holding a transaction or row cursor across event-loop turns.
+File I/O and large queries can still stall a worker.
 
 ## Enqueue and commit
 
