@@ -157,6 +157,35 @@ test "s3 signing: presigned PUT with port, temporary credentials and query" {
     try expect_equal(expected, try signing.presign(&output, input));
 }
 
+const noncanonical_hosts = [_][]const u8{
+    "bucket.example:443", "bucket.example:0443", "bucket.example:09000",
+    "bucket.example:+80", "bucket.example:8_0",  "bucket.example:",
+};
+
+test "s3 signing: sign accepts only ports emitted verbatim by the HTTPS client" {
+    var input = request;
+    var storage: signing.Storage = .{};
+    defer signing.clear(&storage);
+    for (noncanonical_hosts) |host| {
+        input.host = host;
+        try expect_error(error.InvalidHost, signing.sign(&storage, input));
+    }
+    input.host = "bucket.example:80";
+    _ = try signing.sign(&storage, input);
+}
+
+test "s3 signing: presign rejects explicit HTTPS default and noncanonical ports" {
+    var input = query_request;
+    var output: [1024]u8 = undefined;
+    for (noncanonical_hosts) |host| {
+        input.host = host;
+        try expect_error(error.InvalidHost, signing.presign(&output, input));
+    }
+    input.host = "bucket.example:65535";
+    const url = try signing.presign(&output, input);
+    try expect(std.mem.startsWith(u8, url, "https://bucket.example:65535/test.txt?"));
+}
+
 test "s3 signing: invalid credentials, host, region and malformed UTC dates fail closed" {
     var input = request;
     var storage: signing.Storage = .{};

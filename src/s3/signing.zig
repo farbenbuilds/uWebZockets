@@ -124,7 +124,8 @@ pub fn validate_host(host: []const u8) Error!void {
     for (port) |byte| {
         if (!std.ascii.isDigit(byte)) return error.InvalidHost;
     }
-    _ = std.fmt.parseUnsigned(u16, port, 10) catch return error.InvalidHost;
+    const number = std.fmt.parseUnsigned(u16, port, 10) catch return error.InvalidHost;
+    if (number == 443) return error.InvalidHost;
 }
 
 fn validate_timestamp(timestamp: []const u8) Error!void {
