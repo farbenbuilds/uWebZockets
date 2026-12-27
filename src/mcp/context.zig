@@ -1,7 +1,7 @@
 //! Lifetime-bound tool metadata and copyable, generation-checked signals.
 const abort = @import("../http/abort.zig");
 const trace = @import("../observability/trace.zig");
-const tracing = @import("module_options").trace;
+const options = @import("module_options");
 
 pub const ProgressError = error{ Closed, InvalidProgress, Backpressure };
 pub const Publish = *const fn (*anyopaque, u64, u32, ?u32) ProgressError!void;
@@ -32,5 +32,5 @@ pub const McpContext = struct {
     deadline_ms: u64,
     signal: abort.AbortSignal,
     progress: ?Progress = null,
-    span: if (tracing) ?trace.Handle else void = if (tracing) null else {},
+    span: if (options.trace) ?trace.Handle else void = if (options.trace) null else {},
 };
