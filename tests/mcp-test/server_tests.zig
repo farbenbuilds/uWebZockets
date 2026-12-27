@@ -89,10 +89,12 @@ const Fixture = struct {
     stop_in_middleware: bool = false,
     stop_in_handler: bool = false,
     audits: usize = 0,
+    failure: ?mcp.Failure = null,
     principal_stable: bool = false,
 
     fn audit(ctx: ?*anyopaque, entry: mcp.Audit) void {
         const self: *Fixture = @ptrCast(@alignCast(ctx.?));
+        self.failure = entry.failure;
         self.dropped = entry.status == .dropped and entry.request_id == 1 and
             std.mem.eql(u8, entry.tool, "planet_lookup") and std.mem.eql(u8, entry.principal, "test");
     }
@@ -322,10 +324,22 @@ fn private_response(req: *api.Request, res: *api.Response) void {
     if (std.mem.eql(u8, req.path, "/private")) {
         return res.end_best_effort("500 Internal Server Error", "secret SQL diagnostic");
     }
-    if (std.mem.eql(u8, req.path, "/oversize")) return res.end_best_effort("200 OK", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+    if (std.mem.eql(u8, req.path, "/oversize")) return res.end_best_effort("200 OK", &@as([129]u8, @splat('x')));
+    if (std.mem.eql(u8, req.path, "/escaped")) return res.end_best_effort("200 OK", &@as([100]u8, @splat(1)));
+    if (std.mem.eql(u8, req.path, "/ambiguous")) {
+        const fields = "Content-Type: text/plain\r\nContent-Type: application/json\r\n";
+        return res.end_with_headers_best_effort("200 OK", fields, "secret");
+    }
     if (std.mem.eql(u8, req.path, "/invalid")) {
         return res.end_with_headers_best_effort("200 OK", "Content-Type: application/json\r\n", "{\"debug\":\"secret\"}");
     }
+    if (std.mem.eql(u8, req.path, "/unknown_type")) {
+        return res.end_with_headers_best_effort("200 OK", "Content-Type: application/secret\r\n", "secret");
+    }
+    if (std.mem.eql(u8, req.path, "/bad_json")) {
+        return res.end_with_headers_best_effort("200 OK", "Content-Type: application/json\r\n", "{secret}");
+    }
+    if (std.mem.eql(u8, req.path, "/no_reply")) return;
     res.end_best_effort("200 OK", "secret fallback route");
 }
 
@@ -338,20 +352,41 @@ test "MCP server masks diagnostics, schema violations and output overflow, and p
     try f.init();
     defer f.deinit();
     _ = try f.app.get("/planet/3", private_response);
-    inline for (.{ "private", "oversize", "invalid" }) |name| {
+    const Case = struct { name: []const u8, failure: mcp.Failure };
+    const cases = [_]Case{
+        .{ .name = "private", .failure = error.HandlerStatus },
+        .{ .name = "oversize", .failure = error.ResultTooLarge },
+        .{ .name = "invalid", .failure = error.InvalidOutput },
+        .{ .name = "unknown_type", .failure = error.UnsupportedMediaType },
+        .{ .name = "bad_json", .failure = error.InvalidPayload },
+        .{ .name = "no_reply", .failure = error.IncompleteResponse },
+        .{ .name = "escaped", .failure = error.ResponseTooLarge },
+        .{ .name = "ambiguous", .failure = error.InvalidHeaders },
+    };
+    inline for (cases) |case| {
+        const name = case.name;
         _ = try f.app.get("/" ++ name, private_response);
         _ = try f.app.describe(.get, "/" ++ name, &.{
             .mcp = .{},
             .output_schema = if (comptime std.mem.eql(u8, name, "invalid")) lookup.output_schema else null,
         });
     }
-    f.server.config.limits.result_bytes = 32;
+    f.server.config.limits.result_bytes = 128;
+    f.server.config.limits.response_bytes = 512;
+    f.server.config.context = &f;
+    f.server.config.audit = Fixture.audit;
     try f.ready();
-    inline for (.{ invoke("private"), invoke("oversize"), invoke("invalid"), call }) |msg| {
-        try f.send(.post, msg);
+    inline for (cases) |case| {
+        try f.send(.post, invoke(case.name));
         try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
         try expect(contains(u8, f.reply.body(), "secret") == null);
+        try expect(contains(u8, f.reply.body(), @errorName(case.failure)) == null);
+        try equal(@as(?mcp.Failure, case.failure), f.failure);
     }
+    try f.send(.post, call);
+    try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
+    try expect(contains(u8, f.reply.body(), "secret") == null);
+    try expect(f.failure == null);
     try equal(0, f.calls);
 }
 

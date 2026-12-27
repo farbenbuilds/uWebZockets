@@ -30,6 +30,7 @@ pub const Audit = struct {
     request_id: u64,
     duration_ms: u64,
     status: Outcome,
+    failure: ?capture.Failure = null,
 };
 
 const Id = struct {
@@ -157,7 +158,7 @@ pub const Call = struct {
             return self.respond(res, if (sink.code >= 400) sink.result(tool) else .{ .defined_error = "Access denied" });
         }
         if (asynchronous or msg.progress_token != null) {
-            self.stream = reply.stream(outer, res, server.config.limits) orelse return self.finish(.dropped);
+            self.stream = reply.stream(outer, res, server.config.limits) orelse return self.finish(.dropped, null);
             if (msg.progress_token != null) {
                 self.meta.progress = .{ .owner = self, .generation = self.serial, .publish = publish };
                 sink.progress = self.meta.progress;
@@ -306,8 +307,13 @@ pub const Call = struct {
         return results.call(out, id, value);
     }
 
-    fn respond(self: *Call, response: ?*Response, value: results.Value) void {
+    fn respond(self: *Call, response: ?*Response, captured: capture.Failure!results.Value) void {
         self.phase = .finishing;
+        var failure: ?capture.Failure = null;
+        const value: results.Value = captured catch |err| blk: {
+            failure = err;
+            break :blk .internal_error;
+        };
         var status: Outcome = switch (value) {
             .defined_error => .rejected,
             .internal_error => .internal_error,
@@ -321,18 +327,22 @@ pub const Call = struct {
         else
             limits.response_bytes;
         const out = storage[0..cap];
-        const data = self.encode(out, value) catch blk: {
+        const data = self.encode(out, value) catch |err| blk: {
             status = .internal_error;
-            break :blk self.encode(out, .internal_error) catch return self.finish(.dropped);
+            failure = switch (err) {
+                error.InvalidResult => error.InvalidPayload,
+                error.WriteFailed => error.ResponseTooLarge,
+            };
+            break :blk self.encode(out, .internal_error) catch return self.finish(.dropped, failure);
         };
         if (self.stream) |stream| {
             if (!reply.send(stream, data)) status = .dropped;
-            return self.finish(status);
+            return self.finish(status, failure);
         }
         // Ending a response can synchronously export its parent HTTP span.
         observation.finish(self.child, status != .ok);
         reply.json(response.?, data);
-        self.retire(if (response.?.is_complete()) status else .dropped);
+        self.retire(if (response.?.is_complete()) status else .dropped, failure);
     }
 
     pub fn cancel(self: *Call, reason: abort.AbortReason) void {
@@ -344,10 +354,10 @@ pub const Call = struct {
         if (reason == .connection_closed) status = .dropped;
         if (self.stream) |stream| {
             var bytes: [512]u8 = undefined;
-            const data = results.failure(&bytes, self.id.get(), -32800, "Request cancelled") catch return self.finish(.dropped);
+            const data = results.failure(&bytes, self.id.get(), -32800, "Request cancelled") catch return self.finish(.dropped, null);
             if (!reply.send(stream, data)) status = .dropped;
         }
-        self.finish(status);
+        self.finish(status, null);
     }
 
     fn release(self: *Call) void {
@@ -359,13 +369,13 @@ pub const Call = struct {
         if (stream) |session| session.close();
     }
 
-    fn finish(self: *Call, status: Outcome) void {
+    fn finish(self: *Call, status: Outcome, failure: ?capture.Failure) void {
         self.phase = .finishing;
         observation.finish(self.child, status != .ok);
-        self.retire(status);
+        self.retire(status, failure);
     }
 
-    fn retire(self: *Call, status: Outcome) void {
+    fn retire(self: *Call, status: Outcome, failure: ?capture.Failure) void {
         defer if (self.token.state != .completing) self.release();
         self.wake = null;
         self.last_progress = null;
@@ -382,10 +392,16 @@ pub const Call = struct {
             .request_id = self.serial,
             .duration_ms = self.owner.scheduler.?.current_time_ms() -| self.start_ms,
             .status = status,
+            .failure = failure,
         };
         if (self.owner.config.audit) |callback| return callback(self.owner.config.context, audit);
-        log.info("tool={s} principal={s} status={s} duration_ms={d} request_id={d}", .{
-            audit.tool, audit.principal, @tagName(status), audit.duration_ms, audit.request_id,
+        log.info("tool={s} principal={s} status={s} duration_ms={d} request_id={d} failure={s}", .{
+            audit.tool,
+            audit.principal,
+            @tagName(status),
+            audit.duration_ms,
+            audit.request_id,
+            if (failure) |err| @errorName(err) else "none",
         });
     }
 };

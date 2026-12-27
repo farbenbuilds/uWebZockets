@@ -3,6 +3,7 @@ pub const protocol_version = "2025-11-25";
 pub const Server = @import("server.zig").Server;
 pub const Config = @import("server.zig").Config;
 pub const Audit = @import("invocation.zig").Audit;
+pub const Failure = @import("capture.zig").Failure;
 pub const Progress = @import("context.zig").Progress;
 pub const observation = @import("observation.zig");
 pub const security = @import("security.zig");

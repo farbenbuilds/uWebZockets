@@ -253,7 +253,10 @@ Application handlers and telemetry sinks own their allocation policies.
 
 `Config.audit` receives the registered tool name, public principal,
 outcome, duration in milliseconds and worker-assigned request number.
-The default logger uses those fields. Correlate with `req.mcp.?.audit_id`.
+For unexpected handler or encoding failures, `Audit.failure` reports a
+fixed `mcp.Failure` category such as `HandlerStatus`, `InvalidOutput`
+or `ResponseTooLarge`. The client receives a generic error. The default
+logger uses the same fields. Correlate with `req.mcp.?.audit_id`.
 Arguments, results, credentials, session IDs and client-selected request
 IDs stay out of the audit, metrics and tool spans. Extend logging only
 with an explicit allowlist. HTTP request logging needs its own policy.
@@ -262,7 +265,11 @@ Metrics expose `uwz_mcp_events_total` with fixed event labels for session
 open and close, calls, failures, cancellations, drops and rate limits.
 Tracing adds `mcp.tools.call` beneath the HTTP span with the public
 `mcp.tool.name`. The child records execution. The HTTP parent and drop
-counter account for subsequent transport failure.
+counter account for subsequent transport failure. Session creation,
+termination, throttling and dropped output produce `mcp.session.open`,
+`mcp.session.close`, `mcp.rate_limit` and `mcp.drop`. They use the
+active trace when available. Background work such as expiry can start
+a new trace. Tracing also works with metrics disabled.
 
 ```sh
 zig build mcp-example mcp-allocations -Dmcp=true
