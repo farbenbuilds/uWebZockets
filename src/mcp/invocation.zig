@@ -201,7 +201,9 @@ pub const Call = struct {
 
     fn after_completion(ctx: *anyopaque) void {
         const self: *Call = @ptrCast(@alignCast(ctx));
-        std.debug.assert(!self.active);
+        // The one-shot token has finished writing its own state. A close
+        // may now dispatch another request and safely arm a new generation.
+        self.release();
     }
 
     pub fn matches(self: *const Call, id: []const u8) bool {
@@ -236,7 +238,7 @@ pub const Call = struct {
                 payload.headers,
                 payload.body,
             ) catch {
-                if (self.active) self.cancel(.connection_closed);
+                if (payload.token.is_pending()) self.cancel(.connection_closed);
             },
         }
     }
@@ -308,7 +310,7 @@ pub const Call = struct {
     pub fn cancel(self: *Call, reason: abort.AbortReason) void {
         if (!self.active) return;
         _ = self.controller.abort(reason);
-        self.token.cancel();
+        if (self.token.state != .completing) self.token.cancel();
         var status: Outcome = if (reason == .timeout) .timeout else .cancelled;
         if (reason == .connection_closed) status = .dropped;
         if (self.stream) |stream| {
@@ -319,14 +321,20 @@ pub const Call = struct {
         self.finish(status);
     }
 
-    fn finish(self: *Call, status: Outcome) void {
+    fn release(self: *Call) void {
+        const stream = self.stream;
+        self.stream = null;
         self.active = false;
+        // A pipelined HTTP/1 request may reuse this entire slot inside close.
+        if (stream) |session| session.close();
+    }
+
+    fn finish(self: *Call, status: Outcome) void {
+        defer if (self.token.state != .completing) self.release();
         self.wake = null;
         self.last_progress = null;
         self.total = null;
         observation.finish(self.child, status != .ok);
-        if (self.stream) |stream| stream.close();
-        self.stream = null;
         if (status != .ok) observation.record(self.worker, .failed);
         if (status == .cancelled or status == .timeout) observation.record(self.worker, .cancelled);
         if (status == .dropped) observation.record(self.worker, .dropped);

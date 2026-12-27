@@ -433,3 +433,37 @@ test "MCP server can reuse the HTTP bearer decision without sending a second cha
     try req.add_header("authorization", "Bearer example");
     try expect(!policy.accepts(&req));
 }
+
+const CloseProbe = struct {
+    fixture: *Fixture,
+    woke: bool = false,
+    admitted: bool = false,
+
+    fn wake(ctx: *anyopaque, _: u32) void {
+        const self: *CloseProbe = @ptrCast(@alignCast(ctx));
+        const f = self.fixture;
+        self.woke = true;
+        self.admitted = mcp.sessions.lookup(&f.server.table, &f.sid, "test", f.scheduler.current_time_ms()) != null;
+    }
+
+    fn occupancy(_: *anyopaque, _: u32) usize {
+        return 0;
+    }
+};
+
+test "MCP server retires a session before its GET close wakes a buffered request" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.ready();
+    var probe = CloseProbe{ .fixture = &f };
+    var pool = try support.sse.Pool.init(std.testing.allocator, 1, 2048);
+    defer pool.deinit(std.testing.allocator);
+    const sub = try pool.acquire(.{});
+    defer sub.slot.release();
+    sub.slot.binding = .{ .context = &probe, .wake = CloseProbe.wake, .abort = CloseProbe.wake, .occupancy = CloseProbe.occupancy };
+    f.server.channels[0].listener = sub;
+    try f.send(.delete, "");
+    try expect(probe.woke);
+    try expect(!probe.admitted);
+}

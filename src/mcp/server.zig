@@ -150,7 +150,7 @@ pub const Server = struct {
         const scheduler = self.scheduler orelse return;
         _ = scheduler.cancel(&self.alarm);
         for (&self.table.slots, 0..) |*slot, index| {
-            if (!slot.active) continue;
+            if (!slot.active or slot.retiring) continue;
             self.retire(.{ .index = index, .generation = slot.generation }, .shutdown);
         }
     }
@@ -165,9 +165,11 @@ pub const Server = struct {
 
     fn retire(self: *Server, session: sessions.Handle, reason: @import("../http/abort.zig").AbortReason) void {
         const channel = &self.channels[session.index];
-        channel.pending.cancel(reason);
-        if (channel.listener) |listener| listener.close();
+        self.table.slots[session.index].retiring = true;
+        const listener = channel.listener;
         channel.listener = null;
+        channel.pending.cancel(reason);
+        if (listener) |stream| stream.close();
         observation.record(channel.worker, .session_closed);
         channel.worker = null;
         const removed = sessions.remove(&self.table, session);
@@ -192,7 +194,7 @@ pub const Server = struct {
         const scheduler = self.scheduler.?;
         var next: u64 = std.math.maxInt(u64);
         for (&self.table.slots, &self.channels) |*slot, *channel| {
-            if (!slot.active) continue;
+            if (!slot.active or slot.retiring) continue;
             next = @min(next, slot.expires_ms);
             if (channel.pending.active) next = @min(next, channel.pending.next_deadline());
         }
@@ -209,8 +211,8 @@ pub const Server = struct {
             const listener = channel.listener orelse continue;
             if (reply.send(listener, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}")) continue;
             observation.record(channel.worker, .dropped);
-            listener.close();
             channel.listener = null;
+            listener.close();
         }
     }
 

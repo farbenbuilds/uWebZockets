@@ -40,6 +40,8 @@ pub const Slot = struct {
     expires_ms: u64 = 0,
     initialized: bool = false,
     active: bool = false,
+    /// Remain reserved but invisible until all transport wakeups return.
+    retiring: bool = false,
 };
 
 /// Session and rate state are local to the event loop running the service.
@@ -129,7 +131,7 @@ pub fn lookup(
 ) ?Handle {
     if (id.len != id_length) return null;
     for (&table.slots, 0..) |*slot, i| {
-        if (!slot.active or now_ms >= slot.expires_ms) continue;
+        if (!slot.active or slot.retiring or now_ms >= slot.expires_ms) continue;
         if (!std.crypto.timing_safe.eql([id_length]u8, slot.id, id[0..id_length].*)) continue;
         const owner = &slot.principal;
         if (!std.mem.eql(u8, owner.bytes[0..owner.len], principal)) return null;
@@ -141,7 +143,7 @@ pub fn lookup(
 /// The scheduler drains this handle before calling remove and polling for another.
 pub fn expired(table: *const Table, now_ms: u64) ?Handle {
     for (&table.slots, 0..) |*slot, i| {
-        if (!slot.active or now_ms < slot.expires_ms) continue;
+        if (!slot.active or slot.retiring or now_ms < slot.expires_ms) continue;
         return .{ .index = i, .generation = slot.generation };
     }
     return null;
@@ -202,7 +204,7 @@ pub fn consume_principal(
 pub fn consume_session(table: *Table, limits: RateLimits, handle: Handle, now_ms: u64) bool {
     if (!current(table, handle)) return false;
     const slot = &table.slots[handle.index];
-    if (now_ms >= slot.expires_ms) return false;
+    if (slot.retiring or now_ms >= slot.expires_ms) return false;
     return consume(&slot.window, limits.per_session, limits.window_ms, now_ms);
 }
 

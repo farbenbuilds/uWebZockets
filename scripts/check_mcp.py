@@ -319,6 +319,34 @@ def check_streams(server, headers):
         final_event(server, stream, 19)
 
 
+def check_pipeline(server, headers):
+    # Closing one event stream can synchronously dispatch the next request.
+    def frame(number):
+        data = message("tools/call", number, name="wait", arguments={"ms": 20})
+        body = json.dumps(data, separators=(",", ":")).encode()
+        fields = {"Host": HOST, "Accept": f"{JSON}, {SSE}", "Content-Type": JSON,
+                  "Content-Length": len(body), **headers}
+        if number == 22:
+            fields["Connection"] = "close"
+        head = "".join(f"{k}: {v}\r\n" for k, v in fields.items())
+        return b"POST /mcp HTTP/1.1\r\n" + head.encode() + b"\r\n" + body
+
+    with socket.create_connection((HOST, server.port), timeout=5) as connection:
+        connection.sendall(frame(21) + frame(22))
+        data = bytearray()
+        while data.count(b"\r\n0\r\n\r\n") < 2:
+            block = connection.recv(4096)
+            require(block, "pipelined calls closed before both final events")
+            data.extend(block)
+            require(len(data) < MAX_BYTES, "pipelined calls exceeded the response budget")
+    check_redaction(server, data)
+    require(data.count(b"HTTP/1.1 200 OK") == 2, "missing pipelined HTTP responses")
+    events = [json.loads(line[5:]) for line in data.splitlines() if line.startswith(b"data:")]
+    require(len(events) == 2, "expected two pipelined results")
+    for number, event_body in enumerate(events, 21):
+        check_result(unpack(event_body, number), {"done": True})
+
+
 def main():
     if len(sys.argv) > 2:
         raise SystemExit("usage: python3 -B scripts/check_mcp.py [path/to/mcp_server]")
@@ -332,6 +360,7 @@ def main():
         check_discovery(server, headers)
         check_calls(server, headers)
         check_streams(server, headers)
+        check_pipeline(server, headers)
         request(server, headers, method="DELETE", status=204)
         request(server, headers, message("ping", 20), status=404)
         previous = initialize(server, PREVIOUS)
