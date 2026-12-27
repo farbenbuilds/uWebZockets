@@ -73,7 +73,7 @@ pub fn arena(comptime block_count: usize, comptime block_bytes: usize) type {
         pub fn read(self: *const Self, chain: Chain, dest: []u8) ReadError![]const u8 {
             assert(chain.len <= capacity);
             if (dest.len < chain.len) return error.BufferTooSmall;
-            var remaining = dest[0..chain.len];
+            var remaining: []u8 = dest[0..chain.len];
             var index = chain.head;
             while (remaining.len != 0) {
                 const offset = block_offset(index);

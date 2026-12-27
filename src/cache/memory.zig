@@ -136,8 +136,12 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
                 return error.MissingTraceClock;
             @memset(&self.slots, .{});
             @memset(std.mem.asBytes(&self.keys), 0);
-            @memset(std.mem.asBytes(&self.payloads), 0);
-            if (bytes) self.arena.init();
+            if (bytes) {
+                @memset(&self.payloads, .{});
+                self.arena.init();
+            } else {
+                @memset(std.mem.asBytes(&self.payloads), 0);
+            }
             self.config = config;
             self.hand = 0;
             self.sweep_cursor = 0;
@@ -196,7 +200,7 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
             const lifetime = try ttl.resolve(self.config.default_ttl_ms);
             if (bytes and value.len > self.arena.storage.len) return error.ValueTooLarge;
             const probe = try self.search(&key, now_ms);
-            const index = probe.match orelse probe.vacant orelse self.victim(probe.home, probes, false);
+            const index = probe.match orelse (probe.vacant orelse self.victim(probe.home, probes, false));
             var evictions: usize = 0;
             if (self.slots[index].active and !self.expire(index, now_ms)) {
                 self.discard(index);
