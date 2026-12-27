@@ -238,21 +238,21 @@ fn transport_failure(kind: client.FailureKind) policy.Failure {
 fn on_fetch(context: *anyopaque, outcome: client.FetchOutcome) void {
     const service: *S3 = @ptrCast(@alignCast(context));
     const pending = &service.pending.?;
+    const parser = &service.connection.parser;
     pending.sent +|= service.connection.body_sent;
-    pending.received +|= service.connection.parser.drained_length;
+    pending.received +|= parser.drained_length +| parser.body_length;
     if (pending.canceled) return;
-    switch (outcome) {
-        .failure => |failure| {
+    const headers = parser.headers[0..parser.header_count];
+    pending.result = switch (outcome) {
+        .failure => |failure| result: {
             const reason = pending.stream_error orelse transport_failure(failure.kind);
-            pending.result = .{ .outcome = .{ .failure = reason } };
+            if (!parser.head_parsed()) break :result .{ .outcome = .{ .failure = reason } };
+            break :result response.interrupted(&service.output, service.config, parser.status, headers, reason);
         },
-        .response => |view| {
-            pending.received +|= view.body.len;
-            pending.result = response.parse(&service.output, service.config, pending.input, view);
-            if (pending.result.outcome == .failure) {
-                pending.retry_ms = retry_after_ms(view.headers, clock.unix_ns(service.io) / std.time.ns_per_ms);
-            }
-        },
+        .response => |view| response.parse(&service.output, service.config, pending.input, view),
+    };
+    if (parser.head_parsed() and pending.result.outcome == .failure) {
+        pending.retry_ms = retry_after_ms(headers, clock.unix_ns(service.io) / std.time.ns_per_ms);
     }
 }
 

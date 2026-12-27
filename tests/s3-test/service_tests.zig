@@ -315,6 +315,50 @@ test "s3: worker distinguishes retry overhead from the successfully delivered bo
     try testing.expectEqualStrings("abc", bytes[0..@intCast(result.delivered_bytes)]);
 }
 
+test "s3: worker preserves retry instructions when the error body is interrupted" {
+    const partial = "HTTP/1.1 503 Busy\r\nContent-Length: 400\r\nRetry-After: 600\r\n" ++
+        "x-amz-request-id: busy-1\r\n\r\n<Error>";
+    var harness: Harness = .{};
+    try start(&harness, &.{ partial, ok ++ "abc" }, .{});
+    defer stop(&harness);
+    var bytes: [3]u8 = @splat(0);
+    var output: runner.Capture = .{};
+    const get: s3.Get = .{ .object = object, .destination = .{ .buffer = &bytes } };
+    const result = try runner.run(&harness.worker, .{ .get_object = get }, &output);
+    try testing.expectEqual(1, result.attempts);
+    try testing.expectEqual(503, result.status);
+    try testing.expectEqual(error.ServiceUnavailable, result.outcome.failure);
+    try testing.expectEqualStrings("busy-1", result.request_id);
+    try testing.expectEqual(7, result.bytes_received);
+    try testing.expectEqual(0, result.delivered_bytes);
+    try testing.expect(std.mem.allEqual(u8, &bytes, 0));
+}
+
+test "s3: worker counts decoded retry bytes and ignores incomplete XML" {
+    // A complete-looking envelope is untrusted until HTTP framing is complete.
+    const prefix = "<Error><Code>AccessDenied</Code></Error>";
+    const partial = "HTTP/1.1 503 Busy\r\nContent-Length: 400\r\n\r\n" ++ prefix;
+    const denied = "HTTP/1.1 403 Forbidden\r\nContent-Length: 50\r\nx-amz-request-id: synthetic-private\r\n\r\nx";
+    var harness: Harness = .{};
+    try start(&harness, &.{ partial, ok ++ "abc", denied, ok ++ "def" }, .{});
+    defer stop(&harness);
+    var bytes: [3]u8 = undefined;
+    var output: runner.Capture = .{};
+    const get: s3.Request = .{ .get_object = .{ .object = object, .destination = .{ .buffer = &bytes } } };
+    const result = try runner.run(&harness.worker, get, &output);
+    try testing.expectEqual(2, result.attempts);
+    try testing.expect(result.outcome == .object);
+    try testing.expectEqual(prefix.len + 3, result.bytes_received);
+    try testing.expectEqual(3, result.delivered_bytes);
+    try testing.expectEqualStrings("abc", &bytes);
+    const rejected = try runner.run(&harness.worker, get, &output);
+    try testing.expectEqual(1, rejected.attempts);
+    try testing.expectEqual(403, rejected.status);
+    try testing.expectEqual(error.AccessDenied, rejected.outcome.failure);
+    try testing.expectEqual(0, rejected.request_id.len);
+    try testing.expectEqual(1, rejected.bytes_received);
+}
+
 test "s3: worker never replays a truncated transfer, failed sink or consumed producer" {
     var harness: Harness = .{};
     const check: peer.ExpectedRequest = .{ .line = get_line };
@@ -326,6 +370,8 @@ test "s3: worker never replays a truncated transfer, failed sink or consumed pro
     const get: s3.Request = .{ .get_object = .{ .object = object, .destination = .{ .sink = sink.sink() } } };
     const truncated = try runner.run(&harness.worker, get, &output);
     try testing.expectEqual(error.Closed, truncated.outcome.failure);
+    try testing.expectEqual(200, truncated.status);
+    try testing.expectEqual(2, truncated.bytes_received);
     try testing.expectEqual(1, truncated.attempts);
     try testing.expectEqual(2, sink.offset);
     sink.fail = true;

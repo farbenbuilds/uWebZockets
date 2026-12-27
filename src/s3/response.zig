@@ -58,11 +58,16 @@ fn copy_text(output: []u8, value: []const u8) []const u8 {
     return output[0..value.len];
 }
 
-fn failure(storage: *Storage, config: Config, view: client.ResponseView, id: []const u8) Result {
+fn support_id(storage: *Storage, config: Config, headers: []const client.Header, fallback: []const u8) []const u8 {
+    const id = (header(headers, "x-amz-request-id") catch null) orelse "";
+    const raw_id = if (id.len > 0) id else fallback;
+    return copy_text(&storage.id, policy.safe_id(raw_id, config.credentials));
+}
+
+fn failure(storage: *Storage, config: Config, view: client.ResponseView) Result {
     var text: [384]u8 = undefined;
-    const detail = xml.parse_error(view.body, &text) catch xml.ServiceError{};
-    const raw_id = if (id.len > 0) id else detail.request_id;
-    const request_id = copy_text(&storage.id, policy.safe_id(raw_id, config.credentials));
+    const detail: xml.ServiceError = if (view.body.len == 0) .{} else xml.parse_error(view.body, &text) catch .{};
+    const request_id = support_id(storage, config, view.headers, detail.request_id);
     const region = header(view.headers, "x-amz-bucket-region") catch null;
     var reason = policy.service_failure(view.status, detail.code);
     if (reason == error.Redirect) {
@@ -70,6 +75,25 @@ fn failure(storage: *Storage, config: Config, view: client.ResponseView, id: []c
         if (reported.len != 0 and !std.mem.eql(u8, config.region, reported)) reason = error.RegionMismatch;
     }
     return .{ .outcome = .{ .failure = reason }, .status = view.status, .request_id = request_id };
+}
+
+/// A valid error status still controls replay after an interrupted body.
+/// Never interpret a partial XML envelope or turn an incomplete 2xx into success.
+pub fn interrupted(
+    storage: *Storage,
+    config: Config,
+    status: u16,
+    headers: []const client.Header,
+    reason: policy.Failure,
+) Result {
+    if (status >= 300 and (reason == error.Closed or reason == error.Timeout)) {
+        return failure(storage, config, .{ .status = status, .headers = headers, .body = "" });
+    }
+    return .{
+        .outcome = .{ .failure = reason },
+        .status = status,
+        .request_id = support_id(storage, config, headers, ""),
+    };
 }
 
 fn object_metadata(storage: *Storage, operation: policy.Operation, headers: []const client.Header) error{InvalidResponse}!Metadata {
@@ -111,16 +135,15 @@ fn success(storage: *Storage, request: Request, view: client.ResponseView) Respo
 /// Consume the entire response before declaring success. Copy and completion
 /// may return XML errors after having already sent their 200 response headers.
 pub fn parse(storage: *Storage, config: Config, request: Request, view: client.ResponseView) Result {
-    const raw_id = (header(view.headers, "x-amz-request-id") catch null) orelse "";
-    if (view.status < 200 or view.status >= 300) return failure(storage, config, view, raw_id);
+    if (view.status < 200 or view.status >= 300) return failure(storage, config, view);
     const outcome: Outcome = success(storage, request, view) catch |err| switch (err) {
-        error.EmbeddedError => return failure(storage, config, view, raw_id),
+        error.EmbeddedError => return failure(storage, config, view),
         error.BufferTooSmall => .{ .failure = error.BufferTooSmall },
         else => .{ .failure = error.InvalidResponse },
     };
     return .{
         .outcome = outcome,
         .status = view.status,
-        .request_id = copy_text(&storage.id, policy.safe_id(raw_id, config.credentials)),
+        .request_id = support_id(storage, config, view.headers, ""),
     };
 }
