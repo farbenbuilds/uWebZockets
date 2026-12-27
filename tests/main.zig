@@ -8,6 +8,7 @@ comptime {
         _ = @import("mcp-test/wire_tests.zig");
         _ = @import("mcp-test/transport_tests.zig");
         _ = @import("mcp-test/server_tests.zig");
+        _ = @import("mcp-test/deferred_tests.zig");
     }
     _ = @import("cache-test/feature_tests.zig");
     if (module_options.cache) {

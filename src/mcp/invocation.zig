@@ -1,5 +1,5 @@
 //! One in-flight invocation per session. The transport owns the event stream.
-//! Only copied IDs, abort state and the existing async token survive dispatch.
+//! Deferred routes borrow a stable synthetic request until their token retires.
 const std = @import("std");
 const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
@@ -66,6 +66,9 @@ pub const Call = struct {
     controller: abort.AbortController = .{},
     token: deferred.AsyncResponseState = .{},
     stream: ?sse.Session = null,
+    synthetic: transport.Synthetic = undefined,
+    retained: transport.Retained = .{},
+    meta: context.McpContext = undefined,
     id: Id = .{},
     canonical: Id = .{},
     progress_token: Id = .{},
@@ -116,8 +119,7 @@ pub const Call = struct {
             wire.rpc_request(&envelope, method, params) catch return self.invalid(res)
         else
             body;
-        var scratch: transport.Synthetic = undefined;
-        const req = scratch.prepare(outer, tool.method, tool.path, msg.arguments, payload) catch return self.invalid(res);
+        const req = self.synthetic.prepare(outer, tool.method, tool.path, msg.arguments, payload) catch return self.invalid(res);
         const router = server.router.?;
         const route = router.match_explicit_request(req, tool.method) orelse return self.invalid(res);
         if (!std.mem.eql(u8, tool.path, route.template)) return self.invalid(res);
@@ -126,17 +128,19 @@ pub const Call = struct {
             const confirm = server.config.confirm orelse return self.denied(res);
             if (!confirm(server.config.context, user, outer, tool.name(), msg.arguments)) return self.denied(res);
         }
-        var meta: context.McpContext = .{
-            .principal = user.principal,
+        const asynchronous = handler == .asynchronous or handler == .contextual_async;
+        if (asynchronous) self.retained.retain(req) catch return self.invalid(res);
+        self.meta = .{
+            .principal = slot.principal.bytes[0..slot.principal.len],
             .session_id = &slot.id,
-            .request_id = msg.id.?,
+            .request_id = self.id.get(),
             .audit_id = self.serial,
             .deadline_ms = self.deadline_ms,
             .tool_name = tool.name(),
             .signal = self.controller.signal(),
             .span = self.child.span,
         };
-        req.mcp = &meta;
+        req.mcp = &self.meta;
         req.observation.worker = self.worker;
         req.observation.protocol = outer.observation.protocol;
         req.observation.span = self.child.span;
@@ -145,11 +149,11 @@ pub const Call = struct {
         if (router.run_middleware(req, &response) == .stop) {
             return self.respond(res, if (sink.code >= 400) sink.result(tool) else .{ .defined_error = "Access denied" });
         }
-        if (handler == .asynchronous or handler == .contextual_async or msg.progress_token != null) {
+        if (asynchronous or msg.progress_token != null) {
             self.stream = reply.stream(outer, res, server.config.limits) orelse return self.finish(.dropped);
             if (msg.progress_token != null) {
-                meta.progress = .{ .owner = self, .generation = self.serial, .publish = publish };
-                sink.progress = meta.progress;
+                self.meta.progress = .{ .owner = self, .generation = self.serial, .publish = publish };
+                sink.progress = self.meta.progress;
             }
         }
         switch (handler) {
@@ -327,6 +331,7 @@ pub const Call = struct {
     fn release(self: *Call) void {
         const stream = self.stream;
         self.stream = null;
+        self.retained.clear();
         self.active = false;
         // A pipelined HTTP/1 request may reuse this entire slot inside close.
         if (stream) |session| session.close();

@@ -20,7 +20,8 @@ pub const Progress = struct {
     }
 };
 
-/// Borrowed during middleware and route execution. The raw session ID is private.
+/// Borrowed through synchronous dispatch or until async completion or cancellation.
+/// The raw session ID is private.
 pub const McpContext = struct {
     principal: []const u8,
     session_id: []const u8,

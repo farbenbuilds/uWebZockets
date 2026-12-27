@@ -112,6 +112,37 @@ pub const Synthetic = struct {
     }
 };
 
+/// HTTP/1 may recycle the outer request while the POST event stream is open.
+/// A deferred callback keeps its own payload and forwarded header bytes.
+pub const Retained = struct {
+    // Allow room for the three synthetic representation headers.
+    bytes: [max_header_bytes + max_request_bytes + 128]u8 = undefined,
+    used: usize = 0,
+
+    pub fn retain(self: *Retained, request: *Request) error{BufferOverflow}!void {
+        std.debug.assert(self.used == 0 and request.extra_header_count == 0);
+        errdefer self.clear();
+        request.body = try self.copy(request.body);
+        for (0..request.header_count) |i| {
+            request.header_names[i] = try self.copy(request.header_names[i]);
+            request.header_values[i] = try self.copy(request.header_values[i]);
+        }
+    }
+
+    fn copy(self: *Retained, source: []const u8) error{BufferOverflow}![]const u8 {
+        if (source.len > self.bytes.len - self.used) return error.BufferOverflow;
+        const dst = self.bytes[self.used..][0..source.len];
+        @memcpy(dst, source);
+        self.used += source.len;
+        return dst;
+    }
+
+    pub fn clear(self: *Retained) void {
+        std.crypto.secureZero(u8, self.bytes[0..self.used]);
+        self.used = 0;
+    }
+};
+
 fn forward(name: []const u8) bool {
     const remove = [_][]const u8{
         "accept",        "accept-encoding", "connection", "transfer-encoding",   "upgrade",    "expect",
