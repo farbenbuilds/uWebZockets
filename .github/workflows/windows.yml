@@ -90,3 +90,7 @@ jobs:
       - name: Run SQLite jobs on IOCP
         shell: pwsh
         run: zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dtrace=true -Dtest-filter=jobs --summary all --test-timeout 120s
+
+      - name: Run worker cache tests with tracing
+        shell: pwsh
+        run: zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all --test-timeout 120s

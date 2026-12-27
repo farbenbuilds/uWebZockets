@@ -202,6 +202,29 @@ the Zig snippets from the jobs guide against the public package. The Windows and
 macOS runtime workflows exercise SQLite on IOCP and kqueue. Their live
 PostgreSQL tests skip with a named reason outside the Docker fixture.
 
+### Worker cache gates
+
+The Linux test and publish workflows exercise the [memory cache](docs/cache.md)
+with all four combinations of metrics and tracing. Windows and both macOS
+workflows run the traced suite natively. The Linux ASan/UBSan suite also
+includes the cache. Run the following checks from the repository root.
+
+```sh
+zig build test-unit -Dcache=true -Dtest-filter='memory cache:' --summary all
+zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all
+zig build test-unit -Dcache=true -Dmetrics=false -Dtest-filter='memory cache:' --summary all
+zig build test-unit -Dcache=true -Dmetrics=false -Dtrace=true -Dtest-filter='memory cache:' --summary all
+zig build cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true
+sh scripts/check_cache_feature_gates.sh
+sh scripts/check_package_paths.sh -Dcache=true
+```
+
+The tests exercise collisions, CLOCK eviction, TTL, memory limits, allocation
+and redaction. The consumer gate inspects disabled, unused and enabled binaries,
+executes the HTTP validator in all three, verifies compile-time rejection of
+pointer-bearing records and compiles the guide. The package gate uses the
+filtered source archive. No external service is needed.
+
 ### S3 gates
 
 The test and publish workflows exercise [S3](docs/s3.md) with a verified

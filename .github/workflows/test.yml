@@ -63,6 +63,14 @@ jobs:
           nix develop "path:." -c zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtest-filter=jobs --summary all
           nix develop "path:." -c zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtrace=true -Dtest-filter=jobs --summary all
 
+      - name: Verify the worker cache and examples
+        run: |
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dmetrics=false -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dmetrics=false -Dtrace=true -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true
+
       - name: Run tracing with and without the metrics registry
         run: |
           nix develop "path:." -c zig build test-unit -Dtrace=true --summary all
@@ -114,7 +122,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true -Dcache=true --summary all
 
   msan:
     name: MemorySanitizer
@@ -207,6 +215,11 @@ jobs:
         run: |
           nix develop "path:." -c sh scripts/check_jobs_feature_gates.sh
           nix develop "path:." -c sh scripts/check_package_paths.sh -Dsql=true -Djobs=true -Dsqlite=true
+
+      - name: Verify optional memory cache consumers
+        run: |
+          nix develop "path:." -c sh scripts/check_cache_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dcache=true
 
       - name: Compile a clean standalone Protobuf consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
