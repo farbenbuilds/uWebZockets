@@ -4,7 +4,8 @@ const Request = @import("../http/request.zig").Request;
 const Response = @import("../http/response.zig").Response;
 const sse = @import("../http/sse.zig");
 const results = @import("results.zig");
-const Limits = @import("transport.zig").Limits;
+const transport = @import("transport.zig");
+const Limits = transport.Limits;
 
 const private = "Cache-Control: no-store\r\n";
 const json_fields = private ++ "Content-Type: application/json\r\n";
@@ -35,15 +36,19 @@ pub fn failure(res: *Response, id: ?[]const u8, code: i32, message: []const u8) 
 
 pub fn supports_events(res: *const Response) bool {
     const pool = res.sse_pool orelse return false;
-    if (pool.slots.len == 0) return false;
+    if (pool.record_capacity() < transport.min_event_bytes) return false;
     return switch (res.target) {
-        .tcp => true,
+        .tcp => |connection| connection.sse_http1_record_capacity() >= transport.min_event_bytes,
         .http2 => |target| target.sse_connection != null,
         .http3 => false,
     };
 }
 
 pub fn stream(req: *const Request, res: *Response, limits: Limits) ?sse.Session {
+    if (!supports_events(res)) {
+        empty(res, "503 Service Unavailable");
+        return null;
+    }
     // Event IDs are deliberately absent. There is no per-session replay buffer.
     if (req.has_header("last-event-id")) {
         empty(res, "400 Bad Request");

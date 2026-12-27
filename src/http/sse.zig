@@ -240,6 +240,12 @@ pub const Pool = struct {
         return self.active;
     }
 
+    /// Capacity of one encoded event in an empty slot before route and wire limits.
+    pub fn record_capacity(self: *const Pool) usize {
+        if (self.slots.len == 0) return 0;
+        return self.slots[0].capacity() -| record_prefix;
+    }
+
     /// Detach live feeds and let the transport flush each bounded queue before
     /// its terminal chunk or END_STREAM. A wake can release the slot inline.
     pub fn drain(self: *Pool) void {

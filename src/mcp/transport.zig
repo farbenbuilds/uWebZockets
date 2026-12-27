@@ -9,6 +9,8 @@ pub const max_request_bytes = 16 * 1024;
 pub const max_response_bytes = 32 * 1024;
 pub const max_result_bytes = 8 * 1024;
 pub const max_header_bytes = 16 * 1024;
+/// Leave space for a terminal error with a maximum-length request ID.
+pub const min_event_bytes = 512;
 
 /// Runtime budgets can narrow, but never grow, the worker's fixed buffers.
 pub const Limits = struct {
@@ -25,7 +27,7 @@ pub const Limits = struct {
         if (self.argument_bytes == 0 or self.argument_bytes > self.request_bytes) return false;
         if (self.result_bytes == 0 or self.result_bytes > max_result_bytes) return false;
         if (self.response_bytes < 512 or self.response_bytes > max_response_bytes) return false;
-        return self.event_bytes >= 512 and self.event_bytes <= max_response_bytes;
+        return self.event_bytes >= min_event_bytes and self.event_bytes <= max_response_bytes;
     }
 };
 

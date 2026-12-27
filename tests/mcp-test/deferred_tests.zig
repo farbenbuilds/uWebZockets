@@ -115,7 +115,7 @@ const Worker = struct {
     }
 };
 
-fn exercise(comptime scenario: fn (u16) anyerror!void) !void {
+fn exercise(comptime scenario: fn (u16) anyerror!void, comptime queue_bytes: usize) !void {
     var allocator = std.testing.FailingAllocator.init(std.testing.allocator, .{
         .fail_index = 1,
         .resize_fail_index = 0,
@@ -123,7 +123,7 @@ fn exercise(comptime scenario: fn (u16) anyerror!void) !void {
     var app = try App.init_configured(std.testing.io, allocator.allocator(), .{
         .max_connections = 3,
         .max_sse_sessions = 2,
-        .sse_pending_bytes = pending_bytes,
+        .sse_pending_bytes = queue_bytes,
     });
     defer app.deinit();
     var worker = Worker{ .app = &app };
@@ -209,18 +209,28 @@ fn receive(client: loopback.Handle, comptime status: []const u8, storage: []u8) 
         return head;
     }
     var body: [512]u8 = undefined;
-    const len = try std.fmt.parseInt(usize, try field(head, "Content-Length: "), 10);
-    if (len > body.len) return error.ResponseTooLarge;
-    try read_exact(client, body[0..len]);
+    _ = try read_body(client, head, &body);
     return head;
 }
 
-fn initialize(client: loopback.Handle) !SessionId {
+fn read_body(client: loopback.Handle, head: []const u8, body: []u8) ![]const u8 {
+    const len = try std.fmt.parseInt(usize, try field(head, "Content-Length: "), 10);
+    if (len > body.len) return error.ResponseTooLarge;
+    try read_exact(client, body[0..len]);
+    return body[0..len];
+}
+
+fn initialize(client: loopback.Handle, events: bool) !SessionId {
     try send(client, null,
         \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}
     );
     var storage: [512]u8 = undefined;
-    const head = try receive(client, "200 OK", &storage);
+    const head = try read_until(client, &storage, "\r\n\r\n");
+    try expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+    var body: [512]u8 = undefined;
+    const result = try read_body(client, head, &body);
+    const capability = if (events) "\"listChanged\":true" else "\"listChanged\":false";
+    try expect(std.mem.indexOf(u8, result, capability) != null);
     const id = try field(head, "Mcp-Session-Id: ");
     try std.testing.expectEqual(mcp.sessions.id_length, id.len);
     const session = id[0..mcp.sessions.id_length].*;
@@ -250,8 +260,8 @@ fn echo_pair(port: u16) !void {
     defer loopback.close(a);
     const b = try connect(port);
     defer loopback.close(b);
-    const first = try initialize(a);
-    const second = try initialize(b);
+    const first = try initialize(a, true);
+    const second = try initialize(b, true);
     var storage: [512]u8 = undefined;
     try send(a, &first,
         \\{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"id":"alpha"}}}
@@ -272,7 +282,7 @@ fn echo_pair(port: u16) !void {
 fn overflow(port: u16) !void {
     const client = try connect(port);
     defer loopback.close(client);
-    const sid = try initialize(client);
+    const sid = try initialize(client, true);
     try send(client, &sid,
         \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"large"}}
     );
@@ -286,7 +296,7 @@ fn overflow(port: u16) !void {
 fn park_from_http(port: u16) !void {
     const client = try connect(port);
     defer loopback.close(client);
-    const sid = try initialize(client);
+    const sid = try initialize(client, true);
     const control = try connect(port);
     defer loopback.close(control);
     var storage: [512]u8 = undefined;
@@ -306,7 +316,7 @@ fn park_from_http(port: u16) !void {
 fn changes(port: u16) !void {
     const client = try connect(port);
     defer loopback.close(client);
-    const sid = try initialize(client);
+    const sid = try initialize(client, true);
     try send(client, &sid, null);
     var storage: [512]u8 = undefined;
     _ = try receive(client, "200 OK", &storage);
@@ -318,18 +328,36 @@ fn changes(port: u16) !void {
     try expect_event(client, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n", false);
 }
 
+fn small_queue(port: u16) !void {
+    const client = try connect(port);
+    defer loopback.close(client);
+    const sid = try initialize(client, false);
+    var storage: [512]u8 = undefined;
+    try send(client, &sid, null);
+    _ = try receive(client, "405 Method Not Allowed", &storage);
+    try send(client, &sid,
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"large"}}
+    );
+    _ = try receive(client, "503 Service Unavailable", &storage);
+}
+
 test "MCP deferred calls retain independent requests until both delayed echoes finish" {
-    try exercise(echo_pair);
+    try exercise(echo_pair, pending_bytes);
 }
 
 test "MCP deferred tokens parked by a later HTTP callback pull the alarm forward" {
-    try exercise(park_from_http);
+    try exercise(park_from_http, pending_bytes);
 }
 
 test "MCP deferred result within the tool budget but above SSE capacity sends a terminal error" {
-    try exercise(overflow);
+    try exercise(overflow, pending_bytes);
 }
 
 test "MCP deferred GET subscription receives tools changed after the initial comment" {
-    try exercise(changes);
+    try exercise(changes, 512 + @sizeOf(u32));
+}
+
+test "MCP deferred streams require room for a bounded error before sending headers" {
+    try exercise(small_queue, 64);
+    try exercise(small_queue, 512 + @sizeOf(u32) - 1);
 }
