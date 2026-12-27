@@ -134,6 +134,9 @@ def exercise(server, port):
         delivered, pending = check_dashboard(port, requests=7 + attempt, hits=1, misses=1)
         if delivered >= 8 and pending > 0 and delivered + pending == 8 + attempt:
             print(f"Dashboard validated {delivered} delivered and {pending} pending spans")
+            status, headers, body = request(port, f"/ready?secret={SECRET}")
+            require((status, body) == (200, "ready"), "registered services are not ready")
+            require(headers.get("Cache-Control") == "no-store", "readiness can be cached")
             return attempt + 1
         if delivered < 8 and attempt < 7:
             time.sleep(0.025 * 2 ** attempt)
@@ -171,10 +174,11 @@ def main():
     require(server.returncode == 0, f"example exit code {server.returncode}")
     require(SECRET not in access + logs, "secret in logs")
     records = [json.loads(line) for line in access.splitlines()]
-    statuses = [200, 200, 404, 200, 200, 406] + [200] * refreshes
+    statuses = [200, 200, 404, 200, 200, 406] + [200] * (refreshes + 1)
     paths = ["/items/greeting", "/dashboard", "/items/missing"] + ["/metrics"] * 3
     require([r["status"] for r in records] == statuses, "missing access record")
-    require([r["path"] for r in records] == paths + ["/dashboard"] * refreshes, "access paths")
+    paths += ["/dashboard"] * refreshes + ["/ready"]
+    require([r["path"] for r in records] == paths, "access paths")
     require(records[0]["path"] == "/items/greeting" and records[0]["bytes_sent"] == 5, "path or size")
     for record in records:
         require(record["client_ip"] == HOST and record["method"] == "GET", "request attribution")

@@ -29,6 +29,16 @@ fn item(ctx: *anyopaque, request: *uz.Request, response: *uz.Response) void {
     response.end_best_effort("200 OK", "hello");
 }
 
+fn ready(ctx: *anyopaque, _: *uz.Request, response: *uz.Response) void {
+    const app: *const App = @ptrCast(@alignCast(ctx));
+    const headers = "Cache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\n";
+    // Keep the service name and readiness reason on the worker.
+    if (app.service_readiness() != null) {
+        return response.end_with_headers_best_effort("503 Service Unavailable", headers, "unavailable");
+    }
+    response.end_with_headers_best_effort("200 OK", headers, "ready");
+}
+
 /// Borrow the worker's counters for the lifetime of the listener.
 const Dashboard = struct {
     registry: *const uz.metrics.Registry,
@@ -111,6 +121,7 @@ pub fn main(init: std.process.Init) !void {
     try app.set_tracer(&tracer);
     try app.provide(uz.logging.service_hooks(&access));
     try app.provide(uz.otlp.hooks(&exporter));
+    _ = try app.get_context("/ready", &app, ready);
     _ = try app.get_context("/items/:id", &app, item);
     var worker: Dashboard = .{
         .registry = app.metrics() orelse return error.MetricsUnavailable,
