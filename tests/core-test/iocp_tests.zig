@@ -50,6 +50,7 @@ test "iocp-retire: queued accept without a peer" {
     try pending;
     try std.testing.expect(armed);
     try std.testing.expect(server.close_complete);
+    try std.testing.expectEqual(0, server.accept_fail_streak);
     try std.testing.expect(!try socket_open(fd));
     try std.testing.expect(server.accept_completion.state() == .dead);
     try std.testing.expect(server.accept_cancel_completion.state() == .dead);
@@ -179,10 +180,13 @@ const Reuse = struct {
     server: *tcp.TcpServer,
     conn: tcp.TcpConnection = .{ .socket = undefined },
     releases: usize = 0,
+    loopback_peer: bool = false,
 
     fn accepted(socket: xev.TCP, context: ?*anyopaque) void {
         const state: *Reuse = @ptrCast(@alignCast(context.?));
         state.conn.socket = socket;
+        state.conn.capture_peer();
+        state.loopback_peer = std.mem.eql(u8, state.conn.peer_ip(), "127.0.0.1");
         state.conn.pool_ptr = state;
         state.conn.on_close_cb = released;
         tcp.read_start(&state.conn, state.event_loop);
@@ -222,6 +226,7 @@ test "iocp-retire: closing inside accept disarms the listener and EOF releases o
     try loop.run(&event_loop);
     try std.testing.expect(server.close_complete);
     try std.testing.expect(server.accept_completion.state() == .dead);
+    try std.testing.expect(state.loopback_peer);
     try std.testing.expectEqual(@as(usize, 1), state.releases);
 }
 
