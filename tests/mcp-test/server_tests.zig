@@ -611,6 +611,13 @@ fn stop_visibility(ctx: ?*anyopaque, _: mcp.security.Identity, _: []const u8) bo
     return true;
 }
 
+fn expire_visibility(ctx: ?*anyopaque, _: mcp.security.Identity, _: []const u8) bool {
+    const f: *Fixture = @ptrCast(@alignCast(ctx.?));
+    f.server.table.slots[0].expires_ms = 0;
+    f.server.notify_tools_changed();
+    return true;
+}
+
 fn stop_confirm(ctx: ?*anyopaque, _: mcp.security.Identity, _: *const api.Request, _: []const u8, _: []const u8) bool {
     _ = stop_at_callback(ctx);
     return true;
@@ -657,6 +664,21 @@ test "MCP server shutdown during confirmation cannot invoke a destructive tool" 
     try f.send(.post, change);
     try equal(0, f.middleware_calls);
     try strings("503 Service Unavailable", f.reply.status);
+}
+
+test "MCP server visibility refresh cannot use a session retired during the callback" {
+    for ([_][]const u8{ call, list }) |body| {
+        var f: Fixture = .{};
+        try f.init();
+        defer f.deinit();
+        f.server.config.context = &f;
+        f.server.config.visible = expire_visibility;
+        try f.ready();
+        try f.send(.post, body);
+        try expect(f.server.running);
+        try equal(0, f.middleware_calls);
+        try strings("404 Not Found", f.reply.status);
+    }
 }
 
 test "MCP server shutdown during middleware cancels the pending handler" {

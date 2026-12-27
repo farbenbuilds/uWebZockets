@@ -342,8 +342,8 @@ pub const Server = struct {
         if (!slot.initialized) return reply.failure(res, msg.id, -32002, "Session not initialized");
         if (msg.method == .tools_list) {
             var data: [transport.max_response_bytes]u8 = undefined;
-            const body = self.discover(data[0..self.config.limits.response_bytes], identity, msg.id.?) catch |err| {
-                if (err == error.ServerStopped) return reply.empty(res, "503 Service Unavailable");
+            const body = self.discover(data[0..self.config.limits.response_bytes], identity, key, msg.id.?) catch {
+                if (self.session_failure(key)) |status| return reply.empty(res, status);
                 return reply.failure(res, msg.id, -32603, "Tool list too large");
             };
             return reply.json(res, body);
@@ -352,14 +352,14 @@ pub const Server = struct {
         if (pending.phase != .idle) {
             // Closing the old stream may dispatch a buffered DELETE and reuse the slot.
             pending.reap(now);
-            if (!self.running) return reply.empty(res, "503 Service Unavailable");
-            if (!sessions.current(&self.table, key) or slot.retiring) return reply.empty(res, "404 Not Found");
+            if (self.session_failure(key)) |status| return reply.empty(res, status);
             if (pending.phase != .idle) return reply.failure(res, msg.id, -32000, "Tool call already in progress");
         }
         for (self.catalog.items(), 0..) |*tool, index| {
             if (!std.mem.eql(u8, msg.name, tool.name())) continue;
             const permitted = self.config.permits(identity, tool);
-            if (!self.running) return reply.empty(res, "503 Service Unavailable");
+            if (self.session_failure(key)) |status| return reply.empty(res, status);
+            if (pending.phase != .idle) return reply.failure(res, msg.id, -32000, "Tool call already in progress");
             if (!permitted) break;
             const rates = self.config.rates;
             if (!sessions.consume_tool(&self.table, rates, index, tool.destructive(), now)) return limited(req, res);
@@ -369,13 +369,26 @@ pub const Server = struct {
         reply.failure(res, msg.id, -32602, "Unknown tool");
     }
 
-    fn discover(self: *const Server, output: []u8, identity: security.Identity, id: []const u8) ![]const u8 {
+    // A policy callback can refresh visibility, reap sessions or quiesce the worker.
+    fn session_failure(self: *const Server, key: sessions.Handle) ?[]const u8 {
+        if (!self.running) return "503 Service Unavailable";
+        if (!sessions.current(&self.table, key) or self.table.slots[key.index].retiring) return "404 Not Found";
+        return null;
+    }
+
+    fn discover(
+        self: *const Server,
+        output: []u8,
+        identity: security.Identity,
+        key: sessions.Handle,
+        id: []const u8,
+    ) ![]const u8 {
         var writer = std.Io.Writer.fixed(output);
         try writer.writeAll("{\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[");
         var first = true;
         for (self.catalog.items()) |*tool| {
             const permitted = self.config.permits(identity, tool);
-            if (!self.running) return error.ServerStopped;
+            if (self.session_failure(key) != null) return error.SessionUnavailable;
             if (!permitted) continue;
             if (!first) try writer.writeByte(',');
             first = false;
