@@ -206,6 +206,20 @@ test "framework: response set_cookie appends a validated field" {
     try std.testing.expect(std.mem.indexOf(u8, capture.headers[0..capture.headers_len], "Set-Cookie: session=abc") != null);
 }
 
+test "framework: OpenAPI keeps the compact snapshot without MCP" {
+    if (@import("module_options").mcp) return;
+    const handler = struct {
+        fn call(_: *Request, _: *Response) void {}
+    }.call;
+    var bundle = support.radix.DefaultBundle{};
+    var router = try support.radix.Router.init(bundle.storage());
+    try router.get("/users", handler);
+    // The original 64-bit snapshot occupies 40 bytes of this caller buffer.
+    var buffer: [192]u8 align(8) = undefined;
+    const document = try router.write_openapi(&buffer, .{ .version = "1.0.0" });
+    try std.testing.expect(std.mem.indexOf(u8, document, "\"/users\":{\"get\"") != null);
+}
+
 test "framework: OpenAPI reflects routes and path parameters" {
     const handler = struct {
         fn call(_: *Request, _: *Response) void {}

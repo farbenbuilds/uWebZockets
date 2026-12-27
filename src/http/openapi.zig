@@ -1,5 +1,6 @@
 const std = @import("std");
 const release = @import("../version.zig");
+const mcp_enabled = @import("module_options").mcp;
 const schema = @import("../mcp/schema.zig");
 const rpc = @import("../rpc/json_rpc.zig");
 
@@ -144,7 +145,7 @@ pub const Route = struct {
     method: []const u8,
     path: []const u8,
     websocket: bool = false,
-    metadata: ?*const Metadata = null,
+    metadata: if (mcp_enabled) ?*const Metadata else void = if (mcp_enabled) null else {},
 };
 
 pub const Options = struct {
@@ -190,6 +191,7 @@ pub fn generate(
 }
 
 fn is_internal(route: Route) bool {
+    if (!mcp_enabled) return false;
     const metadata = route.metadata orelse return false;
     return metadata.internal;
 }
@@ -220,17 +222,19 @@ fn write_operation(writer: *std.Io.Writer, routes: []const Route, candidate: Rou
         if (!std.mem.eql(u8, route.path, candidate.path)) continue;
         if (!std.mem.eql(u8, route.method, candidate.method)) continue;
         if (route.websocket) websocket = true;
-        if (route.metadata) |declaration| metadata = declaration;
+        if (mcp_enabled and route.metadata != null) metadata = route.metadata;
     }
     try write_json_string(writer, candidate.method);
     try writer.writeAll(":{\"responses\":{\"200\":{\"description\":\"Success\"");
-    if (metadata) |details| {
+    if (mcp_enabled and metadata != null) {
+        const details = metadata.?;
         try details.validate();
         if (details.output_schema) |output| try write_content(writer, output);
     }
     try writer.writeAll("}}");
     if (websocket) try writer.writeAll(",\"x-websocket\":true");
-    if (metadata) |details| {
+    if (mcp_enabled and metadata != null) {
+        const details = metadata.?;
         try write_parameters(writer, candidate.path, details.input_schema);
         try write_metadata(writer, details);
     }

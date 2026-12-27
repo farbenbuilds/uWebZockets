@@ -1080,7 +1080,7 @@ pub const Router = struct {
             .method = if (record.method == .any) "x-any" else lower_method(record.method),
             .path = self.registry_storage[start .. start + record.length],
             .websocket = record.websocket,
-            .metadata = if (mcp_enabled) record.metadata else null,
+            .metadata = record.metadata,
         };
     }
 

@@ -496,7 +496,13 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_MCP") != null) {
-        if (consumer.mcp and consumer.exercise_mcp) try mcp_surface(init.io);
+        if (!consumer.mcp) {
+            // The existing OpenAPI endpoint must not pull in the tool schema codec.
+            var app = try uz.App(1).init(init.io);
+            defer app.deinit();
+            _ = try app.get("/users", hello);
+            _ = try app.openapi("/openapi.json");
+        } else if (consumer.exercise_mcp) try mcp_surface(init.io);
         return;
     }
 
