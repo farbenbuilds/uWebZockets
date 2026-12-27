@@ -25,6 +25,7 @@ pub const modules = public_api.modules;
 /// The SQL example compiles against this test module and needs the public template alias.
 pub const template = public_api.template;
 pub const sql_protocol = @import("sql/protocol.zig");
+pub const jobs_execution = if (@import("module_options").jobs) @import("jobs/execution.zig") else struct {};
 pub const sql_migrate = @import("sql/migrate.zig");
 pub const sql_fuzz = @import("fuzz/sql_parse.zig");
 pub const sql = if (@import("module_options").sql) @import("sql/root.zig") else struct {};

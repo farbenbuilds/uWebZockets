@@ -32,3 +32,14 @@ pub const Callback = types.Callback;
 
 pub const RetryPolicy = @import("policy.zig").RetryPolicy;
 pub const due = @import("policy.zig").due;
+
+const execution = @import("execution.zig");
+pub const JobContext = execution.JobContext;
+pub const JobHandler = execution.JobHandler;
+pub const Handler = execution.Handler;
+pub const HandlerError = execution.HandlerError;
+pub const Completion = execution.Completion;
+pub const Resolution = execution.Resolution;
+pub const Pending = execution.Pending;
+pub const CancelCallback = execution.CancelCallback;
+pub const Result = execution.Result;
