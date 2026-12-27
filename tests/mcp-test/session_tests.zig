@@ -305,3 +305,20 @@ test "MCP session optional fields reject blank or non-printable values" {
         try testing.expectError(error.InvalidHeader, security.unique_header(&request, name, 10));
     }
 }
+
+test "MCP session accepts the Node SDK's lone CORS mode on authenticated non-cookie requests" {
+    var user: security.Identity = .{ .principal = "catalog", .scheme = .bearer };
+    const policy = security.Policy{ .context = &user, .authenticate = identity };
+    var req: api.Request = .{};
+    try req.add_header("Authorization", "Bearer example");
+    try req.add_header("Sec-Fetch-Mode", "cors");
+    try testing.expectEqual(.bearer, (try security.authorize(policy, &req)).scheme);
+    try testing.expectError(error.Forbidden, security.authorize(.{ .unauthenticated_loopback_development = true }, &req));
+    for ([_][]const u8{ "Sec-Fetch-Site", "Sec-Fetch-Dest", "Sec-Fetch-User", "Cookie", "Origin" }) |name| {
+        var browser = req;
+        try browser.add_header(name, if (std.mem.eql(u8, name, "Origin")) origin else "id=1");
+        try testing.expectError(error.Forbidden, security.authorize(policy, &browser));
+    }
+    req.header_values[1] = "navigate";
+    try testing.expectError(error.Forbidden, security.authorize(policy, &req));
+}

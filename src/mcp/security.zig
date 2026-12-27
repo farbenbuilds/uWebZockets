@@ -73,10 +73,13 @@ pub fn authorize(
     policy: Policy,
     request: *const Request,
 ) error{ InvalidHeader, Unauthorized, Forbidden }!Identity {
-    try check_origin(policy.allowed_origins, request);
+    const requirement = try check_origin(policy.allowed_origins, request);
     const auth = try unique_header(request, "authorization", max_credential_bytes);
     const cookies = try unique_header(request, "cookie", max_credential_bytes);
     const csrf = try unique_header(request, "x-csrf-token", max_csrf_bytes);
+    if (requirement == .explicit_bearer and (auth == null or cookies != null or policy.unauthenticated_loopback_development)) {
+        return error.Forbidden;
+    }
     if (auth) |value| {
         if (!std.ascii.startsWithIgnoreCase(value, "Bearer ")) return error.InvalidHeader;
         if (!valid_token(std.mem.trimStart(u8, value["Bearer ".len..], " "))) {
@@ -95,6 +98,7 @@ pub fn authorize(
     }
     const authenticate = policy.authenticate orelse return error.Unauthorized;
     const user = authenticate(policy.context, request) orelse return error.Unauthorized;
+    if (requirement == .explicit_bearer and user.scheme != .bearer) return error.Forbidden;
     if (!sessions.valid_principal(user.principal)) return error.Unauthorized;
     switch (user.scheme) {
         .development => return error.Unauthorized,
@@ -139,24 +143,29 @@ fn valid_cookies(value: []const u8) bool {
     return count == std.mem.countScalar(u8, value, ';') + 1;
 }
 
+const Requirement = enum { normal, explicit_bearer };
+
 fn check_origin(
     allowed: []const []const u8,
     request: *const Request,
-) error{ InvalidHeader, Forbidden }!void {
+) error{ InvalidHeader, Forbidden }!Requirement {
     if (allowed.len > max_origins) return error.Forbidden;
     const origin = try unique_header(request, "origin", max_origin_bytes) orelse {
         // Fetch metadata identifies browser traffic even when Origin was stripped.
-        if (request.has_header("sec-fetch-site") or request.has_header("sec-fetch-mode") or
+        if (request.has_header("sec-fetch-site") or
             request.has_header("sec-fetch-dest") or request.has_header("sec-fetch-user"))
         {
             return error.Forbidden;
         }
-        return;
+        // Node fetch adds a lone CORS mode even to server-side SDK requests.
+        const mode = try unique_header(request, "sec-fetch-mode", 32) orelse return .normal;
+        if (!std.mem.eql(u8, mode, "cors")) return error.Forbidden;
+        return .explicit_bearer;
     };
     if (std.mem.eql(u8, origin, "null")) return error.Forbidden;
     if (!valid_origin(origin)) return error.InvalidHeader;
     for (allowed) |candidate| {
-        if (std.mem.eql(u8, candidate, origin)) return;
+        if (std.mem.eql(u8, candidate, origin)) return .normal;
     }
     return error.Forbidden;
 }
