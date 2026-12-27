@@ -16,7 +16,11 @@ pub fn serve(service: anytype, request: *Request, response: *Response) !void {
         );
     }
 
-    const payload = try service.dispatch(request.bytes(), service.response_buffer());
+    const payload = if (@import("module_options").mcp and request.mcp != null and
+        @hasDecl(@TypeOf(service.*), "dispatch_with_signal"))
+        try service.dispatch_with_signal(request.mcp.?.signal, request.bytes(), service.response_buffer())
+    else
+        try service.dispatch(request.bytes(), service.response_buffer());
     if (payload) |body| {
         return response.end_with_headers(
             "200 OK",

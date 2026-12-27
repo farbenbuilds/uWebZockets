@@ -370,6 +370,8 @@ fn respond(req: *api.Request, res: *api.Response) void {
 }
 
 fn rpc_result(rpc: *support.json_rpc.Call) support.json_rpc.HandlerError!void {
+    if (rpc.abort_signal == null) return error.InvalidParams;
+    try rpc.checkpoint();
     try rpc.result(.{ .number = 42 });
 }
 
@@ -466,4 +468,29 @@ test "MCP server retires a session before its GET close wakes a buffered request
     try f.send(.delete, "");
     try expect(probe.woke);
     try expect(!probe.admitted);
+}
+
+fn positional(rpc: *support.json_rpc.Call) support.json_rpc.HandlerError!void {
+    const raw = rpc.params orelse return error.InvalidParams;
+    if (!std.mem.eql(u8, raw, "[1,2]")) return error.InvalidParams;
+    try rpc.result(.{ .sum = 3 });
+}
+
+test "MCP server unwraps positional arrays for a pinned procedure" {
+    var f: Fixture = .{};
+    var service = support.json_rpc.Service{};
+    try service.register("sum", positional);
+    try f.init();
+    defer f.deinit();
+    _ = try f.app.rpc("/answer", &service);
+    _ = try f.app.describe(.post, "/answer", &.{
+        .input_schema = .{ .array = &.{ .integer = .{} } },
+        .mcp = .{ .procedure = "sum" },
+    });
+    f.server.config.confirm = allow_rpc;
+    try f.ready();
+    try f.send(.post,
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"answer","arguments":{"input":[1,2]}}}
+    );
+    try expect(contains(u8, f.reply.body(), "\"structuredContent\":{\"sum\":3}") != null);
 }

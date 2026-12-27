@@ -109,8 +109,11 @@ pub const Call = struct {
         const body = tool.arguments(msg.arguments) catch return self.invalid(res);
         var envelope: [transport.max_request_bytes]u8 = undefined;
         const procedure = tool.metadata.mcp.?.procedure;
+        // JSON-RPC accepts positional arrays and named objects. Only scalars
+        // need to retain MCP's named input wrapper for RPC dispatch.
+        const params = if (body.len > 0 and body[0] == '[') body else msg.arguments;
         const payload = if (procedure) |method|
-            wire.rpc_request(&envelope, method, msg.arguments) catch return self.invalid(res)
+            wire.rpc_request(&envelope, method, params) catch return self.invalid(res)
         else
             body;
         var scratch: transport.Synthetic = undefined;
