@@ -128,6 +128,9 @@ fn request(op: *Operation, comptime text: []const u8, values: []const sql.Value)
     return .{
         .statement = .{ .name = "", .sql = text },
         .params = op.params[0..values.len],
+        // Claims measure the lease from submission. Retry on a later poll
+        // instead of starting a lease after a pool wait or during shutdown.
+        .wait_for_connection = op.action != .claim,
         .context = op,
         .callback = Operation.complete,
     };

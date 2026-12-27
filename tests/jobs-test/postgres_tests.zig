@@ -305,6 +305,32 @@ const Resubmit = struct {
     }
 };
 
+test "jobs: postgres claims never wait behind a saturated SQL pool" {
+    var db: Database = undefined;
+    try db.start();
+    defer db.deinit();
+    const job = jobs.Enqueue{ .kind = "single_attempt", .max_attempts = 1 };
+    try testing.expect((try db.run(.{ .enqueue_detached = job })).enqueued);
+    var leases: [sql.pool.max_connections]sql.Lease = undefined;
+    const held = leases[0..db.live.db.config.connections];
+    for (held) |*lease| lease.* = try db.live.db.acquire();
+    var dest: jobs.Job = undefined;
+    var pending = Pending{};
+    errdefer drain(&db.live);
+    try testing.expectError(error.Busy, db.store.submit(
+        &pending.op,
+        claim(&dest, 1),
+        &pending,
+        Pending.complete,
+    ));
+    try testing.expectEqual(0, db.live.db.pool.waiting_count);
+    for (held) |lease| try db.live.db.release(lease);
+    try testing.expect((try db.run(claim(&dest, 2))).claimed);
+    try testing.expectEqual(1, dest.lease.attempt);
+    try testing.expectEqual(2, dest.lease.owner);
+    try testing.expectEqual(null, pending.result);
+}
+
 test "jobs: postgres queued cancellation frees its slot before calling back" {
     var db: Database = undefined;
     try db.start();

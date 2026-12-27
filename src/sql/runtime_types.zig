@@ -59,6 +59,8 @@ pub const Query = struct {
     batch: []const BoundStatement = &.{},
     mode: QueryMode = .extended,
     deadline_ms: u64 = 0,
+    /// Return PoolExhausted immediately when false. Never jump ahead of FIFO waiters.
+    wait_for_connection: bool = true,
     context: *anyopaque,
     callback: QueryCallback,
     /// Optional parent on this same worker, read at submission.

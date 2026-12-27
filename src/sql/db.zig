@@ -111,7 +111,7 @@ pub const Db = struct {
         try self.prepare_request(request, true);
         errdefer end_observation(self, request, true);
         const lease = self.pool.acquire() catch |err| {
-            if (err != error.PoolExhausted) return err;
+            if (err != error.PoolExhausted or !request.wait_for_connection) return err;
             const now = self.scheduler.?.current_time_ms();
             const acquire_deadline = @min(request.deadline_ms, now +| self.config.acquire_timeout_ms);
             request.waiter = try self.pool.wait(acquire_deadline, request, on_acquired);

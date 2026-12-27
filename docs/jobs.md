@@ -139,7 +139,9 @@ callback returns, and never use a token after its service storage goes away.
 Handlers must yield promptly so timers, renewals and shutdown can progress.
 
 Claims select due rows by `run_at` and `id`. PostgreSQL uses
-`FOR UPDATE SKIP LOCKED`. Each free slot claims one row, increments `attempts`
+`FOR UPDATE SKIP LOCKED`. When the pool is saturated, a claim returns
+`Busy` and the worker polls again without joining the connection wait queue.
+Each free slot claims one row, increments `attempts`
 and copies it before returning the SQL result. Renewals and settlements
 require the row ID, owner, attempt, leased state and an unexpired lease.
 Durable timestamps use database time. Local timeouts use a monotonic clock.
