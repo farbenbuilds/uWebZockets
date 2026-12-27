@@ -1,8 +1,9 @@
-"""Check both live scrape formats and correlate the example's access and trace logs."""
+"""Check the live dashboard, both scrape formats and access/trace correlation."""
 import http.client
 import json
 import math
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -86,6 +87,27 @@ def request(port, path, accept="*/*"):
         connection.close()
 
 
+def check_dashboard(port, requests, hits, misses):
+    status, headers, page = request(port, f"/dashboard?secret={SECRET}", "text/html")
+    require(status == 200, f"dashboard returned {status}")
+    require(headers.get_content_type() == "text/html" and headers.get_content_charset() == "utf-8",
+            "wrong dashboard representation")
+    require(headers.get("Cache-Control") == "no-store", "dashboard can be cached")
+    require("default-src 'none'" in headers.get("Content-Security-Policy", ""), "missing CSP")
+    require(SECRET not in str(headers) + page and TRACE not in page, "request data in dashboard")
+    require("<script" not in page.lower() and 'href="/metrics"' in page, "unsafe or missing link")
+    fields = re.findall(r'<dd id="([a-z-]+)">([0-9]+)</dd>', page)
+    values = {key: int(value) for key, value in fields}
+    require(len(fields) == len(values) == 6, "missing or duplicate dashboard counter")
+    require(values["requests"] == requests, "dashboard request count")
+    require(values["cache-hits"] == hits and values["cache-misses"] == misses, "dashboard cache")
+    require(values["dropped"] == 0, "dashboard trace loss")
+    # The current request is active. Each item lookup adds a completed child span.
+    completed = requests - 1 + hits + misses
+    require(values["delivered"] + values["pending"] <= completed, "extra dashboard spans")
+    return values["delivered"], values["pending"]
+
+
 def exercise(server, port):
     deadline = time.monotonic() + 10
     while True:
@@ -97,6 +119,7 @@ def exercise(server, port):
                 raise
             time.sleep(0.02)
     require((status, data) == (200, "hello"), "cache hit failed")
+    check_dashboard(port, requests=2, hits=1, misses=0)
     require(request(port, "/items/missing")[0] == 404, "cache miss failed")
     for mime, parser in (("text/plain", prometheus), ("application/openmetrics-text", openmetrics)):
         status, headers, text = request(port, "/metrics", mime)
@@ -105,6 +128,16 @@ def exercise(server, port):
         require(text.endswith("# EOF\n") == (parser is openmetrics), "invalid EOF marker")
         check_scrape(text, parser)
     require(request(port, "/metrics", "application/json")[0] == 406, "unsupported scrape format")
+    # Wait for six requests and both cache spans to reach the sink. A batch can
+    # be in transit. Sample again until queued and delivered spans account for all.
+    for attempt in range(8):
+        delivered, pending = check_dashboard(port, requests=7 + attempt, hits=1, misses=1)
+        if delivered >= 8 and pending > 0 and delivered + pending == 8 + attempt:
+            print(f"Dashboard validated {delivered} delivered and {pending} pending spans")
+            return attempt + 1
+        if delivered < 8 and attempt < 7:
+            time.sleep(0.025 * 2 ** attempt)
+    raise ValueError("dashboard did not account for delivered and pending spans")
 
 
 def main():
@@ -126,7 +159,7 @@ def main():
     server = subprocess.Popen(command, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        exercise(server, port)
+        refreshes = exercise(server, port)
     finally:
         server.terminate()
         try:
@@ -138,7 +171,10 @@ def main():
     require(server.returncode == 0, f"example exit code {server.returncode}")
     require(SECRET not in access + logs, "secret in logs")
     records = [json.loads(line) for line in access.splitlines()]
-    require([r["status"] for r in records] == [200, 404, 200, 200, 406], "missing access record")
+    statuses = [200, 200, 404, 200, 200, 406] + [200] * refreshes
+    paths = ["/items/greeting", "/dashboard", "/items/missing"] + ["/metrics"] * 3
+    require([r["status"] for r in records] == statuses, "missing access record")
+    require([r["path"] for r in records] == paths + ["/dashboard"] * refreshes, "access paths")
     require(records[0]["path"] == "/items/greeting" and records[0]["bytes_sent"] == 5, "path or size")
     for record in records:
         require(record["client_ip"] == HOST and record["method"] == "GET", "request attribution")

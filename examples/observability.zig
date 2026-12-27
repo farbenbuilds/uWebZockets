@@ -1,5 +1,5 @@
 //! zig build observability -Dtrace=true
-//! Try GET /items/greeting, GET /items/missing and GET /metrics on port 3000.
+//! Open http://127.0.0.1:3000/dashboard for sample lookups and raw metrics.
 const std = @import("std");
 const uz = @import("uWebZockets");
 const App = uz.App(8);
@@ -27,6 +27,37 @@ fn item(ctx: *anyopaque, request: *uz.Request, response: *uz.Response) void {
     }, if (hit) .hit else .miss, start, unix_ns(app.io));
     if (!hit) return response.end_best_effort("404 Not Found", "missing");
     response.end_best_effort("200 OK", "hello");
+}
+
+/// Borrow the worker's counters for the lifetime of the listener.
+const Dashboard = struct {
+    registry: *const uz.metrics.Registry,
+    tracer: *const uz.trace.Worker,
+    exporter: *const uz.otlp.Exporter,
+};
+
+fn dashboard(ctx: *anyopaque, _: *uz.Request, response: *uz.Response) void {
+    const worker: *const Dashboard = @ptrCast(@alignCast(ctx));
+    const page = @embedFile("observability_dashboard.html");
+    // Only six unsigned counters enter the markup, each at most 20 decimal digits.
+    var buffer: [page.len + 6 * 20]u8 = undefined;
+    const body = std.fmt.bufPrint(&buffer, page, .{
+        .requests = worker.registry.get(.http_requests),
+        .hits = uz.metrics.get(worker.registry, .cache_hits),
+        .misses = uz.metrics.get(worker.registry, .cache_misses),
+        .delivered = worker.exporter.sent.load(.monotonic),
+        .pending = uz.trace.pending(&worker.tracer.queue),
+        .dropped = uz.trace.dropped(worker.tracer),
+    }) catch return response.end_best_effort("500 Internal Server Error", "dashboard unavailable");
+    response.end_with_headers_best_effort(
+        "200 OK",
+        "Content-Type: text/html; charset=utf-8\r\n" ++
+            "Cache-Control: no-store\r\n" ++
+            "Referrer-Policy: no-referrer\r\n" ++
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; " ++
+            "base-uri 'none'; frame-ancestors 'none'\r\n",
+        body,
+    );
 }
 
 fn destination(init: std.process.Init) !uz.otlp.Destination {
@@ -81,6 +112,12 @@ pub fn main(init: std.process.Init) !void {
     try app.provide(uz.logging.service_hooks(&access));
     try app.provide(uz.otlp.hooks(&exporter));
     _ = try app.get_context("/items/:id", &app, item);
+    var worker: Dashboard = .{
+        .registry = app.metrics() orelse return error.MetricsUnavailable,
+        .tracer = &tracer,
+        .exporter = &exporter,
+    };
+    _ = try app.get_context("/dashboard", &worker, dashboard);
     try app.listen("127.0.0.1", port);
     try app.catch_shutdown_signals();
     try app.run();
