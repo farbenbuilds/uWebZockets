@@ -338,6 +338,26 @@ test "jobs: interval schedules run through the worker wheel and stop with the se
     try testing.expectEqual(0, try app.count("queued"));
 }
 
+test "jobs: startup rejects invalidated registrations before taking timer ownership" {
+    var handler = Recorder{};
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{ .owner = 36, .handlers = &handlers });
+    defer app.deinit();
+    var bindings = handlers;
+    for (0..2) |index| {
+        bindings = handlers;
+        var other = try jobs.Jobs.init(.{ .sqlite = &app.store }, .{ .owner = 37, .handlers = &bindings });
+        var modules = uz.modules.Registry{};
+        defer modules.deinit();
+        defer modules.stop(&app.context);
+        try modules.provide(other.hooks());
+        if (index == 0) bindings[0].kind = "" else other.config.concurrency = jobs.max_concurrency + 1;
+        try testing.expectError(error.InvalidConfiguration, modules.start(&app.context));
+        try testing.expect(other.poll.owner == null and other.watcher.owner == null);
+    }
+}
+
 test "jobs: reject a scheduler bound to a different worker before registering any timer" {
     var handler = Recorder{};
     const handlers = [_]jobs.Handler{handler.binding()};

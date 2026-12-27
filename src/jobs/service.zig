@@ -253,6 +253,9 @@ pub const Jobs = struct {
     fn on_start(context: *anyopaque, worker: *const modules.WorkerContext) modules.ServiceError!void {
         const self: *Jobs = @ptrCast(@alignCast(context));
         if (self.state != .configured) return error.ServiceAlreadyStarted;
+        // Borrowed registrations and storage can change between init and start.
+        self.config.validate() catch return error.InvalidConfiguration;
+        self.backend.validate(self.config.migrations) catch return error.InvalidConfiguration;
         const scheduler: *timers.Scheduler = @ptrCast(@alignCast(worker.scheduler orelse return error.InvalidConfiguration));
         if (scheduler.stopping or scheduler.failed) return error.InvalidConfiguration;
         try self.backend.check_worker(worker, scheduler);
@@ -394,6 +397,7 @@ pub const Jobs = struct {
 
     fn on_drained(context: *anyopaque) bool {
         const self: *Jobs = @ptrCast(@alignCast(context));
+        if (self.scheduler == null) return true;
         if (self.maintenance_active or self.enqueues != 0) return false;
         for (self.runs[0..self.config.concurrency]) |*run| {
             if (run.active != null or run.slot.phase != .free) return false;
