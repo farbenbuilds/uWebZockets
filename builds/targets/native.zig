@@ -159,9 +159,12 @@ pub fn inject(
             xev,
             sql_config,
             protocol_packages,
-            sessions_enabled and jwt_enabled,
-            trace_enabled,
-            s3_enabled,
+            .{
+                .auth = sessions_enabled and jwt_enabled,
+                .trace = trace_enabled,
+                .s3 = s3_enabled,
+                .cache = cache_enabled,
+            },
         )
     else
         empty_test_steps(b);

@@ -10,6 +10,14 @@ pub const Steps = struct {
     test_compile: *std.Build.Step,
 };
 
+/// Optional native test and object probes.
+pub const Features = struct {
+    auth: bool,
+    trace: bool,
+    s3: bool,
+    cache: bool,
+};
+
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -23,9 +31,7 @@ pub fn inject(
     xev: *std.Build.Module,
     sql_config: sql.Config,
     protocol_packages: protocol_modules.Modules,
-    auth_enabled: bool,
-    trace_enabled: bool,
-    s3_enabled: bool,
+    features: Features,
 ) Steps {
     add_compliance_server(
         b,
@@ -70,7 +76,8 @@ pub fn inject(
     sql_config.attach(test_support);
     test_support.linkLibrary(library);
     dependencies.link(test_support);
-    if (s3_enabled) {
+    if (features.cache) add_cache_probe(b, target, sql_config.options_module);
+    if (features.s3) {
         // Keep application startup, TLS allocation and the test runner out of
         // the object inspected for accidental request-path allocator references.
         const codecs = b.createModule(.{
@@ -117,7 +124,7 @@ pub fn inject(
     test_module.addImport("http2_hpack", http2_hpack_module);
     test_module.addImport("test_support", test_support);
     test_module.addImport("uz.proto", protocol_packages.proto);
-    if (auth_enabled) {
+    if (features.auth) {
         const auth_routes = b.createModule(.{
             .root_source_file = b.path("examples/auth_routes.zig"),
             .target = target,
@@ -162,7 +169,7 @@ pub fn inject(
     const unit_test_step = b.step("test-unit", "Run centralized Zig tests");
     unit_test_step.dependOn(&run_tests.step);
     if (archive_check) |check| unit_test_step.dependOn(&check.step);
-    if (trace_enabled) {
+    if (features.trace) {
         const step = b.step("observability-fuzz", "Fuzz W3C context, attribute encoding and OTLP responses");
         // Give each boundary its own full Smith iteration budget.
         for ([_][]const u8{ "fuzz: trace context", "fuzz: OTLP" }, 0..) |filter, index| {
@@ -454,4 +461,25 @@ fn add_msan_smoke(
         .shared_object = "",
     });
     msan_step.dependOn(&run.step);
+}
+
+fn add_cache_probe(b: *std.Build, target: std.Build.ResolvedTarget, options: *std.Build.Module) void {
+    const support = b.createModule(.{
+        .root_source_file = b.path("src/test_support.zig"),
+        .target = target,
+        .optimize = .fast,
+    });
+    support.addImport("module_options", options);
+    const probe = b.createModule(.{
+        .root_source_file = b.path("tests/cache-test/allocation_probe.zig"),
+        .target = target,
+        .optimize = .fast,
+        .strip = false,
+    });
+    probe.addImport("support", support);
+    const object = b.addObject(.{ .name = "cache_operations", .root_module = probe });
+    const check = b.addSystemCommand(&.{"sh"});
+    check.addFileArg(b.path("scripts/check_cache_allocations.sh"));
+    check.addFileArg(object.getEmittedBin());
+    b.step("cache-allocations", "Inspect the worker cache object for allocation paths").dependOn(&check.step);
 }

@@ -5,6 +5,8 @@ pub const fuzz_s3 = @import("fuzz_support.zig").fuzz_s3;
 pub const streaming_request = @import("http/streaming_request.zig");
 pub const request_body = @import("http/request_body.zig");
 pub const public_api = @import("root.zig");
+/// The allocation probe excludes server startup and C ABI exports.
+pub const memory_cache = if (@import("module_options").cache) @import("cache/memory.zig") else struct {};
 pub const cache_values = if (@import("module_options").cache) @import("cache/values.zig") else struct {};
 pub const cache_arena = if (@import("module_options").cache) @import("cache/arena.zig") else struct {};
 /// Exposes the owner only for fault injection behind real opaque C handles.

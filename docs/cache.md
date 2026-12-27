@@ -42,6 +42,7 @@ It rejects an expired cookie even when the preferences are still live.
 zig build cache_fragments -Dcache=true
 zig build cache_sessions -Dcache=true -Dsessions=true
 zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:'
+zig build cache-allocations -Dcache=true -Dtrace=true
 sh scripts/check_cache_feature_gates.sh
 ```
 

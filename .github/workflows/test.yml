@@ -69,7 +69,7 @@ jobs:
           nix develop "path:." -c zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all
           nix develop "path:." -c zig build test-unit -Dcache=true -Dmetrics=false -Dtest-filter='memory cache:' --summary all
           nix develop "path:." -c zig build test-unit -Dcache=true -Dmetrics=false -Dtrace=true -Dtest-filter='memory cache:' --summary all
-          nix develop "path:." -c zig build cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true
+          nix develop "path:." -c zig build cache-allocations cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true -Dtrace=true
 
       - name: Run tracing with and without the metrics registry
         run: |

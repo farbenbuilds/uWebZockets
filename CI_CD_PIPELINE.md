@@ -214,13 +214,15 @@ zig build test-unit -Dcache=true -Dtest-filter='memory cache:' --summary all
 zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all
 zig build test-unit -Dcache=true -Dmetrics=false -Dtest-filter='memory cache:' --summary all
 zig build test-unit -Dcache=true -Dmetrics=false -Dtrace=true -Dtest-filter='memory cache:' --summary all
-zig build cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true
+zig build cache-allocations cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true -Dtrace=true
 sh scripts/check_cache_feature_gates.sh
 sh scripts/check_package_paths.sh -Dcache=true
 ```
 
 The tests exercise collisions, CLOCK eviction, TTL, memory limits, allocation
-and redaction. The consumer gate inspects default, disabled, unused and enabled
+and redaction. `cache-allocations` checks the optimized record, byte read,
+byte write and removal paths for allocator symbols and unexpected imports.
+The consumer gate inspects default, disabled, unused and enabled
 binaries, runs the HTTP validator in each, verifies compile-time rejection of
 pointer-bearing records and compiles the guide. The package gate uses the
 filtered source archive. No external service is needed.
