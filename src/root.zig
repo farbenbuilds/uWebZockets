@@ -150,6 +150,8 @@ pub const openapi = @import("http/openapi.zig");
 pub const static_files = @import("http/static_files.zig");
 /// Fixed-capacity JSON-RPC 2.0 services and procedure helpers.
 pub const json_rpc = @import("rpc/json_rpc.zig");
+/// Worker-local MCP tools over Streamable HTTP, enabled with `-Dmcp=true`.
+pub const mcp = if (@import("module_options").mcp) @import("mcp/root.zig") else struct {};
 pub const cluster = @import("router/cluster.zig");
 /// Server-Sent Events stream returned by `Response.sse`.
 pub const ServerSentEvents = @import("http/response.zig").ServerSentEvents;

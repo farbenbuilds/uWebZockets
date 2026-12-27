@@ -82,6 +82,7 @@ pub fn inject(
     });
     const parser_options = b.addOptions();
     parser_options.addOption(bool, "sessions", false);
+    parser_options.addOption(bool, "mcp", false);
     parser_options.addOption(bool, "s3", false);
     parser_options.addOption(bool, "metrics", false);
     parser_options.addOption(bool, "trace", false);
