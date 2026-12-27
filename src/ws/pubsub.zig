@@ -203,14 +203,13 @@ pub const PubSubEngine = struct {
         var row = head;
         while (row != no_link) {
             self.publish_visits += 1;
-            const next = self.sub_next[row];
-            if (self.sub_sockets[row]) |subscribed_socket| {
-                // A slow subscriber must not block delivery to bounded peers.
-                subscribed_socket.send(message, opcode) catch continue;
-                delivered += 1;
-            }
-            if (row == last) break;
-            row = next;
+            // Advance before send can fail or retire a row. New subscriptions
+            // appended during this publish are beyond the captured tail.
+            const current = row;
+            row = if (current == last) no_link else self.sub_next[current];
+            const subscribed_socket = self.sub_sockets[current] orelse continue;
+            subscribed_socket.send(message, opcode) catch continue;
+            delivered += 1;
         }
         return delivered;
     }

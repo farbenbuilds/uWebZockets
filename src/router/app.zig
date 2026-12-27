@@ -1,5 +1,7 @@
 const std = @import("std");
 const core_loop = @import("../core/loop.zig");
+const activation = @import("../core/activation.zig");
+const drain = @import("../core/drain.zig");
 const core_tcp = @import("../core/tcp.zig");
 const core_pool = @import("../core/pool.zig");
 const core_timer = @import("../core/timer.zig");
@@ -11,6 +13,7 @@ const PubSubEngine = @import("../ws/pubsub.zig").PubSubEngine;
 const deflate = @import("../ws/deflate.zig");
 const DeflateContext = deflate.Context;
 const HttpCompressionPool = @import("../http/compression_pool.zig").Pool;
+const sse = @import("../http/sse.zig");
 const ClientAuthConfig = @import("../crypto/tls.zig").ClientAuthConfig;
 const TlsContext = @import("../crypto/tls.zig").TlsContext;
 const quic = @import("../quic/engine.zig");
@@ -35,6 +38,12 @@ const config_module = @import("config.zig");
 const datagram_module = @import("datagram.zig");
 const datagram_ring_module = @import("../quic/datagram_ring.zig");
 const metrics_module = @import("../observability/metrics.zig");
+const metrics_compiled = @import("module_options").metrics;
+const tracing = @import("module_options").trace;
+const trace_module = @import("../observability/trace.zig");
+const logging = @import("../observability/logging.zig");
+const observe = @import("../observability/http.zig");
+const scrape = @import("../observability/scrape.zig");
 const dev_log_module = @import("../observability/dev_log.zig");
 const terminal_module = @import("../observability/terminal.zig");
 const file_watch_module = @import("../observability/file_watch.zig");
@@ -42,6 +51,8 @@ const ebpf_module = @import("../observability/ebpf.zig");
 const xdp_transport_module = @import("../xdp/transport.zig");
 const http_rejection = @import("../http/rejection.zig");
 const http2_profile = @import("../http2/profile.zig");
+const sessions_enabled = @import("module_options").sessions;
+const session_module = if (sessions_enabled) @import("../sessions/root.zig") else struct {};
 /// Worker-local resource registration and lifecycle contracts.
 pub const module_service = @import("../modules/service.zig");
 
@@ -65,6 +76,31 @@ pub const TcpListenEndpoint = struct {
     /// Per-listener TLS selection; null follows the application's context.
     tls: ?bool = null,
 };
+
+const BindSet = struct {
+    endpoints: []const TcpListenEndpoint,
+    mode: core_tcp.BindMode = .exclusive,
+};
+
+const ListenerSource = union(enum) {
+    bind: BindSet,
+    systemd: *const std.process.Environ.Map,
+};
+
+/// Inspect the whole range before changing any inherited descriptor flags.
+fn systemd_endpoints(
+    environ: *const std.process.Environ.Map,
+    endpoints: *[max_tcp_listeners]TcpListenEndpoint,
+    addresses: *[max_tcp_listeners][64]u8,
+) ![]const TcpListenEndpoint {
+    const count = try activation.count(environ, max_tcp_listeners);
+    for (endpoints[0..count], 0..) |*endpoint, index| {
+        const address = try activation.inspect(activation.first_fd + @as(i32, @intCast(index)));
+        endpoint.* = .{ .address = observe.format_ip(address, &addresses[index]), .port = address.getPort() };
+    }
+    return endpoints[0..count];
+}
+
 /// Reports whether the compiled lsquic transport is available.
 pub const http3_available = quic.available;
 
@@ -114,17 +150,6 @@ pub fn init_http3_ephemeral_in_place(comptime AppType: type, instance: *AppType,
     try init_in_place(AppType, instance, io);
     errdefer instance.deinit();
     try instance.enable_http3_ephemeral();
-}
-
-/// Releases any configured App after its loop and all borrowers have drained.
-/// A prior scheduler failure affects shutdown health, not storage ownership.
-pub fn deinit_checked(comptime AppType: type, self: *AppType) !void {
-    if (self.deinitialized) return;
-    if (self.running) return error.ApplicationAlreadyRunning;
-    self.begin_shutdown();
-    try self.drive_shutdown();
-    try self.verify_drain();
-    self.release_resources();
 }
 
 /// Returns the default fixed-capacity application type.
@@ -234,13 +259,17 @@ pub fn configured_app_with_route_params(
         worker_index: usize = 0,
         worker_config: config_module.ServerConfig = default_config,
         services: module_service.Registry = .{},
+        session_config: if (sessions_enabled) ?session_module.Config else void = if (sessions_enabled) null else {},
+        session_worker: if (sessions_enabled) session_module.Worker else void = if (sessions_enabled) .{} else {},
         service_timer: ?xev.Timer = null,
         service_completion: xev.Completion = .{},
+        service_driver_waiter: core_timer.FailureWaiter = .{},
         service_timer_active: bool = false,
         pending_ready: [max_tcp_listeners + 1]ReadyEndpoint = undefined,
         pending_ready_count: usize = 0,
         loop: core_loop.Loop,
         pool: Pool,
+        sse_pool: sse.Pool,
         // One contiguous startup slab backs the pool, request, message, queue,
         // and router regions so deinit releases exactly one allocation.
         slab: []u8,
@@ -303,6 +332,9 @@ pub fn configured_app_with_route_params(
             .reason = .none,
         },
         metrics_registry: ?*metrics_module.Registry = null,
+        observation: observe.Worker = .{ .io = undefined },
+        // Stable until every loop has joined. Only the atomic registries are sampled.
+        metrics_workers: []const Self = &.{},
         metrics_enabled: bool = false,
         metrics_installed: bool = false,
         metrics_path: []const u8 = "/metrics",
@@ -311,6 +343,7 @@ pub fn configured_app_with_route_params(
         watch_paths: []const []const u8 = &.{},
         ready_started_ns: u64 = 0,
         ebpf_map_fd: i32 = -1,
+        ebpf_cpus: usize = 0,
         static_handlers: [max_static_routes]?*StaticFiles = @splat(null),
         static_handler_count: u8 = 0,
         cluster_inbox: ?*ClusterInbox = null,
@@ -335,6 +368,7 @@ pub fn configured_app_with_route_params(
         http3_enabled: bool = false,
         routes_locked: bool = false,
         shutting_down: bool = false,
+        drain_window: ?drain.Window = null,
         running: bool = false,
         deinitialized: bool = false,
 
@@ -468,6 +502,10 @@ pub fn configured_app_with_route_params(
                 .worker_config = config,
                 .loop = loop,
                 .pool = pool,
+                .sse_pool = if (config.max_sse_sessions > 0)
+                    sse.Pool.from_storage(layout.sse_slots, layout.sse_bytes, config.sse_pending_bytes)
+                else
+                    .{},
                 .slab = slab,
                 .slab_allocator = allocator,
                 .slab_allocation_size = std.mem.absorbSentinel(memory).len,
@@ -504,14 +542,22 @@ pub fn configured_app_with_route_params(
                 .datagram_stride = layout.datagram_stride,
                 .webtransport_flow_limits = config.webtransport_flow_limits,
                 .metrics_registry = layout.metrics_registry,
-                .metrics_enabled = config.observability,
+                .observation = .{ .io = io, .registry = layout.metrics_registry, .scrape = layout.metrics_scrape },
+                .metrics_enabled = metrics_compiled and config.observability,
                 .metrics_path = if (config.observability) config.metrics_path else "/metrics",
                 .dev_log_enabled = config.enable_dev_log,
                 .watch_paths = config.watch_paths,
                 .pubsub = .{},
             };
 
-            if (instance.metrics_registry) |registry| registry.* = .{};
+            if (metrics_compiled) {
+                if (instance.metrics_registry) |registry| {
+                    registry.* = .{};
+                    layout.metrics_scrape.?.* = .{};
+                    metrics_module.set_pool(registry, .slab, 0, max_connections);
+                    metrics_module.set_pool(registry, .ring, 0, layout.write_queues.len);
+                }
+            }
             // Monotonic start mark for the ready summary; the clock is
             // non-negative on every supported target.
             instance.ready_started_ns = @intCast(@max(std.Io.Clock.now(.awake, io).nanoseconds, 0));
@@ -544,13 +590,17 @@ pub fn configured_app_with_route_params(
                     .mode = .standard,
                     .reason = .data_path_unwired,
                 };
-                if (instance.metrics_registry) |registry| {
-                    registry.set(.xdp_kernel_bypass_fallbacks, 1);
+                if (metrics_compiled) {
+                    if (instance.metrics_registry) |registry| registry.set(.xdp_kernel_bypass_fallbacks, 1);
                 }
             }
 
-            if (config.observability and ebpf_module.available()) {
-                instance.ebpf_map_fd = ebpf_module.open_pinned(ebpf_map_path) catch -1;
+            if (metrics_compiled and config.observability and ebpf_module.available()) {
+                // The possible CPU set is fixed at boot. Never read sysfs on a scrape.
+                instance.ebpf_cpus = ebpf_module.possible_cpu_count() catch 0;
+                if (instance.ebpf_cpus != 0) {
+                    instance.ebpf_map_fd = ebpf_module.open_pinned(ebpf_map_path) catch -1;
+                }
             }
         }
 
@@ -660,7 +710,7 @@ pub fn configured_app_with_route_params(
 
         /// Releases all application resources after shutdown has drained completions.
         pub fn deinit(self: *Self) void {
-            deinit_checked(Self, self) catch |err| switch (err) {
+            self.deinit_checked() catch |err| switch (err) {
                 error.ApplicationAlreadyRunning => std.debug.panic(
                     "cannot deinitialize an application from its event loop",
                     .{},
@@ -668,6 +718,17 @@ pub fn configured_app_with_route_params(
                 // Returning earlier would leave kernel completions pointing at freed storage.
                 else => std.debug.panic("application shutdown failed: {}", .{err}),
             };
+        }
+
+        /// Releases the drained application. The caller retains ownership on error.
+        /// A prior scheduler failure affects shutdown health, not storage ownership.
+        pub fn deinit_checked(self: *Self) !void {
+            if (self.deinitialized) return;
+            if (self.running) return error.ApplicationAlreadyRunning;
+            self.begin_shutdown();
+            try self.drive_shutdown();
+            try self.verify_drain();
+            self.release_resources();
         }
 
         fn release_resources(self: *Self) void {
@@ -730,8 +791,8 @@ pub fn configured_app_with_route_params(
             self.deinitialized = true;
         }
 
-        /// Stops recurring work and drains completions that borrow application
-        /// slabs.
+        /// Stops listeners and gives active requests, protocol close handshakes and
+        /// worker services a shared `ServerConfig.drain_grace_ms` on a running worker.
         ///
         /// A failed scheduler keeps reporting ShutdownIncomplete even after drain.
         /// Loop-thread only: from a callback it begins shutdown and lets the
@@ -741,8 +802,8 @@ pub fn configured_app_with_route_params(
         pub fn shutdown(self: *Self) !void {
             if (self.deinitialized) return error.ApplicationDeinitialized;
 
+            if (self.running) return self.begin_drain();
             self.begin_shutdown();
-            if (self.running) return;
 
             try self.drive_shutdown();
             try self.verify_shutdown();
@@ -751,7 +812,7 @@ pub fn configured_app_with_route_params(
         /// Requests shutdown from any thread without touching loop state.
         ///
         /// Stores the cross-thread stop flag and wakes the run's async
-        /// completion; the owning loop then runs `begin_shutdown` and drains.
+        /// completion. The owning loop begins graceful shutdown.
         pub fn request_shutdown(self: *Self) void {
             self.cluster_stop_requested.store(true, .release);
             // Best effort: a stopping loop still observes the stop flag on
@@ -770,6 +831,47 @@ pub fn configured_app_with_route_params(
                 return error.ServiceRegistrationClosed;
             }
             try self.services.provide(hooks);
+        }
+
+        /// Installs one worker-local session service and binds Request.session.
+        /// Register after placing the App at its stable worker address.
+        pub fn sessions(self: *Self, config: if (sessions_enabled) session_module.Config else void) !*Self {
+            if (!sessions_enabled) @compileError("App.sessions requires -Dsessions=true");
+            try self.ensure_routes_mutable();
+            if (self.session_config != null) return error.SessionAlreadyConfigured;
+            if (self.router.middleware_count == self.router.middleware.len) return error.MiddlewareCapacityReached;
+            try self.provide(.{
+                .name = "sessions",
+                .context = self,
+                .start = start_sessions,
+                .stop = stop_sessions,
+                .deinit = deinit_sessions,
+            });
+            self.session_config = config;
+            try self.router.use(&self.session_worker, bind_session);
+            return self;
+        }
+
+        fn start_sessions(context: *anyopaque, worker: *const module_service.WorkerContext) module_service.ServiceError!void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            const config = self.session_config orelse return error.InvalidConfiguration;
+            self.session_worker.start(config, worker.worker_index) catch return error.InvalidConfiguration;
+            self.session_config = null;
+        }
+
+        fn stop_sessions(_: *anyopaque, _: *const module_service.WorkerContext) void {
+            // The worker owns no completions. Keep its keys until dispatch drains.
+        }
+
+        fn deinit_sessions(context: *anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            self.session_worker.deinit();
+            self.session_config = null;
+        }
+
+        fn bind_session(context: *anyopaque, request: *Request, _: *Response) radix.MiddlewareResult {
+            request.session_worker = @ptrCast(@alignCast(context));
+            return .continue_dispatch;
         }
 
         /// Installs one worker-local HTTP/2 profile before any listener binds.
@@ -809,15 +911,28 @@ pub fn configured_app_with_route_params(
 
         fn arm_service_poll(self: *Self) void {
             if (self.service_timer_active or self.service_timer == null) return;
+            // Keep retries off the normal I/O path. Never schedule beyond the
+            // deadline, even when the configured grace is shorter than a poll.
+            const delay_ms = if (self.drain_window) |window|
+                @min(10, window.deadline_ms -| self.now_ms())
+            else
+                1;
             self.service_timer_active = true;
             self.service_timer.?.run(
                 self.loop.get_xev_loop(),
                 &self.service_completion,
-                1,
+                delay_ms,
                 Self,
                 self,
                 on_service_poll,
             );
+        }
+
+        // Readiness disarms the poll. Wake it once after a terminal wheel
+        // failure, letting all scheduler waiters finish before service teardown.
+        fn on_service_driver_failure(context: *anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            self.arm_service_poll();
         }
 
         fn on_service_poll(
@@ -832,8 +947,14 @@ pub fn configured_app_with_route_params(
                 if (err != error.Canceled) log.err("module lifecycle poll failed: {s}", .{@errorName(err)});
                 self.begin_shutdown();
             };
-            if (!self.shutting_down and self.services.check_failure() != null) self.begin_shutdown();
+            if (!self.shutting_down or self.drain_window != null) {
+                const driver_failed = self.scheduler != null and self.scheduler.?.failed;
+                if (self.services.check_failure() != null or driver_failed) self.begin_shutdown();
+            }
             if (self.shutting_down) {
+                // A failure can rearm this poll even after the last listener closed.
+                if (self.service_timer_active) return .disarm;
+                if (self.drain_window) |window| self.poll_drain(window);
                 self.verify_core_shutdown() catch {
                     self.arm_service_poll();
                     return .disarm;
@@ -850,28 +971,86 @@ pub fn configured_app_with_route_params(
             return .disarm;
         }
 
-        fn begin_shutdown(self: *Self) void {
-            if (self.shutting_down) return;
+        fn now_ms(self: *const Self) u64 {
+            const ns = std.Io.Clock.now(.awake, self.io).nanoseconds;
+            return @intCast(@divTrunc(@max(ns, 0), std.time.ns_per_ms));
+        }
 
+        fn listeners_closing(self: *Self) bool {
+            for (self.listeners[0..self.listener_count]) |*server| {
+                if (!server.is_drained()) return true;
+            }
+            return false;
+        }
+
+        fn drain_connections(self: *Self) void {
+            var active = self.pool.active.iterator(.{});
+            while (active.next()) |index| core_tcp.drain_connection(&self.pool.storage[index]);
+            self.sse_pool.drain();
+        }
+
+        fn poll_drain(self: *Self, window: drain.Window) void {
+            const pending = !self.services.drained() or self.pool.count_active() != 0 or
+                self.listeners_closing();
+            switch (window.step(self.now_ms(), pending)) {
+                .wait => self.drain_connections(),
+                .finish => self.end_drain(false),
+                .abort => self.end_drain(true),
+            }
+        }
+
+        fn begin_drain(self: *Self) void {
+            if (self.shutting_down) return;
+            // A start hook may call shutdown before its context is ready for callbacks.
+            if (self.services.state == .starting) {
+                self.cluster_stop_requested.store(true, .release);
+                return;
+            }
+            const grace = self.worker_config.drain_grace_ms;
+            if (grace == 0 or self.service_timer == null) return self.begin_shutdown();
+            self.drain_window = drain.Window.start(self.now_ms(), grace);
+            self.stop_accepting();
+            self.drain_connections();
+            self.arm_service_poll();
+        }
+
+        // Startup rollback, a failed service and deinit cannot depend on a
+        // running worker or a healthy timer wheel.
+        fn begin_shutdown(self: *Self) void {
+            if (self.shutting_down and self.drain_window == null) return;
+            if (!self.shutting_down) self.stop_accepting();
+            self.end_drain(true);
+            if (self.services.started != 0) self.arm_service_poll();
+        }
+
+        fn stop_accepting(self: *Self) void {
             self.shutting_down = true;
             self.cluster_stop_requested.store(true, .release);
+            if (self.services.started != 0) {
+                const deadline = if (self.drain_window) |window| window.deadline_ms else self.now_ms();
+                self.services.quiesce(deadline);
+            }
             // Shutdown continues even if the cross-thread wakeup is already closed.
             if (self.cluster_wakeup) |*wakeup| wakeup.notify() catch {};
             if (self.cluster_signal_watcher) |watcher| watcher.stop();
-            if (self.scheduler) |*scheduler| scheduler.stop(&self.loop);
             if (self.watcher) |*watch| watch.stop(self.loop.get_xev_loop());
             if (self.signal_watcher) |*watcher| watcher.stop();
             for (self.listeners[0..self.listener_count]) |*server| {
+                server.finish_accepted = self.drain_window != null;
                 core_tcp.close_server(server, &self.loop);
             }
             if (self.quic_transport) |*transport| transport.shutdown();
+        }
 
-            for (self.pool.storage, 0..) |*conn, index| {
-                if (!self.pool.is_active(index)) continue;
-                core_tcp.close_connection(conn);
+        fn end_drain(self: *Self, abort: bool) void {
+            self.drain_window = null;
+            if (self.scheduler) |*scheduler| {
+                _ = scheduler.unwatch_failure(&self.service_driver_waiter);
+                scheduler.stop(&self.loop);
             }
-            // SQL sockets may keep the loop live; stop them after HTTP drains.
-            if (self.services.started != 0) self.arm_service_poll();
+            if (!abort) return;
+            var active = self.pool.active.iterator(.{});
+            while (active.next()) |index| core_tcp.close_connection(&self.pool.storage[index]);
         }
 
         fn drive_shutdown(self: *Self) !void {
@@ -881,20 +1060,21 @@ pub fn configured_app_with_route_params(
             try core_loop.run(&self.loop);
         }
 
-        fn verify_shutdown(self: *const Self) !void {
+        fn verify_shutdown(self: *Self) !void {
             try self.verify_drain();
             if (self.scheduler) |*scheduler| {
                 if (scheduler.failed) return error.ShutdownIncomplete;
             }
         }
 
-        fn verify_drain(self: *const Self) !void {
+        fn verify_drain(self: *Self) !void {
             try self.verify_core_shutdown();
             if (self.services.started != 0 or self.service_timer_active) return error.ShutdownIncomplete;
         }
 
-        fn verify_core_shutdown(self: *const Self) !void {
-            if (self.pool.count_active() != 0) return error.ShutdownIncomplete;
+        fn verify_core_shutdown(self: *Self) !void {
+            if (self.drain_window != null) return error.ShutdownIncomplete;
+            if (self.pool.count_active() != 0 or self.sse_pool.active_count() != 0) return error.ShutdownIncomplete;
             if (self.scheduler) |*scheduler| {
                 if (scheduler.active) return error.ShutdownIncomplete;
             }
@@ -904,9 +1084,7 @@ pub fn configured_app_with_route_params(
             if (self.signal_watcher) |*watcher| {
                 if (!watcher.is_drained()) return error.ShutdownIncomplete;
             }
-            for (self.listeners[0..self.listener_count]) |*server| {
-                if (!server.close_complete) return error.ShutdownIncomplete;
-            }
+            if (self.listeners_closing()) return error.ShutdownIncomplete;
             if (self.quic_transport) |*transport| if (!transport.is_drained()) {
                 return error.ShutdownIncomplete;
             };
@@ -1309,18 +1487,16 @@ pub fn configured_app_with_route_params(
                 .session_id = session_id,
                 .sequence_number = sequence_number,
                 .payload = payload,
-            }) catch |err| switch (err) {
-                error.Full => {
-                    ring.note_dropped();
+            }) catch |err| {
+                if (err == error.Full) ring.note_dropped();
+                if (metrics_compiled) {
                     if (self.metrics_registry) |registry| registry.add(.datagrams_dropped, 1);
-                    return false;
-                },
-                error.PayloadTooLarge, error.InvalidCapacity, error.InvalidStride => {
-                    if (self.metrics_registry) |registry| registry.add(.datagrams_dropped, 1);
-                    return false;
-                },
+                }
+                return false;
             };
-            if (self.metrics_registry) |registry| registry.add(.datagrams_received, 1);
+            if (metrics_compiled) {
+                if (self.metrics_registry) |registry| registry.add(.datagrams_received, 1);
+            }
             route.handler(route.context, session_id, payload);
             return true;
         }
@@ -1338,6 +1514,46 @@ pub fn configured_app_with_route_params(
         /// disabled in the configuration.
         pub fn metrics(self: *Self) ?*metrics_module.Registry {
             return self.metrics_registry;
+        }
+
+        /// Borrow a bounded access log for the lifetime of this worker.
+        pub fn set_access_log(self: *Self, ring: *logging.Ring) !void {
+            try self.ensure_routes_mutable();
+            if (self.observation.access_log != null) return error.AccessLogAlreadySet;
+            self.observation.access_log = ring;
+        }
+
+        /// Keep the tracer and its backing arrays alive until the worker drains.
+        pub fn set_tracer(self: *Self, worker: *trace_module.Worker) !void {
+            if (!tracing) @compileError("App.set_tracer requires -Dtrace=true");
+            try self.ensure_routes_mutable();
+            if (self.observation.tracer != null) return error.TracerAlreadySet;
+            if (worker.ratio_ppm > 1_000_000) return error.InvalidSamplingRatio;
+            self.observation.tracer = worker;
+        }
+
+        /// Copies atomic samples from this App or every worker in its cluster.
+        pub fn metrics_snapshot(self: *const Self) ?metrics_module.Registry {
+            if (!metrics_compiled or self.metrics_registry == null) return null;
+            var snapshot: metrics_module.Registry = .{};
+            if (self.metrics_workers.len == 0) {
+                self.collect_metrics(&snapshot);
+                return snapshot;
+            }
+            for (self.metrics_workers) |*worker| worker.collect_metrics(&snapshot);
+            return snapshot;
+        }
+
+        fn collect_metrics(self: *const Self, snapshot: *metrics_module.Registry) void {
+            const previous_drops = metrics_module.get(snapshot, .access_log_drops);
+            metrics_module.merge(snapshot, self.metrics_registry orelse return);
+            if (self.observation.access_log) |ring| {
+                // The ring includes the HTTP drops already merged from this worker.
+                metrics_module.set(snapshot, .access_log_drops, previous_drops +| logging.dropped(ring));
+            }
+            if (!tracing) return;
+            const worker = self.observation.tracer orelse return;
+            metrics_module.add(snapshot, .trace_export_drops, trace_module.dropped(worker));
         }
 
         fn datagram_ring_for(self: *Self, connection_index: usize) ?*DatagramRing {
@@ -1409,7 +1625,12 @@ pub fn configured_app_with_route_params(
 
         /// Installs the hidden metrics route once, before routes are locked.
         fn install_observability(self: *Self) !void {
-            if (!self.metrics_enabled or self.metrics_registry == null) return;
+            if (self.metrics_registry != null or self.observation.access_log != null or
+                (tracing and self.observation.tracer != null))
+            {
+                self.router.observer = &self.observation;
+            }
+            if (!metrics_compiled or !self.metrics_enabled or self.metrics_registry == null) return;
             if (self.metrics_installed) return;
             _ = try self.get_context(self.metrics_path, self, serve_metrics);
             self.metrics_installed = true;
@@ -1501,11 +1722,10 @@ pub fn configured_app_with_route_params(
         fn on_heartbeat_tick(ctx: *anyopaque) void {
             const self: *Self = @ptrCast(@alignCast(ctx));
             if (self.shutting_down) return;
-            const now = std.Io.Clock.now(.awake, self.io);
-            const now_ms: i64 = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
+            const heartbeat_ms: i64 = @intCast(self.now_ms());
             for (self.pool.storage, 0..) |*conn, index| {
                 if (!self.pool.is_active(index) or conn.closing) continue;
-                conn.ws.heartbeat_tick(now_ms);
+                conn.ws.heartbeat_tick(heartbeat_ms);
             }
             if (self.shutting_down) return;
             if (self.scheduler) |*scheduler| {
@@ -1516,7 +1736,7 @@ pub fn configured_app_with_route_params(
         fn on_new_connection(socket: xev.TCP, user_data: ?*anyopaque) void {
             const binding: *const ListenerBinding = @ptrCast(@alignCast(user_data.?));
             const self = binding.app;
-            if (self.shutting_down) {
+            if (self.shutting_down and self.drain_window == null) {
                 close_socket_now(socket);
                 return;
             }
@@ -1586,6 +1806,7 @@ pub fn configured_app_with_route_params(
             conn.close_complete = false;
             conn.was_backpressured = false;
             conn.close_when_drained = false;
+            conn.draining = self.drain_window != null;
             conn.closing = false;
             conn.expect_continue_sent = false;
             conn.suppress_response_body = false;
@@ -1595,8 +1816,7 @@ pub fn configured_app_with_route_params(
             conn.write_batch_depth = 0;
             conn.async_response_state.cancel();
 
-            const now = std.Io.Clock.now(.awake, self.io);
-            conn.last_active_ms = @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
+            conn.last_active_ms = @intCast(self.now_ms());
 
             conn.socket = socket;
             conn.loop = &self.loop.xev_loop;
@@ -1627,6 +1847,9 @@ pub fn configured_app_with_route_params(
             conn.pool_ptr = &self.pool;
             conn.io = self.io;
             conn.metrics = self.metrics_registry;
+            conn.observer = self.router.observer;
+            conn.peer_len = 0;
+            if (self.observation.access_log != null) conn.capture_peer();
             if (self.scheduler) |*scheduler| {
                 conn.attach_timer_scheduler(
                     scheduler,
@@ -1634,7 +1857,12 @@ pub fn configured_app_with_route_params(
                     self.header_timeout_ms,
                 );
             }
-            if (self.metrics_registry) |registry| registry.add(.connections_accepted, 1);
+            if (metrics_compiled) {
+                if (self.metrics_registry) |registry| {
+                    registry.add(.connections_accepted, 1);
+                    metrics_module.set_pool(registry, .slab, self.pool.count_active(), max_connections);
+                }
+            }
             if (self.dev_log_enabled) {
                 const sink = dev_log_module.thread_sink();
                 conn.dev_log = sink;
@@ -1650,7 +1878,12 @@ pub fn configured_app_with_route_params(
             conn.on_close_cb = (struct {
                 fn cb(pool_ptr: *anyopaque, c: *core_tcp.TcpConnection) void {
                     const pool: *Pool = @ptrCast(@alignCast(pool_ptr));
-                    if (c.metrics) |registry| registry.add(.connections_closed, 1);
+                    if (metrics_compiled) {
+                        if (c.metrics) |registry| {
+                            registry.add(.connections_closed, 1);
+                            metrics_module.set_pool(registry, .slab, pool.count_active() - 1, max_connections);
+                        }
+                    }
                     if (c.dev_log) |sink| {
                         sink.record(.{
                             .timestamp_ms = dev_log_module.now_ms(c.io),
@@ -1691,16 +1924,26 @@ pub fn configured_app_with_route_params(
         /// bound and reported a local port. A failure closes the sockets bound
         /// by this call and leaves routes unlocked, so startup is all-or-none.
         pub fn listen_all(self: *Self, endpoints: []const TcpListenEndpoint) !void {
-            return self.listen_all_options(endpoints, false);
+            return self.listen_all_options(.{ .bind = .{ .endpoints = endpoints } });
         }
 
-        fn listen_all_options(
-            self: *Self,
-            endpoints: []const TcpListenEndpoint,
-            reuse_port: bool,
-        ) !void {
+        /// On Linux, consume the TCP listeners in `LISTEN_FDS` starting at fd 3.
+        /// `LISTEN_PID` must identify this process. Every listener uses the
+        /// application's TLS context when configured. Ownership transfers only
+        /// after the whole set succeeds. Missing activation is an explicit error.
+        pub fn listen_systemd(self: *Self, environ: *const std.process.Environ.Map) !void {
+            return self.listen_all_options(.{ .systemd = environ });
+        }
+
+        fn listen_all_options(self: *Self, source: ListenerSource) !void {
             if (self.shutting_down or self.deinitialized) return error.ApplicationUnavailable;
             if (self.listener_count != 0) return error.AlreadyListening;
+            var inherited: [max_tcp_listeners]TcpListenEndpoint = undefined;
+            var addresses: [max_tcp_listeners][64]u8 = undefined;
+            const endpoints = switch (source) {
+                .bind => |configured| configured.endpoints,
+                .systemd => |env| try systemd_endpoints(env, &inherited, &addresses),
+            };
             if (endpoints.len == 0) return error.EmptyListenerSet;
             if (endpoints.len > max_tcp_listeners) return error.ListenerCapacityReached;
             for (endpoints) |endpoint| {
@@ -1717,7 +1960,7 @@ pub fn configured_app_with_route_params(
             errdefer {
                 for (self.listeners[0..bound]) |*server| {
                     core_tcp.deinit_server(server);
-                    close_socket_now(server.listener);
+                    if (source != .systemd) close_socket_now(server.listener);
                 }
             }
 
@@ -1725,20 +1968,20 @@ pub fn configured_app_with_route_params(
             for (endpoints, 0..) |endpoint, index| {
                 const use_tls = endpoint.tls orelse (self.tls_ctx != null);
                 self.bindings[index] = .{ .app = self, .tls = use_tls };
-                self.listeners[index] = if (reuse_port)
-                    try core_tcp.init_reuse_port_server(
+                self.listeners[index] = switch (source) {
+                    .bind => |configured| try core_tcp.init_server_options(
                         endpoint.address,
                         endpoint.port,
                         on_new_connection,
                         &self.bindings[index],
-                    )
-                else
-                    try core_tcp.init_server(
-                        endpoint.address,
-                        endpoint.port,
+                        configured.mode,
+                    ),
+                    .systemd => try core_tcp.init_activated_server(
+                        activation.first_fd + @as(i32, @intCast(index)),
                         on_new_connection,
                         &self.bindings[index],
-                    );
+                    ),
+                };
                 bound += 1;
             }
 
@@ -1758,6 +2001,7 @@ pub fn configured_app_with_route_params(
             // Phase 3: publish state, then arm accepts for the whole set.
             self.listener_count = bound;
             self.routes_locked = true;
+            self.router.sse_pool = if (self.worker_config.max_sse_sessions > 0) &self.sse_pool else null;
             self.scheduler = scheduler;
             for (self.listeners[0..bound]) |*server| {
                 core_tcp.accept_start(server, &self.loop);
@@ -1859,27 +2103,31 @@ pub fn configured_app_with_route_params(
                     log.err("application startup cleanup failed: {s}", .{@errorName(err)});
                 };
             }
-            if (self.services.count != 0) {
+            if (self.services.count != 0 or (self.listener_count != 0 and self.worker_config.drain_grace_ms != 0)) {
                 self.service_timer = try xev.Timer.init();
+            }
+            if (self.services.count != 0) {
                 if (self.scheduler == null) {
                     self.scheduler = try core_timer.Scheduler.init(self.io);
                     self.scheduler.?.start(&self.loop);
                 }
                 const worker = self.service_worker_context();
                 try self.services.start(&worker);
+                if (!self.scheduler.?.watch_failure(&self.service_driver_waiter, on_service_driver_failure, self))
+                    return error.ShutdownIncomplete;
                 self.arm_service_poll();
+                if (self.cluster_stop_requested.load(.acquire)) self.begin_drain();
             }
-            // Apps that never call a listen function still get the wordmark.
-            self.write_startup_banner();
-            try self.start_file_watch();
-            // Every run owns a wakeup so request_shutdown works from any thread,
-            // not only for cluster members.
-            if (self.cluster_wakeup == null) {
-                self.cluster_wakeup = try xev.Async.init();
+            // A service start hook can synchronously stop the worker. Arming
+            // a fresh watcher or wakeup then would outlive the stop request.
+            if (!self.shutting_down) {
+                self.write_startup_banner();
+                try self.start_file_watch();
+                if (self.cluster_wakeup == null) self.cluster_wakeup = try xev.Async.init();
+                self.arm_cluster_wakeup();
+                // A request that raced the arm must not block the loop forever.
+                if (self.cluster_stop_requested.load(.acquire)) self.begin_drain();
             }
-            self.arm_cluster_wakeup();
-            // A request that raced the arm must not block the loop forever.
-            if (self.cluster_stop_requested.load(.acquire)) self.begin_shutdown();
             try core_loop.run(&self.loop);
             self.flush_dev_log();
             if (self.shutting_down) try self.verify_shutdown();
@@ -1914,7 +2162,7 @@ pub fn configured_app_with_route_params(
         /// Call before `run`; a received signal requests the same shutdown as
         /// `App.shutdown`. Calling after shutdown starts or after `deinit`
         /// returns `error.ApplicationUnavailable`; a second call returns
-        /// `error.SignalWatcherAlreadyInstalled`. `begin_shutdown` stops the
+        /// `error.SignalWatcherAlreadyInstalled`. `stop_accepting` stops the
         /// watcher, and `deinit` releases it after the loop has drained.
         pub fn catch_shutdown_signals(self: *Self) !void {
             if (self.shutting_down or self.deinitialized) {
@@ -1932,7 +2180,7 @@ pub fn configured_app_with_route_params(
         /// Bridges a coalesced signal wakeup into the shared shutdown path.
         fn on_shutdown_signal(context: *anyopaque) void {
             const self: *Self = @ptrCast(@alignCast(context));
-            self.begin_shutdown();
+            self.begin_drain();
         }
 
         /// Arms the recursive file watcher configured for the dev log.
@@ -2019,7 +2267,7 @@ pub fn configured_app_with_route_params(
 
         /// Records every counter of the hidden registry in this worker's log.
         pub fn log_metrics(self: *Self) void {
-            if (!self.dev_log_enabled) return;
+            if (!metrics_compiled or !self.dev_log_enabled) return;
             const registry = self.metrics_registry orelse return;
             const sink = dev_log_module.thread_sink();
             sink.record_metrics(dev_log_module.now_ms(self.io), .data_out, registry);
@@ -2035,12 +2283,23 @@ pub fn configured_app_with_route_params(
             return cluster_runtime.cluster(Self, ClusterInbox, capacity, default_config);
         }
 
-        /// Internal cluster bind preserving the all-listener startup barrier.
+        /// Bind a shared port for a load-balanced worker group.
+        /// Each worker must choose this mode before the first bind.
         pub fn listen_reuse_port(self: *Self, address: []const u8, port: u16) !void {
-            return self.listen_all_options(
-                &.{.{ .address = address, .port = port }},
-                true,
-            );
+            return self.listen_all_options(.{ .bind = .{
+                .endpoints = &.{.{ .address = address, .port = port }},
+                .mode = .reuse_port,
+            } });
+        }
+
+        /// Linux only. Reserve a dedicated SO_REUSEPORT group for one worker
+        /// and one replacement. Both must use this mode. Check the replacement
+        /// before signaling the incumbent and wait for exit before repeating.
+        pub fn listen_rolling(self: *Self, address: []const u8, port: u16) !void {
+            return self.listen_all_options(.{ .bind = .{
+                .endpoints = &.{.{ .address = address, .port = port }},
+                .mode = .rolling,
+            } });
         }
 
         /// Internal ownership transfer of a worker-local inbox and wakeup.
@@ -2090,7 +2349,7 @@ pub fn configured_app_with_route_params(
             };
             if (self.cluster_stop_requested.load(.acquire)) {
                 self.cluster_wakeup_active = false;
-                self.begin_shutdown();
+                self.begin_drain();
                 return .disarm;
             }
 
@@ -2103,21 +2362,23 @@ pub fn configured_app_with_route_params(
             return .rearm;
         }
 
-        /// Serves the hidden Prometheus endpoint from a fixed stack buffer.
-        ///
-        /// The formatter writes straight into the buffer and the response
-        /// engine copies it to the transport, so metric serving performs no
-        /// heap allocation at all.
-        fn serve_metrics(context: *anyopaque, _: *Request, response: *Response) void {
+        /// Reserve the worker buffer only while transport backpressure persists.
+        fn serve_metrics(context: *anyopaque, request: *Request, response: *Response) void {
             const self: *Self = @ptrCast(@alignCast(context));
-            const registry = self.metrics_registry orelse {
+            const format = scrape.select(request) orelse {
+                response.end_with_headers_best_effort("406 Not Acceptable", "Vary: Accept\r\n", "");
+                return;
+            };
+            const pending = self.observation.scrape orelse return response.end_best_effort("404 Not Found", "");
+            if (pending.owner != null) return response.end_best_effort("503 Service Unavailable", "");
+            const snapshot = self.metrics_snapshot() orelse {
                 response.end_best_effort("404 Not Found", "");
                 return;
             };
 
             var histogram: ?ebpf_module.Histogram = null;
             if (self.ebpf_map_fd >= 0) {
-                if (ebpf_module.read_latency_histogram(self.ebpf_map_fd)) |observed| {
+                if (ebpf_module.read_latency_histogram_for_cpus(self.ebpf_map_fd, self.ebpf_cpus)) |observed| {
                     histogram = observed;
                 } else |_| {
                     // A transient kernel read still leaves the counters usable.
@@ -2128,16 +2389,11 @@ pub fn configured_app_with_route_params(
             else
                 null;
 
-            var buffer: [4096]u8 = undefined;
-            const body = registry.write_prometheus(buckets, &buffer) catch {
+            const body = metrics_module.render(&snapshot, format, buckets, &pending.bytes) catch {
                 response.end_best_effort("500 Internal Server Error", "metrics buffer exhausted");
                 return;
             };
-            response.end_with_headers_best_effort(
-                "200 OK",
-                "Content-Type: text/plain; version=0.0.4\r\n",
-                body,
-            );
+            scrape.send(pending, request, response, format, body.len);
         }
 
         fn serve_openapi(context: *anyopaque, _: *Request, response: *Response) void {

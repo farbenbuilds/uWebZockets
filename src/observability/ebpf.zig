@@ -26,10 +26,14 @@ pub const Error = error{
     SyscallFailed,
 };
 
-// Verified against the pinned Zig 0.16.0 std tree: std.os.linux.SYS.bpf
-// exists for every supported Linux architecture, so no numeric fallback.
-const bpf_obj_get = 7;
-const bpf_map_lookup_elem = 1;
+/// Prefix of Linux bpf_map_info through max_entries.
+pub const MapInfo = extern struct {
+    map_type: u32,
+    id: u32,
+    key_size: u32,
+    value_size: u32,
+    max_entries: u32,
+};
 
 /// `BPF_OBJ_GET` attribute block.
 const ObjGetAttr = extern struct {
@@ -76,7 +80,7 @@ pub fn open_pinned(path: []const u8) Error!i32 {
     attr.pathname = @intFromPtr(path_z);
     const result = linux.syscall3(
         .bpf,
-        bpf_obj_get,
+        @backingInt(linux.BPF.Cmd.obj_get),
         @intFromPtr(&attr),
         @sizeOf(ObjGetAttr),
     );
@@ -90,13 +94,47 @@ pub fn open_pinned(path: []const u8) Error!i32 {
     };
 }
 
-/// Reads the pinned per-CPU latency array and sums every possible CPU.
+/// One-shot read. Repeated scrapes should discover the CPU count at startup.
 pub fn read_latency_histogram(map_fd: i32) Error!Histogram {
-    if (builtin.os.tag != .linux) return error.Unsupported;
-    const cpus = try possible_cpu_count();
-    if (cpus > max_possible_cpus) return error.Unsupported;
+    return read_latency_histogram_for_cpus(map_fd, try possible_cpu_count());
+}
 
-    var values: [max_possible_cpus]u64 = undefined;
+/// Match the map in uwz_latency_bpf.c. A different value width changes
+/// how many bytes the kernel writes into our per-CPU array.
+pub fn valid_histogram_map(info: MapInfo, len: u32) bool {
+    return len >= @sizeOf(MapInfo) and
+        info.map_type == @backingInt(linux.BPF.MapType.percpu_array) and
+        info.key_size == @sizeOf(u32) and info.value_size == @sizeOf(u64) and
+        info.max_entries == max_buckets;
+}
+
+fn check_map(map_fd: i32) Error!void {
+    var info: MapInfo = std.mem.zeroes(MapInfo);
+    var attr = linux.BPF.InfoAttr{
+        .bpf_fd = map_fd,
+        .info_len = @sizeOf(MapInfo),
+        .info = @intFromPtr(&info),
+    };
+    const result = linux.syscall3(
+        .bpf,
+        @backingInt(linux.BPF.Cmd.obj_get_info_by_fd),
+        @intFromPtr(&attr),
+        @sizeOf(linux.BPF.InfoAttr),
+    );
+    try check_result(result);
+    if (!valid_histogram_map(info, attr.info_len)) return error.InvalidArgument;
+}
+
+/// Use the boot-time possible_cpu_count() result for this host. The kernel
+/// writes all possible CPU slots even when fewer CPUs are online.
+pub fn read_latency_histogram_for_cpus(map_fd: i32, cpus: usize) Error!Histogram {
+    if (builtin.os.tag != .linux) return error.Unsupported;
+    try validate_cpu_count(cpus);
+    if (map_fd < 0) return error.InvalidArgument;
+    try check_map(map_fd);
+
+    // A sparse possible mask can leave unused slots below the highest CPU id.
+    var values: [max_possible_cpus]u64 = @splat(0);
     var histogram = Histogram{};
     var bucket: u32 = 0;
     while (bucket < max_buckets) : (bucket += 1) {
@@ -121,10 +159,14 @@ fn lookup_percpu(map_fd: i32, key: u32, values: *[max_possible_cpus]u64) Error!v
     attr.value = @intFromPtr(values);
     const result = linux.syscall3(
         .bpf,
-        bpf_map_lookup_elem,
+        @backingInt(linux.BPF.Cmd.map_lookup_elem),
         @intFromPtr(&attr),
         @sizeOf(LookupAttr),
     );
+    return check_result(result);
+}
+
+fn check_result(result: usize) Error!void {
     return switch (linux.errno(result)) {
         .SUCCESS => {},
         .PERM, .ACCES => error.PermissionDenied,
@@ -135,15 +177,20 @@ fn lookup_percpu(map_fd: i32, key: u32, values: *[max_possible_cpus]u64) Error!v
     };
 }
 
-/// Reads the boot-time possible CPU count from sysfs. An unknown count fails
-/// closed: BPF_MAP_LOOKUP_ELEM copies nr_cpu_ids slots with no size argument,
-/// so guessing one CPU on a large host would overrun the fixed buffer.
-fn possible_cpu_count() Error!usize {
+/// Read sysfs once before serving requests. A lookup has no buffer size
+/// argument, so an unknown or excessive CPU count must disable collection.
+pub fn possible_cpu_count() Error!usize {
+    if (builtin.os.tag != .linux) return error.Unsupported;
     var buffer: [64]u8 = undefined;
     const text = try read_cpu_possible(&buffer);
     const count = try parse_possible_cpus(text);
-    if (count == 0) return error.InvalidArgument;
+    try validate_cpu_count(count);
     return count;
+}
+
+fn validate_cpu_count(cpus: usize) Error!void {
+    if (cpus == 0) return error.InvalidArgument;
+    if (cpus > max_possible_cpus) return error.Unsupported;
 }
 
 fn read_cpu_possible(buffer: *[64]u8) Error![]const u8 {

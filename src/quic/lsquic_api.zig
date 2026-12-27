@@ -91,6 +91,52 @@ pub const Sockaddr = struct {
     }
 };
 
+/// lsquic lends both socket pointers until the path changes or the connection
+/// closes. Retain only the current numeric address for this stream.
+pub fn peer_address(connection: *c.lsquic_conn) ?std.Io.net.IpAddress {
+    var local: [*c]const c.struct_sockaddr = null;
+    var peer: [*c]const c.struct_sockaddr = null;
+    if (c.lsquic_conn_get_sockaddr(connection, &local, &peer) != 0) return null;
+    return decode_peer(peer);
+}
+
+/// The native path stores the peer in a byte array. A sockaddr pointer
+/// alone cannot guarantee the stronger alignment of either IP struct.
+pub fn decode_peer(address: [*c]const c.struct_sockaddr) ?std.Io.net.IpAddress {
+    if (address == null) return null;
+    switch (address.*.sa_family) {
+        c.AF_INET => {
+            const value: *align(1) const std.posix.sockaddr.in = @ptrCast(address);
+            return .{ .ip4 = .{
+                .bytes = @bitCast(value.addr),
+                .port = std.mem.bigToNative(u16, value.port),
+            } };
+        },
+        c.AF_INET6 => {
+            const value: *align(1) const std.posix.sockaddr.in6 = @ptrCast(address);
+            return .{ .ip6 = .{
+                .bytes = value.addr,
+                .port = std.mem.bigToNative(u16, value.port),
+                .flow = value.flowinfo,
+                .interface = .{ .index = value.scope_id },
+            } };
+        },
+        else => return null,
+    }
+}
+
+/// Use the return value of send_packets. Only its accepted prefix has
+/// validated vectors and contributed bytes to the UDP socket.
+pub fn sent_packet_bytes(specs: [*c]const c.lsquic_out_spec, sent: c_int) u64 {
+    if (sent <= 0) return 0;
+    std.debug.assert(specs != null);
+    var total: u64 = 0;
+    for (specs[0..@intCast(sent)]) |spec| {
+        for (spec.iov[0..spec.iovlen]) |part| total += part.iov_len;
+    }
+    return total;
+}
+
 /// Sends a batch of lsquic packet specifications on a non-blocking UDP socket.
 ///
 /// Returns the number sent, or -1 with `errno` set when no packet was sent.

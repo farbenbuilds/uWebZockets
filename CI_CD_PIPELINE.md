@@ -13,12 +13,14 @@ it is not a proof that all memory or security defects are absent.
 | `test.yml` | pushes and pull requests to `main`, manual | `Testing` | Debug, sanitizer, gRPC interop, fuzz, safe, and fast verification |
 | `sql.yml` | pushes and pull requests to `main`, manual | `Testing` | PostgreSQL TLS/SCRAM, SQLite, migrations, filtered consumers, and feature exclusion in safe and ASan/UBSan modes |
 | `windows.yml` | pull requests, manual, reusable from matching release tags | — | Native `windows-2025` safe compilation, fast static-library build, and full runtime suite |
-| `macos.yml` | pull requests, manual, reusable from matching release tags | — | Full native runtime suite on `macos-latest` |
+| `macos.yml` | pull requests, manual, reusable from Test and matching release tags | — | Full native runtime suite on `macos-latest` and `macos-15-intel` |
 | `oss_fuzz.yml` | pushes and pull requests to `main`, manual, reusable | `Testing` | OSS-Fuzz-compatible ASan/libFuzzer build and execution |
 | `autobahn_compliance.yml` | pushes and pull requests to `main`, manual | `autobahn Compliance` | RFC 6455 server compliance |
 | `h1spec_compliance.yml` | pushes and pull requests to `main`, manual | `h1spec Compliance` | HTTP/1.1 compliance |
 | `http3_compliance.yml` | pushes and pull requests to `main`, manual | `HTTP3 Compliance` | curl/ngtcp2 and aioquic HTTP/3 interoperability |
 | `benchmark.yml` | pull requests to `main`, nightly, manual | `Benchmarking` | HTTP throughput regression |
+| `h2_matrix.yml` | manual | — | Validate paired plaintext and TLS cohorts on Linux and macOS |
+| `h2_macos.yml` | manual | — | Collect diagnostics for both macOS cluster modes even if one fails |
 | `dependency_mirrors.yml` | weekly, manual | `Linting` | Exact live equality of every maintained fork mirror |
 | `publish.yml` | `v*` tag push | `Publish` | Exact-tag verification and source-only release |
 
@@ -85,7 +87,8 @@ UBSan, MemorySanitizer, safe compilation, the downstream package
 consumer, the bounded fuzz run, and fast artifacts. Each job checks out
 the h1spec submodule and restores the shared build cache before entering the Nix
 development shell. A final `Checks & Tests` job aggregates the parallel results,
-so one status reflects the whole workflow. The jobs run:
+including the native macOS suites on pushes and manual runs. Pull requests
+trigger the macOS workflow separately. The Linux jobs run:
 
 ```sh
 zig build test --summary all
@@ -106,13 +109,15 @@ same downstream fixture from the fetched package. The path dependency above
 exercises the module; the clean-package check also proves the manifest carries
 every file the build reads.
 
-The optional SQL workflow runs `scripts/test_sql.sh` with `-Dsql=true` and
-`-Dsqlite=true`. The harness creates its own digest-pinned PostgreSQL container,
+The SQL workflow runs `scripts/test_sql.sh` with all native modules
+enabled. The harness supplies `-Dsql=true -Dsqlite=true` and creates its
+own digest-pinned PostgreSQL container,
 random credentials, trusted/untrusted test CAs, and Unicode password roles,
 then removes those resources. Its safe and ASan/UBSan jobs require live
 database tests; missing-service skips in the ordinary suite are not integration
-evidence. The runnable SQL examples compile only in the non-sanitized leg because
-their command does not enable sanitizers; the job budget is 45 minutes. SQLite C
+evidence. Both legs run each PostgreSQL jobs example in a fresh database.
+The non-sanitized leg also builds the standalone SQL examples. Each leg has a
+45-minute budget. SQLite C
 allocation exception SQL-ALLOC-001 is documented in
 [ADR 0013](docs/adr/0013-worker-local-sql.md); Zig allocation checks and SQLite
 result/VM bounds remain strict. The separate
@@ -135,6 +140,163 @@ The SQL workflow runs both selectors explicitly. The general fuzz workflow
 also runs `zig build udp-fuzz --fuzz=100K -Doptimize=safe`, so ancillary
 metadata receives its own coverage run rather than only seed execution in
 the combined test binary.
+
+### Module matrix
+
+The downstream consumer job in `test.yml` and the release verification job
+in `publish.yml` run the [combined gate](scripts/check_module_matrix.sh).
+Run it on native Linux with Zig 0.17.1, `nm`, Git, tar, OpenSSL, Python 3
+and `prometheus-client`. The validation shell supplies the fixture tools.
+
+```sh
+nix develop "path:.#observability" -c sh scripts/check_module_matrix.sh -j4
+```
+
+1. Disable all optional modules, including metrics. Require an empty recipe
+   installation and a non-stripped server consumer. Reject SQLite without SQL.
+2. Enable every native module in the [matrix](docs/modules.md). Require
+   gRPC to bring in the public Proto codec. Build all 17 examples, run the
+   centralized tests and check the cache and S3 codec objects for allocations.
+3. Check each module's symbols in the enabled and disabled consumers.
+   Rebuild the enabled consumer with the SQL, jobs, cache, S3 and auth
+   exercises disabled. Confirm that its executable omits those probes.
+   Compare the defined `uwz_` names from both libraries with
+   [the header](include/uWebZockets.h). Run the combined consumer and
+   compile it again from the manifest-filtered archive.
+4. Exercise the Proto codec, SQLite and interval workers, cache examples,
+   HTTP CRUD and HTTPS login. Verify CSRF enforcement, logout, redaction
+   and clean shutdown. Check both scrape formats, the worker dashboard,
+   service readiness and log correlation.
+
+The combined gate runs without an external database or object store.
+Retain the individual feature checks, live PostgreSQL and MinIO fixtures,
+verified OTLP loopback, sanitizer jobs and parser fuzz gates. Record an
+unavailable service as a skip with its reason. A skipped fixture leaves
+its live integration unverified.
+
+### Authentication gates
+
+`zig build test-unit -Dsessions=true -Djwt=true` runs the authentication
+fixtures. The sanitizer job runs the full suite with both flags enabled.
+`scripts/test_sql.sh -Dsessions=true -Dtrace=true` covers PostgreSQL-backed
+logout, rotation, idle refresh and query tracing across workers.
+
+`sh scripts/check_auth_feature_gates.sh` checks disabled, unused, session-only,
+JWT-only, combined and PostgreSQL session consumers. It also provisions a
+temporary nonce record, checks repeat provisioning and invalid arguments,
+then starts the installed example. A certificate-verified loopback request
+checks the bearer challenge and verifies that synthetic credentials stay
+out of the rejection and server logs.
+
+### Observability gates
+
+Both tracing builds run the centralized tests with metrics enabled and
+disabled. The sanitizer leg enables tracing, sessions, JWT and S3. SQL CI runs
+the [seven-span trace](tests/observability-test/chain_tests.zig) with a
+TLS PostgreSQL service, a loopback PutObject fixture and a one-slot job queue.
+The exporter tests use a certificate-verified local OTLP receiver.
+
+`sh scripts/check_observability_feature_gates.sh` builds the exporter from
+the manifest-filtered source archive and inspects real consumer
+and server symbol tables, including disabled, unused and no-op builds.
+The [live validation](scripts/check_observability.py) starts the installed
+example, parses both scrape formats, checks every series for finite values
+and duplicate labels, and correlates access logs with exported spans.
+It verifies the six numeric dashboard counters and checks that no query
+or trace identifier enters the page. Add `--s3` for a build with S3 to
+require the exact operation names, response classes and latency buckets.
+
+```sh
+nix develop "path:." -c zig build observability-example -Dtrace=true
+nix develop "path:.#observability" -c python3 -B scripts/check_observability.py zig-out/bin/observability
+```
+
+The extra development shell supplies the independent Python parser.
+The native build and consumer packages require only the Zig toolchain.
+
+### Jobs gates
+
+The SQL workflow runs [durable jobs](docs/jobs.md) on PostgreSQL and
+SQLite in safe mode with and without ASan/UBSan. With `-Djobs=true`
+the disposable fixture also runs two PostgreSQL workers over TLS. One
+submits a detached job. The [other](examples/jobs_postgres_transaction.zig)
+rolls back an order with a duplicate enqueue and then commits a new order
+with its receipt job. Separate connections check the surviving rows,
+completion state and released leases. The worker test rejects further allocations through the
+supplied SQL allocator and confirms shutdown releases a pending lease.
+Live fixtures bypass the test result cache so offline skips cannot
+stand in for a database run.
+
+```sh
+sh scripts/test_sql.sh -Djobs=true -Dtrace=true -Dtest-filter=jobs --summary all
+zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtest-filter=jobs
+zig build jobs-examples jobs_sqlite jobs_scheduled -Dsql=true -Dsqlite=true -Djobs=true
+sh scripts/check_jobs_feature_gates.sh
+sh scripts/check_package_paths.sh -Dsql=true -Dsqlite=true -Djobs=true
+```
+
+The package gate checks the disabled, unused, SQL-only, PostgreSQL and
+SQLite variants, including rejection of jobs without SQL. It also compiles
+the Zig snippets from the jobs guide against the public package. The Windows and
+macOS runtime workflows exercise SQLite on IOCP and kqueue. Their live
+PostgreSQL tests skip with a named reason outside the Docker fixture.
+
+### Worker cache gates
+
+The Linux test and publish workflows exercise the [memory cache](docs/cache.md)
+with all four combinations of metrics and tracing. Windows and both macOS
+workflows run the traced suite natively. The Linux ASan/UBSan suite also
+includes the cache. Run the following checks from the repository root.
+
+```sh
+zig build test-unit -Dcache=true -Dtest-filter='memory cache:' --summary all
+zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all
+zig build test-unit -Dcache=true -Dmetrics=false -Dtest-filter='memory cache:' --summary all
+zig build test-unit -Dcache=true -Dmetrics=false -Dtrace=true -Dtest-filter='memory cache:' --summary all
+zig build cache-allocations cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true -Dtrace=true
+sh scripts/check_cache_feature_gates.sh
+sh scripts/check_package_paths.sh -Dcache=true
+```
+
+The tests exercise collisions, CLOCK eviction, TTL, memory limits, allocation
+and redaction. `cache-allocations` checks the optimized record, byte read,
+byte write and removal paths for allocator symbols and unexpected imports.
+The consumer gate inspects default, disabled, unused and enabled
+binaries, runs the HTTP validator in each, verifies compile-time rejection of
+pointer-bearing records and compiles the guide. The package gate uses the
+filtered source archive. No external service is needed.
+
+### S3 gates
+
+The test and publish workflows exercise [S3](docs/s3.md) with a verified
+loopback TLS server. The suite checks SigV4 and presigning vectors, streaming
+limits, retries, cancellation, multipart responses and redaction. It runs
+with tracing and with metrics disabled. The sanitizer suite also enables S3.
+Windows and both macOS jobs run the S3 tests with tracing on their native
+event loops after the default suite.
+
+```sh
+zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3 --summary all
+zig build test-unit -Ds3=true -Dmetrics=false -Dtest-filter=s3 --summary all
+zig build s3-allocations s3-examples -Ds3=true --summary all
+sh scripts/check_s3_feature_gates.sh
+sh scripts/check_package_paths.sh -Ds3=true
+sh scripts/test_minio.sh
+```
+
+The allocation check inspects the isolated codec object's symbols and
+external calls. The worker test exhausts caller storage before submitting
+four chained requests. BoringSSL allocates TLS state for each connection,
+outside the codec check. The consumer gate inspects enabled, disabled and
+enabled-but-unused binaries. A separate build uses the manifest-filtered
+package to exercise the public module from a clean checkout.
+
+The optional MinIO script reports a skip when no local `minio` binary
+is installed. Set `UWZ_MINIO_BIN` to require a particular binary. With
+MinIO, curl and OpenSSL available, it creates a disposable HTTPS store,
+checks all ten operations and both presigned methods, runs both examples,
+and checks that credentials and signatures stayed out of their output.
+It needs no cloud account.
 
 ### Protobuf and gRPC gates
 
@@ -161,6 +323,20 @@ fragmentation, streaming UTF-8, SIMD masking, pub/sub cleanup, and large
 WebSocket messages. Code that allocates in tests uses leak-detecting test
 allocators where applicable. Most hot-path tests use caller-provided fixed
 storage and therefore allocate nothing to begin with.
+
+The Linux debug job also builds the [rolling worker](examples/rolling_server.zig)
+and runs the [process test](scripts/check_rolling_restart.py) with Python's
+standard library. The test overlaps three generations in pairs, sends SIGTERM
+or SIGINT under load and checks every response without retries. It keeps
+preconnected clients, uploads, HTTP/2 streams and WebSockets open at the
+handoff, exercises two manager-owned descriptors and verifies TLS shutdown
+and the grace deadline. The two listener modes have different
+[startup and capacity limits](docs/adr/0027-graceful-drain.md).
+
+```sh
+zig build rolling-example
+python3 -B scripts/check_rolling_restart.py zig-out/bin/rolling_server
+```
 
 safe compiles the same test graph with safety checks and optimization.
 fast proves the production static-library graph and all pinned C/C++
@@ -205,18 +381,30 @@ The fuzz job runs Zig's native fuzzer for 100,000 iterations over bounded
 HTTP, multipart streaming, HTTP/3 metadata, WebSocket extension and
 incremental frame inputs. The WebSocket receive target drives Tachyon's
 transitive `tachyon.zslay.Conn` parser through staged reads.
+`zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1` runs separate bounded
+Smith campaigns for JWT and session envelopes.
+`zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1` gives S3 request
+canonicalization and response parsing independent budgets. The second
+target exercises bounded XML, compares fragmented HTTP responses up to
+4,096 bytes with buffered decoding and checks `Retry-After`. Parser tests
+cover split delimiters at the 1,024-byte chunk extension and 8 KiB trailer
+limits.
+`zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1`
+gives W3C context and span attribute encoding a separate iteration budget
+from OTLP response decoding.
 Seed corpora include valid, fragmented, malformed, and control-frame inputs.
-It separately compiles the nine sanitizer-coverage libFuzzer objects used by
+It separately compiles the fifteen sanitizer-coverage libFuzzer objects used by
 OSS-Fuzz for HTTP framing, WebSocket masking, QUIC packet boundaries, query
-parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, and
-gRPC.
+parsing, cookie parsing, incremental multipart parsing, SQL, Protobuf, gRPC,
+JWT compact tokens, session envelopes, W3C trace context, OTLP traces,
+S3 canonicalization and S3 response parsing.
 
 ## OSS-Fuzz compatibility
 
 The reusable `oss_fuzz.yml` workflow uses ClusterFuzzLite, so it does not
 assume or claim enrollment in the hosted OSS-Fuzz service. Its external-project
 Docker build copies the exact revision under test, verifies the Zig 0.17.1
-archive checksum, builds all nine `LLVMFuzzerTestOneInput` entrypoints, links
+archive checksum, builds all fifteen `LLVMFuzzerTestOneInput` entrypoints, links
 them with the OSS-Fuzz-provided Clang flags and libFuzzer engine, and retains
 all targets for the bad-build check. A bounded batch then executes every target
 in the OSS-Fuzz runner environment.
@@ -380,12 +568,11 @@ sweep on the repository host and stored raw artifacts, host metadata, and the
 filled hypothesis table under
 [`benchmarks/results/h2_tls_scaling_v1/2026_10_19/`](benchmarks/results/h2_tls_scaling_v1/2026_10_19/README.md).
 
-The contract remains intentionally out of `benchmark.yml`: shared runners
-cannot satisfy the quiet-host evidence contract, and mixing their numbers with
-the dedicated-host series would be invalid. When a dedicated quiet runner
-exists, add a `workflow_dispatch`-only, non-gating job that uploads raw
-artifacts and records provenance; never compare its numbers to shared runners.
-`http-throughput-v1` remains the only CI-enforced performance guarantee.
+Use [H2 matrix](.github/workflows/h2_matrix.yml) for validated paired
+measurements on the same host and backend. The manual
+[macOS diagnostics](.github/workflows/h2_macos.yml) run both modes even if
+one fails and retain the raw output and per-mode status for 30 days.
+Only `http-throughput-v1` gates performance in CI.
 
 ## Publishing
 
@@ -432,8 +619,12 @@ Existing releases need no retagging. Downstream verification tags skip this job.
 - Update all release surfaces and run `sh scripts/check_release_version.sh`.
 - Run formatting, convention, and documentation link checks.
 - Run Debug tests and safe/fast build checks.
+- Run the [module matrix](#module-matrix) and each feature gate. Confirm
+  that both C export sets match the header. Review the live PostgreSQL,
+  MinIO and OTLP results, skipped fixtures and outstanding allocation
+  decisions in [the module contract](docs/modules.md#release-boundary).
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
-- Run the ClusterFuzzLite bad-build check and bounded batch for all nine
+- Run the ClusterFuzzLite bad-build check and bounded batch for all fifteen
   OSS-Fuzz targets.
 - Run Autobahn and h1spec compliance.
 - Verify third-party revisions and licenses. For a libxev fork pin, resolve the

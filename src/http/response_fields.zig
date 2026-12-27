@@ -1,5 +1,71 @@
 const std = @import("std");
 
+/// Borrow validated HTTP/1 fields through admission and copying. During drain,
+/// replace persistence directives with one close option (RFC 9112 section 9.6).
+pub const ResponseParts = struct {
+    /// Framing initially, then the remainder of a part split across windows.
+    current: []const u8 = "",
+    pending: []const u8 = "",
+    headers: []const u8,
+    body: []const u8 = "",
+    draining: bool,
+    fields_ended: bool = false,
+
+    pub fn measure(parts: ResponseParts, capacity: usize) error{WouldBlock}!usize {
+        var cursor = parts;
+        var length: usize = 0;
+        while (cursor.next()) |part| {
+            if (part.len > capacity - length) return error.WouldBlock;
+            length += part.len;
+        }
+        return length;
+    }
+
+    /// Copy one already measured window, retaining a split field or body suffix.
+    pub fn fill(parts: *ResponseParts, window: []u8) void {
+        var offset: usize = 0;
+        while (offset < window.len) {
+            const part = parts.next().?;
+            const count = @min(part.len, window.len - offset);
+            @memcpy(window[offset..][0..count], part[0..count]);
+            parts.current = part[count..];
+            offset += count;
+        }
+    }
+
+    fn next(parts: *ResponseParts) ?[]const u8 {
+        if (parts.current.len != 0) return take(&parts.current);
+        if (next_field(&parts.pending, parts.draining)) |field| return field;
+        if (next_field(&parts.headers, parts.draining)) |field| return field;
+        if (!parts.fields_ended) {
+            parts.fields_ended = true;
+            return if (parts.draining) "Connection: close\r\n\r\n" else "\r\n";
+        }
+        if (parts.body.len != 0) return take(&parts.body);
+        return null;
+    }
+
+    fn next_field(block: *[]const u8, draining: bool) ?[]const u8 {
+        if (block.len == 0) return null;
+        if (!draining) return take(block);
+        while (block.len != 0) {
+            const end = std.mem.indexOf(u8, block.*, "\r\n").? + 2;
+            const field = block.*[0..end];
+            block.* = block.*[end..];
+            const name = std.mem.sliceTo(field, ':');
+            if (std.ascii.eqlIgnoreCase(name, "Connection")) continue;
+            if (std.ascii.eqlIgnoreCase(name, "Keep-Alive")) continue;
+            return field;
+        }
+        return null;
+    }
+
+    fn take(part: *[]const u8) []const u8 {
+        defer part.* = "";
+        return part.*;
+    }
+};
+
 /// Parses a validated `NNN` or `NNN reason` status in the supported range.
 pub fn status_code(status: []const u8) ?u16 {
     if (status.len < 3) return null;

@@ -64,6 +64,39 @@ upstream BoringSSL allocates record buffers during queries. The measured
 [audit](benchmarks/results/sql_tls_allocation_v1/2026_11_11/README.md) does not
 approve an exception or establish every post-handshake allocation boundary.
 
+`uz.cookie.sign` authenticates a readable cookie value with HMAC-SHA256.
+The application supplies its lifetime and any revocation policy.
+
+`uz.sessions` encrypts and authenticates the session identity, deadlines,
+CSRF secret, and application payload. It uses AES-256-GCM with authenticated
+key IDs and a durable per-key nonce epoch. Stateless cookies copied before
+logout remain valid until idle expiry, absolute expiry, or key retirement.
+Enable shared PostgreSQL revocation and require authoritative admission for
+routes that need immediate invalidation. The PostgreSQL `.refresh` action
+requires the session CSRF token and checks the original idle and absolute
+deadlines again after admission. Session and CSRF data require TLS in production.
+[Session security and deployment](https://github.com/farbenbuilds/uWebZockets/wiki/sessions)
+
+`uz.jwt` verifies signed compact JWTs. Anyone holding the token can read
+its claims. Keep secrets out of those claims and keep bearer tokens out
+of logs. Verification requires algorithm-bound keys and an explicit
+allowlist. Deployments configure issuer, audience, and required claims for
+their application. JWKS refresh contacts the configured numeric peer over
+verified HTTPS and uses the configured authority for both Host and TLS.
+Verification clears scratch on failure. After success, clear the scratch
+and any `Claims.keep` copies when their last user finishes.
+Clearing a session cookie leaves a separately issued bearer token valid
+under its own verification policy.
+[JWT verification and JWKS](https://github.com/farbenbuilds/uWebZockets/wiki/jwt)
+
+The [metrics endpoint](docs/metrics.md) exposes aggregate worker load and
+pool capacity. Keep it on a trusted network or protect it with middleware.
+The [tracing API](docs/tracing.md) treats incoming W3C context as untrusted
+correlation data. A sampled parent can increase recording volume. Use the
+bounded queues and monitor their loss counters. Keep credentials out of
+paths, names, events, vendor state and custom fields. Only deployment
+configuration may select the HTTPS collector, trust bundle and authority.
+
 Mutual TLS (`init_https_mtls`) verifies client chains against the caller's CA
 bundle and fails the handshake closed in `required` mode. Authentication and
 rate-limiting middleware compare credentials in constant time, fail closed on

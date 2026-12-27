@@ -5,12 +5,20 @@
 const std = @import("std");
 const c = @import("sqlite_c");
 const types = @import("types.zig");
+const features = @import("module_options");
+const observation = @import("observation.zig");
+const Registry = if (features.metrics) ?*@import("../observability/metrics.zig").Registry else void;
+
+/// Supply the parent for one query only. SQLite keeps its clock until reset.
+pub const TraceContext = observation.TraceContext;
 
 /// Explicit parameter values shared with the PostgreSQL backend.
 pub const Param = types.Param;
 
 /// SQLite failures never include SQL text, values, paths, or engine messages.
 pub const Error = types.SqlError || error{ InvalidStatement, StaleRow };
+/// The smallest unit of the per-query SQLite VM budget.
+pub const progress_interval = 1000;
 /// Explicit SQLite connection policy and result bounds.
 pub const Options = struct {
     path: [:0]const u8 = ":memory:",
@@ -19,6 +27,8 @@ pub const Options = struct {
     foreign_keys: bool = true,
     max_vm_steps: u32 = 1_000_000,
     limits: types.Limits = .{},
+    /// Borrow the owning worker's SQL counters for this connection.
+    metrics: Registry = if (features.metrics) null else {},
 };
 /// Caller-owned startup statement storage; no query compiles SQL implicitly.
 pub const Prepared = struct {
@@ -62,10 +72,12 @@ pub const Db = struct {
     sealed: bool = false,
     max_vm_steps: u32,
     progress_budget: u32 = 0,
+    metrics: Registry = if (features.metrics) null else {},
+    child: if (features.trace) ?observation.Child else void = if (features.trace) null else {},
 
     /// Opens SQLite during startup. Storage and lookaside outlive the Db.
     pub fn init(options: Options, statements: []Prepared, lookaside: []align(8) u8) Error!Db {
-        if (statements.len == 0 or lookaside.len < 512 or options.max_vm_steps < 1000) return error.InvalidConfiguration;
+        if (statements.len == 0 or lookaside.len < 512 or options.max_vm_steps < progress_interval) return error.InvalidConfiguration;
         if (std.mem.indexOfScalar(u8, options.path, 0) != null) return error.InvalidConfiguration;
         try validate_limits(options.limits);
         var handle: ?*c.sqlite3 = null;
@@ -87,7 +99,13 @@ pub const Db = struct {
         set_limit(db, c.SQLITE_LIMIT_VARIABLE_NUMBER, options.limits.max_parameters);
         if (options.wal) try enable_wal(db);
         for (statements) |*statement| statement.* = .{};
-        return .{ .handle = db, .statements = statements, .limits = options.limits, .max_vm_steps = options.max_vm_steps };
+        return .{
+            .handle = db,
+            .statements = statements,
+            .limits = options.limits,
+            .max_vm_steps = options.max_vm_steps,
+            .metrics = options.metrics,
+        };
     }
 
     /// Finalizes every statement before closing the worker's connection.
@@ -135,25 +153,52 @@ pub const Db = struct {
     /// Binds borrowed parameters and acquires the connection's only row lease.
     /// Parameter strings, blobs, and UUID storage outlive Rows.deinit.
     pub fn query(self: *Db, index: usize, params: []const types.Param) Error!Rows {
+        return self.acquire_rows(index, params, null, "");
+    }
+
+    /// Use the bounded slot number as the statement name. Neither the SQL
+    /// source nor any bound value is needed to identify a prepared operation.
+    pub fn query_traced(self: *Db, index: usize, params: []const types.Param, context: TraceContext) Error!Rows {
+        if (!features.trace) @compileError("SQLite query tracing requires -Dtrace=true");
+        // A decimal usize needs at most three digits per byte, plus the fixed prefix.
+        var label: ["sqlite.slot.".len + 3 * @sizeOf(usize)]u8 = undefined;
+        const name = std.fmt.bufPrint(&label, "sqlite.slot.{d}", .{index}) catch unreachable;
+        return self.acquire_rows(index, params, context, name);
+    }
+
+    fn acquire_rows(
+        self: *Db,
+        index: usize,
+        params: []const types.Param,
+        context: ?TraceContext,
+        name: []const u8,
+    ) Error!Rows {
         if (self.active_index != null) return error.ConnectionBusy;
         if (self.handle == null) return error.ConnectionClosed;
         if (index >= self.statements.len) return error.UnknownStatement;
         const prepared = self.statements[index];
         const handle = prepared.handle orelse return error.UnknownStatement;
+        const registry = if (features.metrics) self.metrics else null;
+        const child = observation.begin(registry, context, name);
+        errdefer observation.finish(registry, child, true);
         if (params.len != prepared.parameter_count or params.len > self.limits.max_parameters) return error.TooManyParameters;
         try check(c.sqlite3_clear_bindings(handle));
         errdefer _ = c.sqlite3_clear_bindings(handle);
         for (params, 0..) |*param, parameter_index| try bind(handle, @intCast(parameter_index + 1), param, self.limits.max_field_bytes);
         self.active_index = index;
+        if (features.trace) self.child = child;
         self.generation +%= 1;
+        // SQLite schedules progress using this cumulative counter, even
+        // after reset. Share a fresh budget across all rows of this query.
+        _ = c.sqlite3_stmt_status(handle, c.SQLITE_STMTSTATUS_VM_STEP, 1);
         self.begin_bounded_work();
         return .{ .db = self, .handle = handle, .generation = self.generation };
     }
 
     /// Bounds SQLite VM work for a query or startup migration on this connection.
     pub fn begin_bounded_work(self: *Db) void {
-        self.progress_budget = self.max_vm_steps / 1000;
-        c.sqlite3_progress_handler(self.handle.?, 1000, on_progress, self);
+        self.progress_budget = self.max_vm_steps / progress_interval;
+        c.sqlite3_progress_handler(self.handle.?, progress_interval, on_progress, self);
     }
 
     /// Releases the borrowed callback before cleanup or rollback can run.
@@ -168,16 +213,30 @@ pub const Db = struct {
         while (try rows.next() != null) {}
     }
 
+    /// Observe the complete execution, including any error while stepping.
+    pub fn exec_traced(self: *Db, index: usize, params: []const types.Param, context: TraceContext) Error!void {
+        var rows = try self.query_traced(index, params, context);
+        defer rows.deinit();
+        while (try rows.next() != null) {}
+    }
+
     /// Invalidates borrowed rows and releases the current statement lease.
     pub fn reset(self: *Db) void {
+        self.release_rows(false);
+    }
+
+    fn release_rows(self: *Db, failed: bool) void {
         self.generation +%= 1;
         const index = self.active_index orelse return;
         const handle = self.statements[index].handle.?;
-        // reset reports the preceding step failure; next already propagated it.
-        _ = c.sqlite3_reset(handle);
+        // An early RETURNING release can fail at commit after a successful step.
+        const reset_status = c.sqlite3_reset(handle);
         _ = c.sqlite3_clear_bindings(handle);
         self.end_bounded_work();
         self.active_index = null;
+        const child = if (features.trace) self.child else null;
+        if (features.trace) self.child = null;
+        observation.finish(if (features.metrics) self.metrics else null, child, failed or reset_status != c.SQLITE_OK);
     }
 
     /// Reads SQLite's per-connection accounting without changing global policy.
@@ -214,7 +273,10 @@ pub const Rows = struct {
             self.deinit();
             return null;
         }
-        errdefer self.deinit();
+        errdefer {
+            self.db.release_rows(true);
+            self.done = true;
+        }
         try check(status);
         if (self.row_count == self.db.limits.max_rows) return error.TooManyRows;
         const count: usize = @intCast(c.sqlite3_column_count(self.handle));

@@ -1,6 +1,28 @@
 const std = @import("std");
 const sqlite = @import("test_support").sql_sqlite;
 
+test "sqlite observation counts each admitted lease once without a trace parent" {
+    const options = @import("module_options");
+    if (!options.metrics) return;
+    const metrics = @import("test_support").metrics;
+    var registry = metrics.Registry{};
+    var statements: [2]sqlite.Prepared = @splat(.{});
+    var lookaside: [8192]u8 align(8) = undefined;
+    var db = try sqlite.Db.init(.{ .metrics = &registry }, &statements, &lookaside);
+    defer db.deinit();
+    try db.prepare(0, "SELECT ?1");
+    try db.prepare(1, "SELECT 1");
+    try std.testing.expectError(error.TooManyParameters, db.query(0, &.{}));
+    try db.exec(1, &.{});
+    var rows = try db.query(1, &.{});
+    try std.testing.expectError(error.ConnectionBusy, db.exec(1, &.{}));
+    _ = try rows.next();
+    rows.deinit();
+    rows.deinit();
+    try std.testing.expectEqual(3, metrics.get(&registry, .sql_queries));
+    try std.testing.expectEqual(1, metrics.get(&registry, .sql_query_errors));
+}
+
 test "sqlite: memory CRUD binds values and preserves NULL and blobs" {
     var statements: [8]sqlite.Prepared = @splat(.{});
     var lookaside: [64 * 1024]u8 align(8) = undefined;
@@ -156,6 +178,18 @@ test "sqlite: VM execution budget interrupts work and resets connection" {
     var rows = try db.query(1, &.{});
     defer rows.deinit();
     try std.testing.expectEqual(@as(i64, 1), try (try rows.next()).?.get(i64, 0));
+}
+
+test "sqlite: VM execution budget is per query across prepared statement reuse" {
+    var statements: [2]sqlite.Prepared = @splat(.{});
+    var lookaside: [8192]u8 align(8) = undefined;
+    var db = try sqlite.Db.init(.{ .max_vm_steps = 1000 }, &statements, &lookaside);
+    defer db.deinit();
+    try db.prepare(0, "SELECT 1");
+    try db.prepare(1, "WITH RECURSIVE n(v) AS (VALUES(0) UNION ALL SELECT v+1 FROM n WHERE v<500) SELECT v FROM n");
+    db.seal();
+    for (0..512) |_| try db.exec(0, &.{});
+    try std.testing.expectError(error.QueryTimeout, db.exec(1, &.{}));
 }
 
 test "sqlite: requested WAL fails when the database cannot enable it" {

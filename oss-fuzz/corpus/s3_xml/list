@@ -1,0 +1,1 @@
+<ListBucketResult><Contents><Key>a&amp;b</Key><Size>1</Size></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>a+/=</NextContinuationToken></ListBucketResult>

@@ -11,6 +11,7 @@ const Router = @import("../router/radix.zig").Router;
 const radix = @import("../router/radix.zig");
 const validation = @import("validation.zig");
 const dev_log_module = @import("../observability/dev_log.zig");
+const observe = @import("../observability/http.zig");
 
 /// Reports that HTTP/3 stream support is compiled in.
 pub const available = true;
@@ -102,6 +103,9 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
         stream: *c.lsquic_stream = undefined,
         router: *const Router = undefined,
         header_set: ?*HeaderSet = null,
+        /// Copy the peer while its native connection is live. The stream may
+        /// outlast the connection when its last callback is a cancellation.
+        peer_address: ?std.Io.net.IpAddress = null,
         body_storage: []u8 = &.{},
         response_body_storage: []u8 = &.{},
         response_header_storage: []u8 = &.{},
@@ -212,6 +216,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
             header_set.claimed = true;
             self.header_set = header_set;
             self.request_phase = .body;
+            observe.begin(self.router.observer, &header_set.request, .http3);
             _ = self.start_streaming_request();
         }
 
@@ -285,6 +290,9 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
                     return;
                 }
                 self.headers_sent = true;
+                if (self.header_set) |headers| {
+                    headers.request.observation.status = self.response_status_code;
+                }
                 // A producer keeps `.streaming` so its write_chunk calls stay
                 // valid until it calls end_chunks; a prepared body moves on.
                 if (self.stream_producer == null) self.response_phase = .sending;
@@ -303,8 +311,9 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
             if (self.stream_producer != null) return;
 
             _ = io.wantwrite(self.stream, 0);
-            _ = io.shutdown(self.stream, 1);
+            const completed = io.shutdown(self.stream, 1) == 0;
             self.response_phase = .done;
+            self.finish_observation(completed);
             self.log_http_request();
         }
 
@@ -328,6 +337,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
                 }
                 if (written == 0) return false;
                 self.response_body_offset += @intCast(written);
+                if (self.header_set) |headers| observe.sent(&headers.request, @intCast(written));
             }
             return true;
         }
@@ -393,6 +403,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
             self.async_response_state.cancel();
             self.cancel_streaming_body(.peer_closed);
             self.clear_stream_producer();
+            self.finish_observation(false);
             if (self.header_set) |header_set| header_set.release();
             self.header_set = null;
 
@@ -416,6 +427,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
                 .streaming => |pointer| pointer,
                 else => return false,
             };
+            observe.route(&header_set.request, matched.template);
             const route: *const request_body.BodyRoute = @ptrCast(@alignCast(route_ptr));
             if (route.middleware_policy == .reject_legacy and self.router.has_middleware()) {
                 self.queue_error("503 Service Unavailable", "Streaming route requires headers-only middleware");
@@ -730,6 +742,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
             header_set.request.extra_param_values = self.extra_param_values;
             header_set.request.extra_param_count = 0;
             const route = self.router.match_request(&header_set.request, method);
+            if (route) |matched| observe.route(&header_set.request, matched.template);
             if (self.router.run_middleware(&header_set.request, &response) == .stop) {
                 self.finish_sync_dispatch(&response);
                 return;
@@ -926,6 +939,7 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
 
         /// The admitted route identity must be copied before request storage ends.
         pub fn release_connect_request(self: *Self) void {
+            self.finish_observation(self.headers_sent);
             if (self.header_set) |headers| headers.release();
             self.header_set = null;
         }
@@ -1107,6 +1121,24 @@ pub fn stream_with(comptime io: StreamIo, comptime capacities: Capacities) type 
                 self.response_value_offsets[index] = @intCast(value_offset);
                 self.response_value_lengths[index] = @intCast(value.len);
                 self.response_header_count += 1;
+            }
+        }
+
+        /// Finalize before releasing the request. A normal close after a
+        /// completed write sees the cleared observation and does nothing.
+        fn finish_observation(self: *Self, completed: bool) void {
+            const headers = self.header_set orelse return;
+            const request = &headers.request;
+            if (request.observation.worker == null) return;
+            var storage: [46]u8 = undefined;
+            const ip = if (self.peer_address) |address|
+                observe.format_ip(address, &storage)
+            else
+                "";
+            if (completed) {
+                observe.finish(request, self.response_status_code, ip);
+            } else {
+                observe.abort(request, ip);
             }
         }
 

@@ -109,6 +109,15 @@ fn on_timer_cancel(
     return .disarm;
 }
 
+/// Caller-owned registration for work that cannot outlive a failed driver.
+/// Keep the waiter and its context stable until removal or notification.
+pub const FailureWaiter = struct {
+    link: std.DoublyLinkedList.Node = .{},
+    owner: ?*Scheduler = null,
+    callback: wheel.TimerCallback = undefined,
+    ctx: *anyopaque = undefined,
+};
+
 /// One persistent libxev timer driving a per-loop hierarchical wheel.
 ///
 /// The driving timer uses a bounded tick so a deadline scheduled after the
@@ -122,6 +131,7 @@ pub const Scheduler = struct {
     completion: xev.Completion = .{},
     io: std.Io,
     loop: ?*xev.Loop = null,
+    failure_waiters: std.DoublyLinkedList = .{},
     active: bool = false,
     stopping: bool = false,
     /// A failed driver stays disarmed until the scheduler is reinitialized.
@@ -140,6 +150,7 @@ pub const Scheduler = struct {
     /// Releases the libxev timer after `stop` has drained the loop.
     pub fn deinit(self: *Scheduler) void {
         std.debug.assert(!self.active);
+        std.debug.assert(self.failure_waiters.first == null);
         self.timer.deinit();
     }
 
@@ -186,6 +197,28 @@ pub const Scheduler = struct {
         return removed;
     }
 
+    /// Registers a one-shot callback in registration order. A failed driver
+    /// or a waiter already linked to any scheduler rejects the registration.
+    pub fn watch_failure(
+        self: *Scheduler,
+        waiter: *FailureWaiter,
+        callback: wheel.TimerCallback,
+        ctx: *anyopaque,
+    ) bool {
+        if (self.failed or waiter.owner != null) return false;
+        waiter.* = .{ .owner = self, .callback = callback, .ctx = ctx };
+        self.failure_waiters.append(&waiter.link);
+        return true;
+    }
+
+    /// Removes a live registration without notifying its owner.
+    pub fn unwatch_failure(self: *Scheduler, waiter: *FailureWaiter) bool {
+        if (waiter.owner != self) return false;
+        self.failure_waiters.remove(&waiter.link);
+        waiter.* = .{};
+        return true;
+    }
+
     /// Stops the driving timer and prevents any later re-arm.
     pub fn stop(self: *Scheduler, loop: *Loop) void {
         self.stopping = true;
@@ -212,7 +245,19 @@ pub const Scheduler = struct {
     /// Records a terminal driving timer result before the callback disarms.
     pub fn record_tick_error(self: *Scheduler, err: xev.Timer.RunError) void {
         self.active = false;
-        if (err != error.Canceled) self.failed = true;
+        if (err == error.Canceled or self.failed) return;
+        self.failed = true;
+
+        // Failure closes registration. A callback can release its own storage
+        // or remove another waiter, so no link survives across the call.
+        while (self.failure_waiters.first) |link| {
+            const waiter: *FailureWaiter = @fieldParentPtr("link", link);
+            const callback = waiter.callback;
+            const ctx = waiter.ctx;
+            const removed = self.unwatch_failure(waiter);
+            std.debug.assert(removed);
+            callback(ctx);
+        }
     }
 
     fn on_tick(

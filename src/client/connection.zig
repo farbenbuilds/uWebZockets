@@ -17,6 +17,7 @@ const tls_client = @import("../crypto/tls_client.zig");
 const types = @import("types.zig");
 const http1 = @import("http1.zig");
 const request_builder = @import("request.zig");
+const observation = @import("observation.zig");
 
 const log = std.log.scoped(.client);
 
@@ -46,6 +47,9 @@ pub const Phase = enum {
     receiving,
     teardown,
 };
+
+/// Only an authenticated TLS alert can delimit a close-framed TLS response.
+const Eof = enum { socket, tls_close_notify };
 
 /// Returns a fully drained slot to its owning client.
 pub const ReleaseCallback = *const fn (context: *anyopaque, conn: *ClientConnection) void;
@@ -100,12 +104,14 @@ pub const ClientConnection = struct {
     slot_index: usize = 0,
     request_head_len: usize = 0,
     head_sent: usize = 0,
-    body_sent: usize = 0,
+    body_sent: u64 = 0,
+    source_staged: []const u8 = "",
     write_requested_len: usize = 0,
     raw_len: usize = 0,
     tls_out_len: usize = 0,
     tls_out_sent: usize = 0,
     deadline_ms: i64 = 0,
+    total_deadline_ms: i64 = std.math.maxInt(i64),
 
     active: bool = false,
     connect_active: bool = false,
@@ -125,7 +131,11 @@ pub const ClientConnection = struct {
         self.* = .{ .timer = timer, .slot_index = params.slot_index };
         self.loop = params.loop;
         self.io = params.io;
-        self.request = params.request;
+        if (params.options.total_timeout_ms) |budget| {
+            self.total_deadline_ms = now_ms(self.io) + @as(i64, budget);
+        }
+        self.request = observation.begin(params.io, params.request);
+        errdefer observation.finish(self.io, self.request, null, 0);
         self.options = params.options;
         self.context = params.context;
         self.callback = params.callback;
@@ -135,10 +145,13 @@ pub const ClientConnection = struct {
             @min(params.options.response_body_capacity, types.default_response_body_capacity),
             params.request.method == .head,
         );
+        if (params.options.sink) |sink| self.parser.stream_limit = sink.limit;
 
-        const head = request_builder.write_head(params.request, .{
+        const head = request_builder.write_head(self.request, .{
             .port = params.options.port,
             .tls = params.options.tls != null,
+            .reserve_trace_headers = @import("module_options").trace and
+                params.request.trace_parent != null,
         }, &self.request_head) catch |err| return err;
         self.request_head_len = head.len;
 
@@ -148,7 +161,10 @@ pub const ClientConnection = struct {
         errdefer self.session.deinit();
         if (params.options.tls) |tls_options| {
             const ssl_ctx = params.ssl_ctx orelse return error.TlsUnavailable;
-            try self.session.init(ssl_ctx, tls_options.server_name, tls_options.verify);
+            const name = params.request.authority orelse tls_options.server_name;
+            if (params.request.authority != null and tls_options.server_name.len != 0 and
+                !std.ascii.eqlIgnoreCase(name, tls_options.server_name)) return error.AuthorityMismatch;
+            try self.session.init(ssl_ctx, name, tls_options.verify);
         }
 
         self.socket = try xev.TCP.init(address);
@@ -165,13 +181,21 @@ pub const ClientConnection = struct {
             self,
             on_connect,
         );
-        self.deadline_ms = now_ms(self.io) + @as(i64, params.options.connect_timeout_ms);
+        self.deadline_ms = @min(
+            self.total_deadline_ms,
+            now_ms(self.io) + @as(i64, params.options.connect_timeout_ms),
+        );
         self.arm_deadline();
     }
 
     /// Reports whether this slot is between fetch and callback.
     pub fn is_active(self: *const ClientConnection) bool {
         return self.active;
+    }
+
+    /// Cancels the active request and retains storage through its completion.
+    pub fn cancel(self: *ClientConnection) void {
+        if (self.active) self.fail(.closed, "request canceled");
     }
 
     /// Force-releases an active slot without delivering an outcome.
@@ -181,11 +205,13 @@ pub const ClientConnection = struct {
     /// the socket directly and frees the TLS session.
     pub fn abandon(self: *ClientConnection) void {
         if (!self.active) return;
+        observation.finish(self.io, self.request, null, 0);
         self.callback = null;
         self.release_callback = null;
         self.active = false;
         self.phase = .idle;
         tcp.close_socket(xev.tcp_fd(self.socket));
+        self.clear_source();
         self.session.deinit();
     }
 
@@ -302,8 +328,13 @@ pub const ClientConnection = struct {
         const context = self.context;
         const release_context = self.release_context;
 
+        self.clear_source();
         // Deliver before the slot can be reacquired so the borrowed response
         // view stays untouched for the whole callback.
+        observation.finish(self.io, self.request, switch (self.outcome) {
+            .response => |response| response,
+            .failure => null,
+        }, self.parser.drained_length);
         callback(context, self.outcome);
 
         self.active = false;
@@ -322,13 +353,16 @@ pub const ClientConnection = struct {
     fn arm_deadline(self: *ClientConnection) void {
         if (self.phase == .teardown or self.timer_active) return;
         const remaining = self.deadline_ms - now_ms(self.io);
-        if (remaining <= 0) {
+        // An exhausted total budget must still complete on the loop, after slot acquisition.
+        const defer_expiry = self.phase == .connecting and self.options.total_timeout_ms != null;
+        if (remaining <= 0 and !defer_expiry) {
             self.fail(.timeout, "request deadline expired");
             return;
         }
 
-        var sleep_ms: u64 = @intCast(@min(remaining, @as(i64, self.options.read_timeout_ms)));
-        if (sleep_ms == 0) sleep_ms = 1;
+        // epoll_wait takes signed milliseconds. Early wakes rearm against the absolute deadline.
+        const cap_ms = @min(self.options.read_timeout_ms, std.math.maxInt(i32));
+        const sleep_ms: u64 = @intCast(@max(1, @min(remaining, cap_ms)));
         self.timer_active = true;
         self.timer.run(self.loop.?, &self.timer_completion, sleep_ms, ClientConnection, self, on_timeout);
     }
@@ -338,8 +372,18 @@ pub const ClientConnection = struct {
     /// An already-armed timer wakes on its capped sleep, observes the new
     /// deadline, and re-arms with the exact remainder.
     fn enter_read_phase(self: *ClientConnection) void {
-        self.deadline_ms = now_ms(self.io) + @as(i64, self.options.read_timeout_ms);
+        self.deadline_ms = @min(
+            self.total_deadline_ms,
+            now_ms(self.io) + @as(i64, self.options.read_timeout_ms),
+        );
         self.arm_deadline();
+    }
+
+    /// A queued socket completion or a user callback can run ahead of an expired timer.
+    fn deadline_expired(self: *ClientConnection) bool {
+        if (now_ms(self.io) < self.deadline_ms) return false;
+        self.fail(.timeout, "request deadline expired");
+        return true;
     }
 
     fn arm_read(self: *ClientConnection) void {
@@ -389,24 +433,16 @@ pub const ClientConnection = struct {
             if (!self.handshake_done and !self.drive_handshake()) return;
             if (self.phase == .sending) self.send_tls_request();
             // Staged ciphertext must drain even after the request is queued.
-            _ = self.flush_tls_out();
+            if (self.phase != .teardown) _ = self.flush_tls_out();
             return;
         }
         self.send_plain_request();
     }
 
     fn send_plain_request(self: *ClientConnection) void {
-        while (self.phase == .sending and !self.write_active) {
-            if (self.head_sent < self.request_head_len) {
-                self.arm_plain_write(self.request_head[self.head_sent..self.request_head_len]);
-                return;
-            }
-            if (self.body_sent < self.request.body.len) {
-                self.arm_plain_write(self.request.body[self.body_sent..]);
-                return;
-            }
-            self.phase = .receiving;
-        }
+        if (self.phase != .sending or self.write_active) return;
+        const chunk = self.next_plaintext_chunk() orelse return;
+        self.arm_plain_write(chunk);
     }
 
     fn send_tls_request(self: *ClientConnection) void {
@@ -427,11 +463,7 @@ pub const ClientConnection = struct {
                 self.fail(.tls, "TLS request write failed");
                 return;
             }
-            if (self.head_sent < self.request_head_len) {
-                self.head_sent += @intCast(written);
-            } else {
-                self.body_sent += @intCast(written);
-            }
+            self.advance_plaintext(@intCast(written));
             if (!self.flush_tls_out()) return;
         }
     }
@@ -440,11 +472,50 @@ pub const ClientConnection = struct {
         if (self.head_sent < self.request_head_len) {
             return self.request_head[self.head_sent..self.request_head_len];
         }
-        if (self.body_sent < self.request.body.len) {
-            return self.request.body[self.body_sent..];
+        if (self.request.source) |source| {
+            if (self.source_staged.len != 0) return self.source_staged;
+            if (self.body_sent < source.length) return self.stage_source(source);
+        } else if (self.body_sent < self.request.body.len) {
+            return self.request.body[@intCast(self.body_sent)..];
         }
         self.phase = .receiving;
         return null;
+    }
+
+    /// Once the head is consumed its storage stays pinned through partial TCP or TLS writes.
+    fn stage_source(self: *ClientConnection, source: types.BodySource) ?[]const u8 {
+        const remaining = source.length - self.body_sent;
+        const capacity: usize = @intCast(@min(self.request_head.len, remaining));
+        // Neither signed headers nor a previous chunk may cross the callback boundary.
+        const clear_len = if (self.body_sent == 0) self.request_head.len else capacity;
+        @memset(self.request_head[0..clear_len], 0);
+        const count = source.read(source.context, self.request_head[0..capacity]) catch {
+            self.fail(.protocol, "request body source failed");
+            return null;
+        };
+        if (self.phase == .teardown or self.deadline_expired()) return null;
+        if (count == 0 or count > capacity) {
+            self.fail(.protocol, "request body source violated its declared length");
+            return null;
+        }
+        self.source_staged = self.request_head[0..count];
+        return self.source_staged;
+    }
+
+    /// An outstanding write can still borrow the staging bytes until cancellation drains.
+    fn clear_source(self: *ClientConnection) void {
+        if (self.request.source == null) return;
+        std.crypto.secureZero(u8, &self.request_head);
+        self.source_staged = "";
+    }
+
+    fn advance_plaintext(self: *ClientConnection, written: usize) void {
+        if (self.head_sent < self.request_head_len) {
+            self.head_sent += written;
+            return;
+        }
+        self.body_sent += written;
+        if (self.request.source != null) self.source_staged = self.source_staged[written..];
     }
 
     fn drive_handshake(self: *ClientConnection) bool {
@@ -480,6 +551,7 @@ pub const ClientConnection = struct {
 
     /// Drains BoringSSL ciphertext into the socket staging buffer.
     fn flush_tls_out(self: *ClientConnection) bool {
+        if (self.parser.head_parsed() and self.parser.status >= 300) return true;
         const network_bio = self.session.network_bio orelse {
             self.fail(.tls, "TLS session unavailable");
             return false;
@@ -538,19 +610,42 @@ pub const ClientConnection = struct {
             const read_bytes = c.SSL_read(ssl, &plain_buffer, plain_buffer.len);
             if (read_bytes > 0) {
                 self.consume_response(plain_buffer[0..@intCast(read_bytes)]);
+                if (self.outcome == .response) return;
                 continue;
             }
 
             const ssl_error = c.SSL_get_error(ssl, read_bytes);
             switch (ssl_error) {
                 c.SSL_ERROR_WANT_READ, c.SSL_ERROR_WANT_WRITE => {},
-                c.SSL_ERROR_ZERO_RETURN => self.handle_eof(),
+                c.SSL_ERROR_ZERO_RETURN => self.handle_eof(.tls_close_notify),
                 else => self.fail(.tls, "TLS record processing failed"),
             }
             break;
         }
         if (self.phase == .teardown) return;
         _ = self.flush_tls_out();
+    }
+
+    /// A reply can race the last socket write. Bytes still in the BIO or in
+    /// producer staging cannot have reached the peer.
+    fn request_submitted(self: *const ClientConnection) bool {
+        const length = if (self.request.source) |source| source.length else self.request.body.len;
+        const remaining = length - self.body_sent;
+        const head = self.request_head_len - self.head_sent;
+        const in_flight = if (self.write_active) self.write_requested_len else 0;
+        if (self.session.network_bio) |bio| {
+            return head == 0 and remaining == 0 and c.BIO_ctrl_pending(bio) == 0 and
+                self.tls_out_len - self.tls_out_sent == in_flight;
+        }
+        if (head != 0) return remaining == 0 and head == in_flight;
+        return remaining == in_flight;
+    }
+
+    fn complete_response(self: *ClientConnection, view: types.ResponseView) void {
+        self.outcome = .{ .response = view };
+        // A partial final write must turn an early 2xx into a protocol failure.
+        if (view.status < 300 and self.write_active) return;
+        self.teardown();
     }
 
     /// Appends plaintext and advances the response parser.
@@ -562,7 +657,26 @@ pub const ClientConnection = struct {
         @memcpy(self.response_buffer[self.raw_len..][0..take], data[0..take]);
         self.raw_len += take;
 
-        switch (self.parser.consume(&self.response_buffer, self.raw_len)) {
+        const had_head = self.parser.head_parsed();
+        const progress = self.parser.consume(&self.response_buffer, self.raw_len);
+        if (!had_head and self.parser.head_parsed()) {
+            if (self.parser.status < 300 and !self.request_submitted()) {
+                self.fail(.protocol, "response acknowledged an incomplete request body");
+                return;
+            }
+            self.phase = .receiving;
+        }
+        if (self.options.sink) |sink| {
+            const bytes = self.parser.take_streamed(&self.response_buffer);
+            if (bytes.len != 0) {
+                sink.write(sink.context, bytes) catch {
+                    self.fail(.protocol, "response body sink failed");
+                    return;
+                };
+                if (self.phase == .teardown or self.deadline_expired()) return;
+            }
+        }
+        switch (progress) {
             .need_more => {
                 self.raw_len = self.parser.compact(&self.response_buffer, self.raw_len);
                 if (take == data.len) return;
@@ -572,15 +686,12 @@ pub const ClientConnection = struct {
                 }
                 self.fail(.protocol, "response head exceeded the client bound");
             },
-            .complete => |view| {
-                self.outcome = .{ .response = view };
-                self.teardown();
-            },
+            .complete => |view| self.complete_response(view),
             .failed => |failure| self.fail_parse(failure),
         }
     }
 
-    fn handle_eof(self: *ClientConnection) void {
+    fn handle_eof(self: *ClientConnection, end: Eof) void {
         if (self.session.ssl != null and !self.handshake_done) {
             self.fail(.tls, "TLS handshake failed");
             return;
@@ -589,11 +700,13 @@ pub const ClientConnection = struct {
             self.fail(.closed, "connection closed before the response completed");
             return;
         }
+        // RFC 9112 §9.8 forbids treating an incomplete TLS close as the end of a body.
+        if (self.session.ssl != null and end != .tls_close_notify) {
+            self.fail(.closed, "TLS response ended without a closure alert");
+            return;
+        }
         switch (self.parser.finish_eof(&self.response_buffer, self.raw_len)) {
-            .complete => |view| {
-                self.outcome = .{ .response = view };
-                self.teardown();
-            },
+            .complete => |view| self.complete_response(view),
             .failed => |failure| self.fail_parse(failure),
             .need_more => self.fail_parse(.malformed),
         }
@@ -605,7 +718,7 @@ pub const ClientConnection = struct {
             return;
         }
         if (err == error.EOF) {
-            self.handle_eof();
+            self.handle_eof(.socket);
             return;
         }
         log.debug("client read failed: {}", .{err});
@@ -626,10 +739,12 @@ pub const ClientConnection = struct {
         const self = user_data.?;
         self.connect_active = false;
         if (self.phase == .teardown) {
+            if (xev.cancel_owns_registration(self.connect_cancel_active)) return .rearm;
             self.maybe_release();
             return .disarm;
         }
 
+        if (self.deadline_expired()) return .disarm;
         result catch |err| {
             log.debug("client connect failed: {}", .{err});
             self.fail(.connect, "TCP connect failed");
@@ -655,16 +770,18 @@ pub const ClientConnection = struct {
         const self = user_data.?;
         self.read_active = false;
         if (self.phase == .teardown) {
+            if (xev.cancel_owns_registration(self.read_cancel_active)) return .rearm;
             self.maybe_release();
             return .disarm;
         }
 
+        if (self.deadline_expired()) return .disarm;
         const bytes_read = result catch |err| {
             self.handle_read_failure(err);
             return .disarm;
         };
         if (bytes_read == 0 or bytes_read > self.read_buffer.len) {
-            if (bytes_read == 0) self.handle_eof() else self.fail(.closed, "read overflow");
+            if (bytes_read == 0) self.handle_eof(.socket) else self.fail(.closed, "read overflow");
             return .disarm;
         }
 
@@ -675,7 +792,7 @@ pub const ClientConnection = struct {
             self.consume_response(data);
         }
 
-        if (self.phase == .teardown) return .disarm;
+        if (self.phase == .teardown or self.outcome == .response) return .disarm;
         self.read_active = true;
         return .rearm;
     }
@@ -691,10 +808,12 @@ pub const ClientConnection = struct {
         const self = user_data.?;
         self.write_active = false;
         if (self.phase == .teardown) {
+            if (xev.cancel_owns_registration(self.write_cancel_active)) return .rearm;
             self.maybe_release();
             return .disarm;
         }
 
+        if (self.deadline_expired()) return .disarm;
         const written = result catch |err| {
             log.debug("client write failed: {}", .{err});
             self.fail(.closed, "request write failed");
@@ -711,12 +830,19 @@ pub const ClientConnection = struct {
                 self.tls_out_len = 0;
                 self.tls_out_sent = 0;
             }
-        } else if (self.head_sent < self.request_head_len) {
-            self.head_sent += written;
         } else {
-            self.body_sent += written;
+            self.advance_plaintext(written);
         }
+        const partial = written != self.write_requested_len;
         self.write_requested_len = 0;
+        if (self.parser.head_parsed()) {
+            if (self.parser.status < 300 and partial) {
+                self.fail(.protocol, "response acknowledged a partial write");
+                return .disarm;
+            }
+            if (self.outcome == .response) self.teardown();
+            return .disarm;
+        }
         self.pump();
         return .disarm;
     }
@@ -780,8 +906,9 @@ pub const ClientConnection = struct {
         result: xev.CancelError!void,
     ) xev.CallbackAction {
         const self = user_data.?;
-        // IOCP delivers the submitted timer's own cancellation callback.
-        if (builtin.os.tag != .windows) self.timer_active = false;
+        // io_uring can acknowledge removal before delivering the timer itself.
+        // Only a dead target (including a discarded queued timer) can be reused.
+        if (self.timer_completion.state() == .dead) self.timer_active = false;
         self.timer_cancel_active = false;
         _ = result catch |err| {
             if (err != error.NotFound) log.debug("client timer cancel failed: {}", .{err});

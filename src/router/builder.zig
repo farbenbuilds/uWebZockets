@@ -94,6 +94,15 @@ pub fn configured_builder(comptime config: ServerConfig) type {
             return .{ .io = self.io };
         }
 
+        /// Enables worker-local SSE with a bounded session count and queue stride.
+        pub fn with_sse_sessions(
+            self: Self,
+            comptime sessions: usize,
+            comptime pending_bytes: usize,
+        ) configured_builder(config.with(.{ .max_sse_sessions = sessions, .sse_pending_bytes = pending_bytes })) {
+            return .{ .io = self.io };
+        }
+
         /// Overrides the largest accepted HTTP/1.1 request body.
         pub fn with_max_body_size(
             self: Self,
@@ -249,7 +258,16 @@ pub fn configured_builder(comptime config: ServerConfig) type {
             return .{ .io = self.io };
         }
 
-        /// Overrides the incomplete-request head/body timeout; zero disables it.
+        /// Sets the worker's graceful shutdown budget in milliseconds.
+        /// Zero closes all connections immediately.
+        pub fn with_drain_grace_ms(
+            self: Self,
+            comptime value: u64,
+        ) configured_builder(config.with(.{ .drain_grace_ms = value })) {
+            return .{ .io = self.io };
+        }
+
+        /// Overrides the incomplete-request head/body timeout. Zero disables it.
         pub fn with_header_read_timeout_ms(
             self: Self,
             comptime value: u64,

@@ -5,6 +5,55 @@ const metrics = support.metrics;
 const Registry = metrics.Registry;
 const Slot = metrics.Slot;
 
+test "observability: eBPF public reader owns the CPU count" {
+    const api = support.public_api.ebpf;
+    try std.testing.expect(@hasDecl(api, "read_latency_histogram"));
+    try std.testing.expect(!@hasDecl(api, "read_latency_histogram_for_cpus"));
+}
+
+test "observability: eBPF validates the per-CPU histogram map before lookup" {
+    const ebpf = support.ebpf;
+    const shape = ebpf.MapInfo{
+        .map_type = 6,
+        .id = 9,
+        .key_size = 4,
+        .value_size = 8,
+        .max_entries = 16,
+    };
+    const len = @sizeOf(ebpf.MapInfo);
+    try std.testing.expect(ebpf.valid_histogram_map(shape, len));
+    try std.testing.expect(!ebpf.valid_histogram_map(shape, len - 1));
+    inline for (.{ "map_type", "key_size", "value_size", "max_entries" }) |field| {
+        var incompatible = shape;
+        @field(incompatible, field) *= 2;
+        try std.testing.expect(!ebpf.valid_histogram_map(incompatible, len));
+    }
+}
+
+test "observability: eBPF scrape validates cached possible CPU count before lookup" {
+    const ebpf = support.ebpf;
+    if (!ebpf.available()) {
+        try std.testing.expectError(error.Unsupported, ebpf.possible_cpu_count());
+        try std.testing.expectError(error.Unsupported, ebpf.read_latency_histogram_for_cpus(-1, 1));
+        try std.testing.expectError(error.Unsupported, ebpf.read_latency_histogram(-1));
+        return;
+    }
+
+    try std.testing.expectError(error.InvalidArgument, ebpf.read_latency_histogram_for_cpus(-1, 0));
+    try std.testing.expectError(error.Unsupported, ebpf.read_latency_histogram_for_cpus(-1, 257));
+    try std.testing.expectError(
+        error.Unsupported,
+        ebpf.read_latency_histogram_for_cpus(-1, std.math.maxInt(usize)),
+    );
+    const cpus = ebpf.possible_cpu_count() catch |err| switch (err) {
+        // A sandbox may lack sysfs and large hosts may exceed the stack ceiling.
+        error.SyscallFailed, error.Unsupported => return,
+        else => return err,
+    };
+    try std.testing.expect(cpus > 0 and cpus <= 256);
+    try std.testing.expectError(error.InvalidArgument, ebpf.read_latency_histogram_for_cpus(-1, cpus));
+}
+
 test "observability: metric names and kinds are exact" {
     try std.testing.expectEqualStrings(
         "uwz_connections_accepted_total",

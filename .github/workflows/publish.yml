@@ -143,6 +143,39 @@ jobs:
       - name: Run centralized tests
         run: nix develop "path:." -c zig build test --summary all
 
+      - name: Run optional authentication tests
+        run: nix develop "path:." -c zig build test-unit -Dsessions=true -Djwt=true --summary all
+
+      - name: Verify PostgreSQL and SQLite jobs
+        run: |
+          nix develop "path:." -c sh scripts/test_sql.sh -Djobs=true -Dtrace=true -Dtest-filter=jobs --summary all
+          nix develop "path:." -c zig build jobs-examples jobs_sqlite jobs_scheduled -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false
+
+      - name: Verify the worker cache and examples
+        run: |
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dmetrics=false -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build test-unit -Dcache=true -Dmetrics=false -Dtrace=true -Dtest-filter='memory cache:' --summary all
+          nix develop "path:." -c zig build cache-allocations cache-examples cache_fragments cache_sessions -Dcache=true -Dsessions=true -Dtrace=true
+
+      - name: Run tracing with and without the metrics registry
+        run: |
+          nix develop "path:." -c zig build test-unit -Dtrace=true --summary all
+          nix develop "path:." -c zig build test-unit -Dtrace=true -Dmetrics=false --summary all
+
+      - name: Verify S3 operations, codec allocations and examples
+        run: |
+          nix develop "path:." -c zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3 --summary all
+          nix develop "path:." -c zig build test-unit -Ds3=true -Dmetrics=false -Dtest-filter=s3 --summary all
+          nix develop "path:." -c zig build s3-allocations s3-examples -Ds3=true --summary all
+          nix develop "path:." -c sh scripts/test_minio.sh
+
+      - name: Validate live Prometheus, OpenMetrics and JSON access logs
+        run: |
+          nix develop "path:." -c zig build observability-example -Dtrace=true
+          nix develop "path:.#observability" -c python3 -B scripts/check_observability.py zig-out/bin/observability
+
       - name: Verify gRPC loopback interoperability
         if: needs.metadata.outputs.release == 'true'
         run: |
@@ -155,7 +188,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true -Dcache=true --summary all
 
       - name: Run MemorySanitizer tests
         env:
@@ -175,6 +208,9 @@ jobs:
         if: needs.metadata.outputs.release == 'true'
         run: |
           nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=safe
+          nix develop "path:." -c zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1
+          nix develop "path:." -c zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1
+          nix develop "path:." -c zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1
           nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=safe
           nix develop "path:." -c zig build test-proto test-grpc --fuzz=100K -Doptimize=safe
 
@@ -190,6 +226,36 @@ jobs:
         run: |
           nix develop "path:." -c sh scripts/check_protocol_feature_gates.sh
           nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
+
+      - name: Verify optional authentication consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: nix develop "path:." -c sh scripts/check_auth_feature_gates.sh
+
+      - name: Verify metrics, tracing and exporter consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: nix develop "path:." -c sh scripts/check_observability_feature_gates.sh
+
+      - name: Verify optional S3 consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: |
+          nix develop "path:." -c sh scripts/check_s3_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Ds3=true
+
+      - name: Verify optional jobs consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: |
+          nix develop "path:." -c sh scripts/check_jobs_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dsql=true -Djobs=true -Dsqlite=true
+
+      - name: Verify optional memory cache consumers
+        if: needs.metadata.outputs.release == 'true'
+        run: |
+          nix develop "path:." -c sh scripts/check_cache_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dcache=true
+
+      - name: Check the module matrix, runnable recipes and C exports
+        if: needs.metadata.outputs.release == 'true'
+        run: nix develop "path:.#observability" -c sh scripts/check_module_matrix.sh -j4
 
   release:
     name: Create GitHub release

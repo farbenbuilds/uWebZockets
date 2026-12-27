@@ -6,6 +6,10 @@ const schema_module = @import("schema.zig");
 const query_module = @import("query.zig");
 const form_module = @import("form.zig");
 const negotiate_module = @import("negotiate.zig");
+const sessions_enabled = @import("module_options").sessions;
+const tracing = @import("module_options").trace;
+const trace = @import("../observability/trace.zig");
+const session_module = if (sessions_enabled) @import("../sessions/root.zig") else struct {};
 
 /// Maximum number of allocation-free route parameters on one request.
 pub const max_route_params = 16;
@@ -72,6 +76,25 @@ pub const Request = struct {
     extra_header_values: ?[][]const u8 = null,
     /// Number of valid entries in `extra_header_names` and `extra_header_values`.
     extra_header_count: usize = 0,
+    /// Borrowed worker binding installed by the session middleware.
+    session_worker: if (sessions_enabled) ?*session_module.Worker else void = if (sessions_enabled) null else {},
+    /// Transport-owned metadata. Owned snapshots omit live worker references.
+    observation: @import("../observability/http.zig").Exchange = .{},
+
+    /// Borrow the server span for child operations on the same worker.
+    pub fn trace_span(self: *const Request) if (tracing) ?trace.Handle else void {
+        if (!tracing) @compileError("Request.trace_span requires -Dtrace=true");
+        return self.observation.span;
+    }
+
+    /// Returns the typed, worker-confined session handle for this dispatch.
+    /// An owned Request snapshot deliberately drops the worker binding.
+    pub fn session(self: *const Request) if (sessions_enabled) ?session_module.Handle else void {
+        if (!sessions_enabled) @compileError("Request.session requires -Dsessions=true");
+        const worker = self.session_worker orelse return null;
+        if (!worker.running()) return null;
+        return .{ .worker = worker, .request = self };
+    }
 
     /// Returns the first field value matching `name` case-insensitively.
     pub fn get_header(self: *const Request, name: []const u8) ?[]const u8 {
