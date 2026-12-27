@@ -2,6 +2,7 @@
 const std = @import("std");
 const blocks = @import("arena.zig");
 const values = @import("values.zig");
+const service = @import("../modules/service.zig");
 const assert = std.debug.assert;
 
 /// Integers and byte strings occupy distinct key spaces. Put copies the bytes.
@@ -28,6 +29,8 @@ pub const Limits = struct {
 
 /// Supply a different seed per worker for externally selected keys.
 pub const Config = struct {
+    /// Borrowed through service deinit. Give each registered cache a distinct name.
+    service_name: []const u8 = "memory_cache",
     default_ttl_ms: ?u64 = null,
     hash_seed: u64 = 0,
 };
@@ -111,6 +114,7 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
         hand: usize,
         sweep_cursor: usize,
         totals: Stats,
+        owner_loop: ?*anyopaque,
         stopped: bool,
 
         pub fn init(self: *Self, config: Config) Error!void {
@@ -123,12 +127,52 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
             self.hand = 0;
             self.sweep_cursor = 0;
             self.totals = .{};
+            self.owner_loop = null;
             self.stopped = false;
         }
 
         pub fn deinit(self: *Self) void {
+            if (self.stopped) return;
             self.clear();
+            self.config = .{};
+            self.owner_loop = null;
             self.stopped = true;
+        }
+
+        /// Optional. A registered cache stays available until active requests drain.
+        /// Keep its address stable through the worker registry's deinit.
+        pub fn hooks(self: *Self) service.ServiceHooks {
+            return .{
+                .name = self.config.service_name,
+                .context = self,
+                .start = on_start,
+                .ready = on_ready,
+                .stop = on_stop,
+                .deinit = on_deinit,
+            };
+        }
+
+        fn on_start(context: *anyopaque, worker: *const service.WorkerContext) service.ServiceError!void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            if (self.owner_loop != null or self.stopped) return error.ServiceAlreadyStarted;
+            self.owner_loop = worker.loop;
+        }
+
+        fn on_ready(context: *anyopaque) ?[]const u8 {
+            const self: *Self = @ptrCast(@alignCast(context));
+            return if (self.owner_loop != null) null else "cache unavailable";
+        }
+
+        fn on_stop(context: *anyopaque, worker: *const service.WorkerContext) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            // Rollback also visits a hook whose start was rejected.
+            if (self.owner_loop == worker.loop) self.deinit();
+        }
+
+        fn on_deinit(context: *anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            // Prewarmed entries can outlive a listener that never bound.
+            if (self.owner_loop == null) self.deinit();
         }
 
         /// All times use the caller's monotonic millisecond clock.
