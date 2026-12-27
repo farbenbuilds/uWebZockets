@@ -26,10 +26,13 @@ pub fn configure(
 ) Config {
     const sql_enabled = b.option(bool, "sql", "Enable the optional SQL module") orelse false;
     const sqlite_enabled = b.option(bool, "sqlite", "Enable the optional SQLite SQL backend") orelse false;
+    const jobs_enabled = b.option(bool, "jobs", "Enable durable SQL-backed jobs") orelse false;
     if (sqlite_enabled and !sql_enabled) @panic("-Dsqlite=true requires -Dsql=true");
+    if (jobs_enabled and !sql_enabled) @panic("-Djobs=true requires -Dsql=true");
 
     options.addOption(bool, "sql", sql_enabled);
     options.addOption(bool, "sqlite", sqlite_enabled);
+    options.addOption(bool, "jobs", jobs_enabled);
     var config = Config{ .options_module = options.createModule(), .enabled = sql_enabled, .sqlite_enabled = sqlite_enabled };
     if (!sqlite_enabled) return config;
 
