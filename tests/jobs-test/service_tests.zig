@@ -234,3 +234,21 @@ test "jobs: interval schedules run through the worker wheel and stop with the se
     try testing.expectEqual(1, handler.calls);
     try testing.expectEqual(0, try app.count("queued"));
 }
+
+test "jobs: reject a scheduler bound to a different worker before registering any timer" {
+    var handler = Recorder{};
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    const config = jobs.Config{ .owner = 34, .handlers = &handlers };
+    try app.start(config);
+    defer app.deinit();
+    var other = try support.loop.init();
+    defer support.loop.deinit(&other);
+    var second = try jobs.Jobs.init(.{ .sqlite = &app.store }, config);
+    var worker_context = app.context;
+    worker_context.loop = &other;
+    const hooks = second.hooks();
+    defer hooks.stop(hooks.context, &worker_context);
+    try testing.expectError(error.InvalidConfiguration, hooks.start(hooks.context, &worker_context));
+    try testing.expect(second.poll.owner == null and second.watcher.owner == null);
+}

@@ -3,6 +3,7 @@ const features = @import("module_options");
 const sql = @import("../sql/root.zig");
 const lifecycle = @import("../modules/service.zig");
 const timer = @import("../core/timer.zig");
+const Loop = @import("../core/loop.zig").Loop;
 const types = @import("types.zig");
 const pg = @import("postgres.zig");
 const lite = if (features.sqlite) @import("sqlite.zig") else struct {};
@@ -40,11 +41,12 @@ pub const Backend = union(enum) {
     }
 
     pub fn check_worker(self: Backend, worker: *const lifecycle.WorkerContext, scheduler: *timer.Scheduler) lifecycle.ServiceError!void {
+        const loop: *Loop = @ptrCast(@alignCast(worker.loop));
+        if (scheduler.loop != loop.get_xev_loop()) return error.InvalidConfiguration;
         if (self != .postgres) return;
         const db = self.postgres.db;
         if (!db.started or db.stopping or db.pool.worker_index != worker.worker_index) return error.InvalidConfiguration;
-        const loop = db.loop orelse return error.InvalidConfiguration;
-        if (@as(*anyopaque, loop) != worker.loop or db.scheduler != scheduler) return error.InvalidConfiguration;
+        if (db.loop != loop or db.scheduler != scheduler) return error.InvalidConfiguration;
     }
 
     pub fn ready(self: Backend) bool {
