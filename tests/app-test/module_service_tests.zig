@@ -31,6 +31,12 @@ const Probe = struct {
         self.record(self.id + 10);
     }
 
+    fn quiesce(context: *anyopaque, deadline_ms: u64) void {
+        const self: *Probe = @ptrCast(@alignCast(context));
+        std.debug.assert(deadline_ms == 100);
+        self.record(self.id + 30);
+    }
+
     fn readiness(context: *anyopaque) ?[]const u8 {
         const self: *Probe = @ptrCast(@alignCast(context));
         return if (self.ready) null else "connection pending";
@@ -77,6 +83,29 @@ test "modules: lifecycle preserves registration and reverse shutdown ordering" {
     try std.testing.expectEqual(@as(usize, 1), first.starts);
     try std.testing.expectEqual(@as(usize, 1), first.stops);
     try std.testing.expectEqual(@as(usize, 1), first.deinits);
+}
+
+test "modules: quiesce notifies dependents first and never extends the deadline" {
+    var events: [32]u8 = undefined;
+    var count: usize = 0;
+    var provider = Probe{ .events = &events, .event_count = &count, .id = 1 };
+    var owner = Probe{ .events = &events, .event_count = &count, .id = 2 };
+    var registry = service.Registry{};
+    var marker: u8 = 0;
+    const worker = worker_context(&marker);
+    var provider_hooks = provider.hooks("provider");
+    provider_hooks.quiesce = Probe.quiesce;
+    var owner_hooks = owner.hooks("owner");
+    owner_hooks.quiesce = Probe.quiesce;
+    try registry.provide(provider_hooks);
+    try registry.provide(owner_hooks);
+    try registry.start(&worker);
+    registry.quiesce(100);
+    registry.quiesce(200);
+    try std.testing.expect(registry.drained());
+    registry.stop(&worker);
+    registry.deinit();
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 32, 31, 12, 11, 22, 21 }, events[0..count]);
 }
 
 test "modules: start failure rolls back partial start and preserves first failure" {
@@ -343,6 +372,11 @@ const LoopProbe = struct {
         return if (self.startup_failed) error.AuthenticationFailed else null;
     }
 
+    fn fail_after_tcp_drain(context: *anyopaque) ?service.ServiceError {
+        const self: *LoopProbe = @ptrCast(@alignCast(context));
+        return if (self.app.listeners[0].is_drained()) error.AuthenticationFailed else null;
+    }
+
     fn deinit(context: *anyopaque) void {
         const self: *LoopProbe = @ptrCast(@alignCast(context));
         std.debug.assert(!self.active);
@@ -383,6 +417,153 @@ test "modules: direct shutdown in a start hook does not arm a late wakeup" {
     try std.testing.expect(!probe.active);
     try std.testing.expectEqual(1, probe.starts);
     try std.testing.expectEqual(1, probe.stops);
+}
+
+/// A dependent service releases its work asynchronously through the worker wheel.
+const DrainProbe = struct {
+    sql: *LoopProbe,
+    release_timer: support.timer_wheel.TimerNode = .{},
+    release: bool = true,
+    direct_shutdown: bool = false,
+    started: bool = false,
+    quiesced: usize = 0,
+    checks: usize = 0,
+    deadline_ms: u64 = 0,
+    released: bool = false,
+    stopped_ms: u64 = 0,
+
+    fn hooks(self: *DrainProbe) service.ServiceHooks {
+        return .{
+            .name = "dependent",
+            .context = self,
+            .start = start,
+            .quiesce = quiesce,
+            .drained = drained,
+            .stop = stop,
+        };
+    }
+
+    fn start(context: *anyopaque, _: *const service.WorkerContext) service.ServiceError!void {
+        const self: *DrainProbe = @ptrCast(@alignCast(context));
+        if (self.direct_shutdown) self.sql.app.shutdown() catch return error.Unexpected;
+        self.started = true;
+    }
+
+    fn quiesce(context: *anyopaque, deadline_ms: u64) void {
+        const self: *DrainProbe = @ptrCast(@alignCast(context));
+        const app = self.sql.app;
+        std.debug.assert(self.started);
+        std.debug.assert(app.shutting_down);
+        std.debug.assert(!app.scheduler.?.stopping);
+        self.quiesced += 1;
+        self.deadline_ms = deadline_ms;
+        if (app.drain_window) |window| std.debug.assert(window.deadline_ms == deadline_ms);
+        app.shutdown() catch @panic("repeated shutdown failed");
+        if (self.release) app.scheduler.?.schedule_after(&self.release_timer, 25, on_release, self);
+    }
+
+    fn on_release(context: *anyopaque) void {
+        const self: *DrainProbe = @ptrCast(@alignCast(context));
+        std.debug.assert(self.sql.active);
+        std.debug.assert(!self.sql.stopping);
+        std.debug.assert(self.stopped_ms == 0);
+        self.released = true;
+    }
+
+    fn drained(context: *anyopaque) bool {
+        const self: *DrainProbe = @ptrCast(@alignCast(context));
+        std.debug.assert(self.quiesced == 1);
+        self.checks += 1;
+        return self.released;
+    }
+
+    fn stop(context: *anyopaque, _: *const service.WorkerContext) void {
+        const self: *DrainProbe = @ptrCast(@alignCast(context));
+        const scheduler = &self.sql.app.scheduler.?;
+        std.debug.assert(!self.sql.stopping);
+        self.stopped_ms = scheduler.current_time_ms();
+        _ = scheduler.cancel(&self.release_timer);
+    }
+};
+
+test "modules: service drain keeps the wheel and SQL owner alive after TCP work ends" {
+    for ([_]bool{ false, true }) |direct_shutdown| {
+        var app = try TestApp.init(std.testing.io);
+        var sql = LoopProbe{
+            .app = &app,
+            .request_stop = false,
+            .complete_readiness = !direct_shutdown,
+        };
+        var probe = DrainProbe{ .sql = &sql, .direct_shutdown = direct_shutdown };
+        defer app.deinit();
+        try app.provide(sql.hooks("sql"));
+        try app.provide(probe.hooks());
+        try app.listen("127.0.0.1", 0);
+        const before = app.scheduler.?.current_time_ms();
+        try app.run();
+        try std.testing.expectEqual(!direct_shutdown, sql.readiness_observed);
+        try std.testing.expectEqual(1, probe.quiesced);
+        try std.testing.expect(probe.checks > 0);
+        try std.testing.expect(probe.deadline_ms >= before + app.worker_config.drain_grace_ms);
+        try std.testing.expect(probe.released);
+        try std.testing.expect(probe.stopped_ms < probe.deadline_ms);
+        try std.testing.expect(sql.stop_drained_http and !sql.active);
+    }
+}
+
+test "modules: service drain runs on a QUIC worker without a TCP listener" {
+    var app = try TestApp.init_http3_ephemeral(std.testing.io);
+    var sql = LoopProbe{ .app = &app };
+    var probe = DrainProbe{ .sql = &sql };
+    defer app.deinit();
+    try app.provide(sql.hooks("sql"));
+    try app.provide(probe.hooks());
+    try std.testing.expectError(error.ServiceListenerRequired, app.run());
+    try app.listen_udp("127.0.0.1", 0);
+    try app.run();
+    try std.testing.expectEqual(1, probe.quiesced);
+    try std.testing.expect(probe.released);
+    try std.testing.expect(app.quic_transport.?.is_drained());
+    try std.testing.expect(sql.stop_drained_http and !sql.active);
+}
+
+test "modules: service drain forces cancellation at the original deadline including zero grace" {
+    for ([_]u64{ 0, 25 }) |grace_ms| {
+        var app = try TestApp.init(std.testing.io);
+        app.worker_config.drain_grace_ms = grace_ms;
+        var sql = LoopProbe{ .app = &app };
+        var probe = DrainProbe{ .sql = &sql, .release = false };
+        defer app.deinit();
+        try app.provide(sql.hooks("sql"));
+        try app.provide(probe.hooks());
+        try app.listen("127.0.0.1", 0);
+        const before = app.scheduler.?.current_time_ms();
+        try app.run();
+        try std.testing.expectEqual(1, probe.quiesced);
+        try std.testing.expect(probe.deadline_ms >= before + grace_ms);
+        try std.testing.expect(probe.stopped_ms >= probe.deadline_ms);
+        if (grace_ms == 0) try std.testing.expectEqual(0, probe.checks);
+        try std.testing.expect(!probe.released);
+        try std.testing.expect(sql.stop_drained_http and !sql.active);
+    }
+}
+
+test "modules: a startup failure during service drain cancels the wait before stopping owners" {
+    var app = try TestApp.init(std.testing.io);
+    var sql = LoopProbe{ .app = &app };
+    var probe = DrainProbe{ .sql = &sql, .release = false };
+    defer app.deinit();
+    var hooks = sql.hooks("sql");
+    hooks.failed = LoopProbe.fail_after_tcp_drain;
+    try app.provide(hooks);
+    try app.provide(probe.hooks());
+    try app.listen("127.0.0.1", 0);
+    try std.testing.expectError(error.AuthenticationFailed, app.run());
+    try std.testing.expectEqual(1, probe.quiesced);
+    try std.testing.expect(probe.stopped_ms < probe.deadline_ms);
+    try std.testing.expect(sql.poll_drained_at_stop);
+    try std.testing.expect(sql.stop_drained_http and !sql.active);
+    try std.testing.expectEqual(1, sql.stops);
 }
 
 test "modules: shutdown reports scheduler failure after the active service drains" {
@@ -432,15 +613,18 @@ test "modules: deinit drains an active service after scheduler failure" {
 test "modules: App startup rollback drains pending tasks and preserves the owner" {
     var app = try TestApp.init(std.testing.io);
     var first = LoopProbe{ .app = &app, .request_stop = false };
+    var dependent = DrainProbe{ .sql = &first };
     var failed = LoopProbe{ .app = &app, .fail = true };
     defer app.deinit();
     try app.provide(first.hooks("first"));
+    try app.provide(dependent.hooks());
     try app.provide(failed.hooks("database"));
     try app.listen("127.0.0.1", 0);
     try std.testing.expectError(error.AuthenticationFailed, app.run());
     try std.testing.expectEqualStrings("database", app.service_failure().?.name);
     try std.testing.expectEqual(error.AuthenticationFailed, app.service_failure().?.err);
     try std.testing.expect(!first.active);
+    try std.testing.expectEqual(0, dependent.quiesced);
     try std.testing.expectEqual(@as(usize, 1), first.stops);
     try std.testing.expectEqual(@as(usize, 1), failed.stops);
     app.deinit();
@@ -524,9 +708,11 @@ test "modules: a never-run application releases registered startup storage once"
 test "modules: asynchronous startup failure preserves owner and drains every started resource" {
     var app = try TestApp.init(std.testing.io);
     var first = LoopProbe{ .app = &app, .request_stop = false };
+    var dependent = DrainProbe{ .sql = &first };
     var failed = LoopProbe{ .app = &app, .request_stop = false, .asynchronous_failure = true };
     defer app.deinit();
     try app.provide(first.hooks("first"));
+    try app.provide(dependent.hooks());
     try app.provide(failed.hooks("database"));
     try app.listen("127.0.0.1", 0);
     try std.testing.expectError(error.AuthenticationFailed, app.run());
@@ -534,6 +720,7 @@ test "modules: asynchronous startup failure preserves owner and drains every sta
     try std.testing.expectEqual(error.AuthenticationFailed, app.service_failure().?.err);
     try std.testing.expect(first.stop_drained_http and failed.stop_drained_http);
     try std.testing.expect(!first.active and !failed.active);
+    try std.testing.expectEqual(0, dependent.quiesced);
     try std.testing.expectEqual(@as(usize, 1), first.stops);
     try std.testing.expectEqual(@as(usize, 1), failed.stops);
 }

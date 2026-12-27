@@ -790,8 +790,8 @@ pub fn configured_app_with_route_params(
             self.deinitialized = true;
         }
 
-        /// Stops listeners and allows active requests and protocol close
-        /// handshakes up to `ServerConfig.drain_grace_ms` on a running worker.
+        /// Stops listeners and gives active requests, protocol close handshakes and
+        /// worker services a shared `ServerConfig.drain_grace_ms` on a running worker.
         ///
         /// A failed scheduler keeps reporting ShutdownIncomplete even after drain.
         /// Loop-thread only: from a callback it begins shutdown and lets the
@@ -943,6 +943,8 @@ pub fn configured_app_with_route_params(
                 if (self.services.check_failure() != null) self.begin_shutdown();
             }
             if (self.shutting_down) {
+                // A failure can rearm this poll even after the last listener closed.
+                if (self.service_timer_active) return .disarm;
                 if (self.drain_window) |window| self.poll_drain(window);
                 self.verify_core_shutdown() catch {
                     self.arm_service_poll();
@@ -979,7 +981,8 @@ pub fn configured_app_with_route_params(
         }
 
         fn poll_drain(self: *Self, window: drain.Window) void {
-            const pending = self.pool.count_active() != 0 or self.listeners_closing();
+            const pending = !self.services.drained() or self.pool.count_active() != 0 or
+                self.listeners_closing();
             switch (window.step(self.now_ms(), pending)) {
                 .wait => self.drain_connections(),
                 .finish => self.end_drain(false),
@@ -989,8 +992,13 @@ pub fn configured_app_with_route_params(
 
         fn begin_drain(self: *Self) void {
             if (self.shutting_down) return;
+            // A start hook may call shutdown before its context is ready for callbacks.
+            if (self.services.state == .starting) {
+                self.cluster_stop_requested.store(true, .release);
+                return;
+            }
             const grace = self.worker_config.drain_grace_ms;
-            if (grace == 0 or self.listener_count == 0 or self.service_timer == null) return self.begin_shutdown();
+            if (grace == 0 or self.service_timer == null) return self.begin_shutdown();
             self.drain_window = drain.Window.start(self.now_ms(), grace);
             self.stop_accepting();
             self.drain_connections();
@@ -1009,6 +1017,10 @@ pub fn configured_app_with_route_params(
         fn stop_accepting(self: *Self) void {
             self.shutting_down = true;
             self.cluster_stop_requested.store(true, .release);
+            if (self.services.started != 0) {
+                const deadline = if (self.drain_window) |window| window.deadline_ms else self.now_ms();
+                self.services.quiesce(deadline);
+            }
             // Shutdown continues even if the cross-thread wakeup is already closed.
             if (self.cluster_wakeup) |*wakeup| wakeup.notify() catch {};
             if (self.cluster_signal_watcher) |watcher| watcher.stop();
@@ -2090,6 +2102,7 @@ pub fn configured_app_with_route_params(
                 const worker = self.service_worker_context();
                 try self.services.start(&worker);
                 self.arm_service_poll();
+                if (self.cluster_stop_requested.load(.acquire)) self.begin_drain();
             }
             // A service start hook can synchronously stop the worker. Arming
             // a fresh watcher or wakeup then would outlive the stop request.
