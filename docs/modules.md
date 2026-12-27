@@ -81,9 +81,13 @@ zig-out/bin/grpc_codec_bench 1000
   include persistent nonce provisioning and optional JWKS configuration.
   `zig build test-unit -Djwt=true -Dsessions=true -Dtest-filter=JWKS`
   exercises a local TLS issuer and the cached bearer route.
-- `sql_postgres`, `sql_transactions` and `sql_httparena` are HTTP servers.
-  Use the [World routes setup](https://github.com/farbenbuilds/uWebZockets/wiki/sql#world-routes)
-  to configure the PostgreSQL database, schema, credentials and TLS trust.
+- `sql_postgres` and `sql_transactions` use the [World seed](../examples/sql/world.sql).
+  Configure the [World routes](https://github.com/farbenbuilds/uWebZockets/wiki/sql#world-routes)
+  with the PostgreSQL connection variables and TLS trust.
+- For `sql_httparena` load [the HttpArena seed](../examples/sql/httparena.sql)
+  into an empty database. Set `DATABASE_URL` for that database and
+  `DATABASE_MAX_CONN=8` for one worker. See the [HttpArena routes](https://github.com/farbenbuilds/uWebZockets/wiki/sql#httparena-routes)
+  for the URL format, TLS settings and sample requests on port 8080.
 - `sh scripts/test_sql.sh -Djobs=true -Dtrace=true` runs PostgreSQL in Docker
   with verified TLS. Separate databases isolate the detached worker and
   the order transaction. The latter rolls back an order and its job on a
