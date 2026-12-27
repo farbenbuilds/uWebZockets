@@ -24,6 +24,13 @@ comptime {
     if (@hasDecl(uz.jwt, "verify") != consumer.jwt) @compileError("JWT feature mismatch");
     if (@hasDecl(uz.s3, "S3") != consumer.s3) @compileError("S3 feature mismatch");
     if (@hasDecl(uz.s3, "presign") != consumer.s3) @compileError("S3 signing feature mismatch");
+    for (.{ "Server", "Config", "Metadata", "McpContext", "registry", "schema" }) |name| {
+        if (@hasDecl(uz.mcp, name) != consumer.mcp) {
+            @compileError("MCP feature mismatch: " ++ name);
+        }
+    }
+    const Context = if (consumer.mcp) ?*const uz.mcp.McpContext else void;
+    if (@FieldType(uz.Request, "mcp") != Context) @compileError("MCP request context mismatch");
     for (.{ "Key", "cache" }) |name| {
         if (@hasDecl(uz.memory_cache, name) != consumer.cache) {
             @compileError("memory cache feature mismatch: " ++ name);
@@ -439,15 +446,16 @@ pub fn main(init: std.process.Init) !void {
 
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_MODULES") != null) {
         if (!consumer.grpc or !consumer.sql or !consumer.sqlite or !consumer.jobs or
-            !consumer.cache or !consumer.s3 or !consumer.jwt or !consumer.sessions or
+            !consumer.cache or !consumer.s3 or !consumer.mcp or !consumer.jwt or !consumer.sessions or
             !consumer.metrics or !consumer.trace or consumer.exercise_observability != .otlp or
             !consumer.exercise_cache or !consumer.exercise_jobs or !consumer.exercise_sql or
-            !consumer.exercise_auth or !consumer.exercise_s3)
+            !consumer.exercise_auth or !consumer.exercise_s3 or !consumer.exercise_mcp)
             return error.MissingModule;
         try protocol_surface();
         try sql_surface(init.gpa);
         try jobs_surface(init.gpa);
         try s3_surface();
+        try mcp_surface(init.io);
         try session_surface(init);
         try session_postgres_surface(init.gpa);
         try jwt_surface();
@@ -484,6 +492,11 @@ pub fn main(init: std.process.Init) !void {
 
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_S3") != null) {
         if (consumer.s3 and consumer.exercise_s3) try s3_surface();
+        return;
+    }
+
+    if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_MCP") != null) {
+        if (consumer.mcp and consumer.exercise_mcp) try mcp_surface(init.io);
         return;
     }
 
@@ -573,6 +586,21 @@ fn s3_surface() !void {
         return error.UnexpectedSubmission;
     } else |err| if (err != error.NotRunning) return err;
     if (called or uz.s3.cancel(&service)) return error.UnexpectedCompletion;
+}
+
+fn mcp_surface(io: std.Io) !void {
+    var server: uz.mcp.Server = .{};
+    var app = try uz.App(1).init(io);
+    defer app.deinit();
+    _ = try app.get("/hello", hello);
+    _ = try app.describe(.get, "/hello", &.{
+        .operation_id = "say_hello",
+        .summary = "Greet the caller",
+        .mcp = .{},
+    });
+    _ = try app.mcp(&server);
+    const tool = server.catalog.get("say_hello") orelse return error.MissingMcpTool;
+    if (!std.mem.eql(u8, tool.path, "/hello") or tool.destructive()) return error.InvalidMcpTool;
 }
 
 fn metrics_surface() !void {

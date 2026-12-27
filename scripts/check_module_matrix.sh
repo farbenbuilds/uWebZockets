@@ -72,7 +72,7 @@ grep -Fq -- '-Dsqlite=true requires -Dsql=true' "$output/invalid.log" ||
 
 # gRPC must make both protocol modules available to native consumers.
 set -- "$@" -Dsql=true -Dsqlite=true -Djobs=true -Ds3=true -Dcache=true \
-    -Dsessions=true -Djwt=true -Dgrpc=true -Dmetrics=true -Dtrace=true
+    -Dsessions=true -Djwt=true -Dgrpc=true -Dmcp=true -Dmetrics=true -Dtrace=true
 zig build lib module-examples test-unit cache-allocations s3-allocations \
     "$@" --test-timeout 90s --prefix "$output/on" --summary all
 consumer on "$@" -Dexercise-observability=otlp
@@ -80,14 +80,16 @@ exports on
 diff -u "$output/off.exports" "$output/on.exports"
 grep -Eo 'uwz_[[:alnum:]_]+\(' include/uWebZockets.h | sed 's/($//' | sort -u >"$output/header"
 diff -u "$output/header" "$output/on.exports"
-for symbol in 'sql\.' 'sqlite3_' 'jobs\.' 's3\.' 'cache\.' 'jwt\.' 'sessions\.' \
+for symbol in 'sql\.' 'sqlite3_' 'jobs\.' 's3\.' 'cache\.' 'jwt\.' 'sessions\.' 'mcp\.' \
     'observability\.metrics\.' 'observability\.trace\.' 'trace\.otlp\.' 'trace\.codec\.' \
     'encode\.Encoder\.' 'decode\.Decoder\.' 'frame\.Reader\.'; do
     check_symbol "$symbol" off
 done
 consumer unused "$@" -Dexercise-observability=otlp -Dexercise-cache=false \
-    -Dexercise-jobs=false -Dexercise-sql=false -Dexercise-auth=false -Dexercise-s3=false
-for probe in memory_cache jobs sql session session_postgres jwt s3; do
+    -Dexercise-jobs=false -Dexercise-sql=false -Dexercise-auth=false -Dexercise-s3=false \
+    -Dexercise-mcp=false
+check_symbol 'mcp\.' unused
+for probe in memory_cache jobs sql session session_postgres jwt s3 mcp; do
     check_symbol "main\\.${probe}_surface$" unused
 done
 printf '%s\n' 'Enabled and disabled module symbols and C exports verified'
@@ -95,7 +97,7 @@ printf '%s\n' 'Enabled and disabled module symbols and C exports verified'
 bin=$output/on/bin
 for name in auth_routes cache_fragments cache_idempotency cache_sessions \
     grpc_codec_bench grpc_httparena jobs_postgres jobs_postgres_transaction \
-    jobs_scheduled jobs_sqlite observability s3_minio s3_presigned_upload \
+    jobs_scheduled jobs_sqlite mcp_server observability s3_minio s3_presigned_upload \
     sql_httparena sql_postgres sql_sqlite sql_transactions; do
     [ -x "$bin/$name" ] || fail "Missing recipe $name"
 done
@@ -105,6 +107,7 @@ for name in cache_fragments cache_sessions cache_idempotency jobs_sqlite jobs_sc
     run_binary "$bin/$name"
 done
 python3 -B scripts/check_module_recipes.py "$bin"
-python3 -B scripts/check_observability.py "$bin/observability" --s3
+python3 -B scripts/check_mcp.py "$bin/mcp_server"
+python3 -B scripts/check_observability.py "$bin/observability" --s3 --mcp
 sh scripts/check_package_paths.sh "$@" -Dexercise-observability=otlp
 printf '%s\n' 'Module matrix passed'

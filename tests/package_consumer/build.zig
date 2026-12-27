@@ -17,6 +17,9 @@ pub fn build(b: *std.Build) void {
     const jwt_enabled = b.option(bool, "jwt", "Compile the optional JWT consumer") orelse false;
     const s3_enabled = b.option(bool, "s3", "Compile the optional S3 consumer") orelse false;
     const exercise_s3 = b.option(bool, "exercise-s3", "Reference S3 from the consumer") orelse true;
+    const mcp = b.option(bool, "mcp", "Compile the optional MCP consumer");
+    const mcp_guide = b.option(std.Build.LazyPath, "mcp-guide", "Compile the MCP guide");
+    const exercise_mcp = b.option(bool, "exercise-mcp", "Exercise the MCP server API") orelse true;
     const metrics = b.option(bool, "metrics", "Compile worker metrics");
     const trace = b.option(bool, "trace", "Compile tracing and OTLP");
     const exercise_observability = b.option(Observability, "exercise-observability", "Select the observability consumer") orelse .unused;
@@ -35,6 +38,7 @@ pub fn build(b: *std.Build) void {
         .jwt = jwt_enabled,
         .s3 = s3_enabled,
         // A null override deliberately tests the dependency's own defaults.
+        .mcp = mcp,
         .cache = cache,
         .metrics = metrics,
         .trace = trace,
@@ -45,7 +49,7 @@ pub fn build(b: *std.Build) void {
     const executable = b.addExecutable(.{
         .name = "package_consumer",
         .root_module = b.createModule(.{
-            .root_source_file = jobs_guide orelse cache_guide orelse
+            .root_source_file = jobs_guide orelse cache_guide orelse mcp_guide orelse
                 b.path(if (proto_only) "proto_only.zig" else "main.zig"),
             .target = target,
             .optimize = optimize,
@@ -67,6 +71,8 @@ pub fn build(b: *std.Build) void {
         options.addOption(bool, "jwt", jwt_enabled);
         options.addOption(bool, "s3", s3_enabled);
         options.addOption(bool, "exercise_s3", exercise_s3);
+        options.addOption(bool, "mcp", mcp orelse false);
+        options.addOption(bool, "exercise_mcp", exercise_mcp);
         options.addOption(bool, "metrics", metrics orelse true);
         options.addOption(bool, "trace", trace orelse false);
         options.addOption(Observability, "exercise_observability", exercise_observability);
