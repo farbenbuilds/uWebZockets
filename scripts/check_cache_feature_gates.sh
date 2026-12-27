@@ -33,7 +33,7 @@ probe()
     binary=$output/$cohort/bin/package_consumer
     symbols=$output/$cohort.symbols
     nm -a "$binary" >"$symbols"
-    # The HTTP helper must survive every configuration, including both negative checks.
+    # The HTTP validator remains available regardless of the storage flag.
     check_symbols 'http\.cache\.etag$' true
     check_symbols '[[:space:]]_?cache\.' "$expected"
     check_symbols 'main\.memory_cache_surface$' "$expected"
@@ -48,6 +48,7 @@ probe()
     printf '%s\n' "Consumer $cohort passed with memory cache symbols=$expected"
 )
 
+probe default false "$@"
 probe disabled false "$@" -Dcache=false
 probe unused false "$@" -Dcache=true -Dexercise-cache=false
 probe enabled true "$@" -Dcache=true

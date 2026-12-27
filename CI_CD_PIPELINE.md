@@ -220,8 +220,8 @@ sh scripts/check_package_paths.sh -Dcache=true
 ```
 
 The tests exercise collisions, CLOCK eviction, TTL, memory limits, allocation
-and redaction. The consumer gate inspects disabled, unused and enabled binaries,
-executes the HTTP validator in all three, verifies compile-time rejection of
+and redaction. The consumer gate inspects default, disabled, unused and enabled
+binaries, runs the HTTP validator in each, verifies compile-time rejection of
 pointer-bearing records and compiles the guide. The package gate uses the
 filtered source archive. No external service is needed.
 
