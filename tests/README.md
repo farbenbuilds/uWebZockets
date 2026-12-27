@@ -68,9 +68,9 @@ Fixtures stay outside the category tree: `autobahn/`, `h1spec/`, `c_api/`,
 - `zig build test -Dsessions=true -Djwt=true` includes authentication
   routes and the HTTPS JWKS fixture. `sh scripts/test_sql.sh -Dsessions=true`
   adds live PostgreSQL revocation and idle refresh tests.
-- `sh scripts/check_auth_feature_gates.sh` checks symbols in six downstream
-  builds and runs the HTTPS example with temporary credentials. The example
-  check needs OpenSSL, curl and loopback access.
+- `sh scripts/check_auth_feature_gates.sh` checks downstream symbols, including
+  unused authentication with metrics both enabled and disabled. It runs the
+  HTTPS example with temporary credentials using OpenSSL, curl and loopback.
   `zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1`
   exercises the compact JWT and session envelope parsers.
 - Other optional features include `-Dproto=true`, `-Dgrpc=true`, `-Dsql=true`

@@ -3810,12 +3810,7 @@ fn on_accept_complete(
     _ = completion;
 
     const server = user_data.?;
-    const accepted_socket = result catch |err| {
-        if (!server.closing) return accept_failed(server, loop, err);
-        return retire_accept(server);
-    };
-
-    server.accept_fail_streak = 0;
+    const accepted_socket = result catch |err| return accept_failed(server, loop, err);
 
     if (server.closing and !server.finish_accepted) {
         // AcceptEx can win cancellation and transfer a live socket.
@@ -3823,8 +3818,26 @@ fn on_accept_complete(
         return retire_accept(server);
     }
 
-    request_quickack(xev.tcp_fd(accepted_socket));
-    set_nodelay(xev.tcp_fd(accepted_socket));
+    const fd = xev.tcp_fd(accepted_socket);
+    if (builtin.os.tag == .windows) {
+        // AcceptEx sockets need the listener context before getpeername can read the peer.
+        const listener = @intFromPtr(xev.tcp_fd(server.listener));
+        const status = winsock_setsockopt(
+            @intFromPtr(fd),
+            std.os.windows.ws2_32.SOL.SOCKET,
+            std.os.windows.ws2_32.SO.UPDATE_ACCEPT_CONTEXT,
+            @ptrCast(&listener),
+            @sizeOf(usize),
+        );
+        if (status != 0) {
+            close_unregistered_socket(accepted_socket);
+            return accept_failed(server, loop, error.SocketOptionFailed);
+        }
+    }
+
+    server.accept_fail_streak = 0;
+    request_quickack(fd);
+    set_nodelay(fd);
     server.on_connection(accepted_socket, server.user_data);
     if (server.closing) return retire_accept(server);
     return .rearm;
@@ -3832,6 +3845,7 @@ fn on_accept_complete(
 
 /// Defers the next accept after a listener error without sleeping the loop.
 fn accept_failed(server: *TcpServer, loop: *xev.Loop, err: anyerror) xev.CallbackAction {
+    if (server.closing) return retire_accept(server);
     if (server.accept_retry_active) return .disarm;
     server.accept_fail_streak +|= 1;
     const delay_ms = accept_retry_delay_ms(server.accept_fail_streak);
