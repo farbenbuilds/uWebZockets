@@ -390,7 +390,7 @@ See the [rolling example](examples/rolling_server.zig),
 ## Terminal development log
 
 `with_dev_log(true)` prints the `µWEBZOCKETS` wordmark and a Vite-style ready
-summary before the first accepting listener: `µWebZockets v2.11.0  ready in
+summary before the first accepting listener: `µWebZockets v2.12.0  ready in
 0.6 ms` followed by the `→ Local:` line; the elapsed time scales
 through nanoseconds, microseconds, milliseconds, and seconds. The wordmark
 collapses to a one-line `µWebZockets` mark when the terminal is narrower than
@@ -534,6 +534,18 @@ Make the handler safe to repeat after a lost acknowledgement.
 Run `zig build jobs_sqlite -Dsql=true -Djobs=true -Dsqlite=true` to try
 an order and its idempotent receipt handler in memory.
 
+## Worker-local memory cache
+
+Enable `-Dcache=true` for [`uz.memory_cache`](docs/cache.md). Store typed
+records or copied byte slices with a fixed memory budget, optional expiry
+and CLOCK eviction. Each worker owns its entries. They disappear on restart
+and invalidations stay local to the worker. The HTTP ETag and conditional
+GET helpers remain in `uz.cache`.
+
+Run `zig build cache_fragments -Dcache=true` for a rendered fragment, or
+`zig build cache_sessions -Dcache=true -Dsessions=true` for a session
+check before every preferences lookup.
+
 ## Examples
 
 | Step | Shows |
@@ -549,6 +561,7 @@ an order and its idempotent receipt handler in memory.
 | `zig build http3_server` | HTTP/3 over QUIC with an in-memory certificate |
 | `zig build s3-examples -Ds3=true` | Local MinIO route and presigned PUT uploader |
 | `zig build jobs-examples -Dsql=true -Djobs=true -Dsqlite=true` | PostgreSQL, transactional SQLite and interval job workers |
+| `zig build cache-examples -Dcache=true -Dsessions=true` | Rendered fragments and authenticated display preferences |
 
 Every step appends `-Doptimize=safe` for production builds. Sources live
 in [`examples/`](examples/), with walkthroughs in
@@ -578,6 +591,7 @@ executing them.
 | [Client](https://github.com/farbenbuilds/uWebZockets/wiki/client) | Outbound HTTP/1.1 client over TCP and TLS |
 | [S3](docs/s3.md) | Worker-owned object storage, multipart uploads, presigning and retries |
 | [Jobs](docs/jobs.md) | Transactional enqueue, leases, retries, intervals and graceful shutdown |
+| [Memory cache](docs/cache.md) | Per-worker storage, expiry, CLOCK eviction and statistics |
 | [Deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) | Credentials, capacity sizing, hardening, shutdown, platforms |
 | [Roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) | What 1.7.0 closed and which boundaries are deliberate |
 | [Troubleshooting](https://github.com/farbenbuilds/uWebZockets/wiki/troubleshooting) | Rejections, TLS and client failures, cluster and signal issues |

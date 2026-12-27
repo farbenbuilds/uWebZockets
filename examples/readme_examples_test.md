@@ -1,4 +1,4 @@
-# µWebZockets 2.11.0 Examples
+# µWebZockets 2.12.0 Examples
 
 Build the supported examples with Zig 0.17.1:
 
@@ -263,6 +263,22 @@ temporary database over TLS and checks the completed row. See the
 [jobs contract](../docs/jobs.md) for direct PostgreSQL configuration,
 handler lifetimes and duplicate delivery.
 
+## Worker-local memory cache
+
+```sh
+zig build cache-examples -Dcache=true -Dsessions=true
+zig build cache_fragments -Dcache=true
+zig build cache_sessions -Dcache=true -Dsessions=true
+```
+
+The first command builds both examples. The [fragment example](cache_fragments.zig)
+checks the ETag after reusing its scratch buffer and renders again when
+the entry expires. The [session example](cache_sessions.zig) opens a
+freshly issued cookie before each preferences lookup. It checks that an
+expired session cannot use a live cache entry. Both examples run once
+with simulated time. See the [cache contract](../docs/cache.md) for
+storage limits and per-worker isolation.
+
 ## Terminal development log
 
 Examples with the development log enabled show it by default in a terminal.
@@ -277,7 +293,7 @@ curl -i http://127.0.0.1:3000/
 ```
 
 The server prints the `µWEBZOCKETS` wordmark and a Vite-style ready summary
-(`µWebZockets v2.11.0  ready in 0.6 ms`, then the `→ Local:` line, with the
+(`µWebZockets v2.12.0  ready in 0.6 ms`, then the `→ Local:` line, with the
 elapsed time scaled from nanoseconds up) before the first accepting listener;
 a one-line `µWebZockets` mark fits narrow terminals. Each request then logs
 Vite-style as `HH:MM:SS | [METHOD] /path : STATUS` with a dim clock, cyan

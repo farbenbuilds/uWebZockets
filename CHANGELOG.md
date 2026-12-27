@@ -3,6 +3,31 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.12.0] - Unreleased
+
+### Added
+
+- Enable `-Dcache=true` for [`uz.memory_cache`](docs/cache.md). Each
+  worker owns a bounded table of fixed records or copied bytes. Set a
+  default or per-entry TTL, sweep expired entries within a slot budget
+  and inspect live usage and lifetime counters.
+- CLOCK eviction bounds memory under pressure. Optional worker hooks clear
+  entries after drain. A diagnostics binding reports hits, misses and
+  evictions to the worker's metrics registry and tracer.
+- Run `cache_fragments` for a rendered response with an HTTP ETag or
+  `cache_sessions` for display preferences behind session verification.
+
+### Changed
+
+- The new storage API is opt-in. The existing `uz.cache` HTTP validators
+  remain available with the default build.
+
+### Security
+
+- The compiler rejects pointer-bearing records. The cache copies byte
+  keys and values, wipes retired storage and omits application data from
+  diagnostics.
+
 ## [2.11.0] - Unreleased
 
 ### Added

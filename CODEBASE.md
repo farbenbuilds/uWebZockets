@@ -2,7 +2,7 @@
 
 ## Scope
 
-µWebZockets 2.11.0 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
+µWebZockets 2.12.0 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
 server library with bounded HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
@@ -139,6 +139,7 @@ uWebZockets/
 │   ├── rpc/                  # bounded JSON-RPC registry and dispatcher
 │   ├── s3/                   # optional SigV4, XML and worker-owned object storage
 │   ├── jobs/                 # optional SQL-backed queues, leases and intervals
+│   ├── cache/                # worker-local records and copied bytes
 │   ├── sql/                  # optional worker-local PostgreSQL/SQLite codecs, pool, and migrations
 │   ├── template/             # compile-time HTML validation and allocation-free escaping
 │   ├── ws/                   # streams, pure backpressure, framing, pub/sub
@@ -159,6 +160,7 @@ uWebZockets/
 │   ├── sql-test/             # PostgreSQL, SQLite, wire codecs, migrations
 │   ├── s3-test/              # SigV4, XML, HTTPS peer and MinIO fixtures
 │   ├── jobs-test/            # durable worker, migration, lease and recovery fixtures
+│   ├── cache-test/           # storage, eviction, expiry and worker isolation
 │   ├── observability-test/   # scrapes, access logs, trace chains, OTLP, dev log
 │   ├── app-test/             # framework, router, RPC, config, module services
 │   ├── transport-test/       # client, TLS, and TLS echo suites
@@ -336,6 +338,17 @@ handler's completion and cancellation lifetime. `service.zig` schedules
 the worker on one timer and uses the optional service drain hooks to
 release leases before SQL stops. [ADR 0021](docs/adr/0021-durable-jobs.md)
 records the at-least-once contract.
+
+## Worker-local memory cache
+
+`-Dcache=true` exposes [`uz.memory_cache`](docs/cache.md). The HTTP
+validator API remains `uz.cache`. `src/cache/memory.zig` keeps slot metadata
+separate from keys and payloads, probes a bounded window and selects victims
+with CLOCK. `values.zig` checks fixed records for pointers. `arena.zig`
+copies byte values into chains of fixed-size blocks. The caller supplies
+monotonic time, storage and optional worker diagnostics.
+[ADR 0022](docs/adr/0022-memory-cache.md) explains the isolation and
+eviction tradeoffs.
 
 ## Shutdown signals and listener takeover
 

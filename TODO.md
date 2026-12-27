@@ -2,7 +2,7 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Section 17.6 tracks the 2.11.0 implementation. See Section 19 for the
+> Section 17.7 tracks the 2.12.0 implementation. See Section 19 for the
 > release checklist and Section 16 for the next reliability program.
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
@@ -237,7 +237,7 @@ timeline
         v2.9.0 : Zero-Downtime Hot Reload, Graceful Drain and Multi-OS CI
         v2.10.0 : uz.s3 Object Storage
         v2.11.0 : uz.jobs Durable Queue and Scheduler
-        v2.12.0 : uz.memory_cache In-Process Cache (provisional slot)
+        v2.12.0 : uz.memory_cache In-Process Cache
         v2.13.0 : Module Integration, Recipes and Docs
         v2.14.0 : MCP Server Integration over Streamable HTTP (provisional)
     section Security Boundary Closure
@@ -270,7 +270,7 @@ timeline
 | **v2.9.0** | **Reliability & Multi-OS** | Graceful drain, socket takeover, multi-OS CI | Clean multi-OS test matrix, zero-downtime reload |
 | **v2.10.0** | **Object Storage** | `uz.s3` with SigV4, presigned URLs, streaming GET/PUT, multipart and bounded retries | Mock S3, optional MinIO and the TLS allocation decision |
 | **v2.11.0** | **Durable Jobs** | `uz.jobs` with transactional enqueue, leases, retries and interval schedules | PostgreSQL and SQLite claim, retry, recovery and shutdown tests |
-| **v2.12.0** | **In-Process Cache** (provisional) | `uz.memory_cache`: fixed-capacity typed keyspace, TTL, eviction, stats | No allocation after init; hit/miss/eviction tests pass |
+| **v2.12.0** | **In-Process Cache** | `uz.memory_cache` with typed values, copied bytes, TTL and CLOCK eviction | Bounded memory, worker isolation, diagnostics and consumer tests |
 | **v2.13.0** | **Module Integration** | Service lifecycle, feature flags, recipes, docs, C ABI boundary statement | Every module has a runnable example and a gate |
 | **v2.14.0** | **MCP Server** (provisional) | `uz.mcp`: tool metadata from OpenAPI, `tools/list`, `tools/call`, Streamable HTTP, SSE, sessions, auth, tracing | MCP Inspector/tools-only conformance passes; no tool-call secret leakage |
 | **v3.0.0** | **Boundary Register & Baseline** | Boundary IDs, threat model, evidence contract, supply-chain and disclosure baseline | Every `SECURITY.md` claim classified, owned, and linked to evidence |
@@ -3899,7 +3899,7 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This inventory reflects the 2.11.0 implementation. Extend the existing module where
+This inventory reflects the 2.12.0 implementation. Extend the existing module where
 it already owns the behavior.
 
 | Capability | Current state | Public name today | New module or change |
@@ -3916,18 +3916,17 @@ it already owns the behavior.
 | SQL | Worker-local PostgreSQL and SQLite in `src/sql/` | `uz.sql` (`-Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
 | S3 | [Worker-local HTTPS storage](docs/s3.md) | `uz.s3` (`-Ds3=true`) | One connection per attempt until client pooling |
 | Jobs | [Durable SQL queue and interval schedules](docs/jobs.md) | `uz.jobs` (`-Djobs=true -Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
-| In-process cache | Not present | none | `uz.memory_cache` |
+| In-process cache | [Worker-local records and byte storage](docs/cache.md) | `uz.memory_cache` (`-Dcache=true`) | Keep `uz.cache` for HTTP validators |
 | Sessions | Sealed cookies and CSRF | `uz.sessions` (`-Dsessions=true`) | See section 13 |
 | JWT | Claims, signatures and JWKS | `uz.jwt` (`-Djwt=true`) | JWKS call and error metrics |
 | Protobuf | Standalone `src/proto/` codec | `uz.proto` (`-Dproto=true`) | Shared by gRPC and OTLP |
 | gRPC | Optional HTTP/2 profile in `src/grpc/` | `uz.grpc` (`-Dgrpc=true`) | See section 11 interop gates |
 | Tracing | W3C propagation and OTLP/HTTP | `uz.trace` and `uz.otlp` (`-Dtrace=true`) | Bind future modules through `uz.diagnostics` |
 
-**Naming decision:** `uz.cache` is already the HTTP ETag/conditional-GET helper.
-Do not silently change it. Export the new cache as `uz.memory_cache` and state
-the distinction in [api](https://github.com/farbenbuilds/uWebZockets/wiki/api). A future major release may rename the HTTP
-helper to `uz.http_cache` and give `uz.cache` to the store; that is a separate
-breaking-change ADR, not part of this program.
+The `uz.cache` HTTP ETag and conditional GET helper keeps its public name.
+[ADR 0022](docs/adr/0022-memory-cache.md) assigns `uz.memory_cache` to the
+worker-local store. A future major release would need a separate decision
+to rename the HTTP helper.
 
 ### 17.3 FS-0: Module foundation, lifecycle, and feature gates
 
@@ -4128,48 +4127,33 @@ Depends on FS-0, FS-1 SQL and the timing wheel. Metrics and tracing are optional
 
 ### 17.7 FS-4: In-process cache (`uz.memory_cache`)
 
-**Release:** provisional v2.12.0, independent of SQL/S3.
+Implemented in the 2.12.0 candidate. The [cache guide](docs/cache.md)
+and [ADR 0022](docs/adr/0022-memory-cache.md) describe the storage budget,
+ownership, TTL and eviction policy. The [worker cache gates](CI_CD_PIPELINE.md#worker-cache-gates)
+cover the feature, both examples and packaged consumers.
 
-**Problem:** applications need a bounded in-process cache for sessions, JWKS,
-rate-limit metadata, rendered fragments, and idempotency data. The existing
-`uz.cache` is HTTP ETag/conditional GET, not a key/value store.
+- [x] Export `src/cache/memory.zig` as `uz.memory_cache` with `-Dcache=true`.
+      Keep the `uz.cache` HTTP validators available in every configuration.
+- [x] Copy tagged integer and byte keys. Store pointer-free records inline
+      or copy byte slices into a bounded block arena. Reject oversized values
+      with `error.ValueTooLarge` before replacing an existing entry.
+- [x] Provide `get`, `put`, `remove`, `contains`, `clear` and `stats`.
+      Support a default TTL, a per-entry override and entries without expiry.
+- [x] Bound open addressing by a probe window. Use CLOCK within that window
+      for slot pressure and across nonempty values for block pressure.
+      Expire on access and provide a bounded `sweep` without a background task.
+- [x] Keep each worker's entries isolated. Optional service hooks preserve
+      access through drain and wipe entries on stop. No cross-worker sharing,
+      persistence or global lock.
+- [x] Report hits, misses, evictions, expirations, logical bytes, entries and
+      age of the oldest live write. Bind metrics and traces without keys or values.
+- [x] Test collisions, overwrite, eviction, expiry, capacity, statistics,
+      oversized writes, allocation-free operations, storage wiping and
+      rejection of pointer-bearing values.
+- [x] Document limitations and run the [fragment](examples/cache_fragments.zig)
+      and [session](examples/cache_sessions.zig) examples.
 
-**Tasks:**
-
-- [ ] Define `src/cache/memory.zig` and export `uz.memory_cache`.
-      Do not rename or repurpose `uz.cache` in this program.
-- [ ] API:
-      - Fixed-capacity typed keyspace. A value is a fixed-size value or a
-        byte slice copied into the cache arena; pointers inside a value are
-        forbidden and checked where the language permits.
-      - `get`, `put`, `remove`, `contains`, `clear`, `stats`.
-      - Optional TTL per entry and a default TTL.
-      - Atomic `getOrPut` is not required; per-worker single-threaded use is
-        the default.
-- [ ] Storage:
-      - Open-addressed table with bounded probe work.
-      - Value arena with a fixed byte budget; eviction when full.
-      - LRU or CLOCK eviction; state the tie break and cost.
-      - Lazy TTL expiration on access plus a bounded sweep; no background
-        thread unless the user starts one.
-      - No allocation after `init`; a value larger than the budget returns
-        `error.ValueTooLarge`.
-- [ ] Isolation:
-      - Per-worker cache by default. Document that two workers do not share
-        entries.
-      - Optional shared cache through SQL or an external service is a separate
-        module, not this one.
-      - No global lock; no cross-thread mutation.
-- [ ] Stats: hits, misses, evictions, expirations, bytes, entries, oldest age.
-- [ ] Security: keys and values are not logged; a cache used for secrets must
-      zero values on removal where practical. Do not claim secure erasure
-      unless it is implemented and tested.
-- [ ] Tests: collisions, overwrite, eviction, TTL, capacity, stats, value too
-      large, no allocation after init, and no pointer-bearing value.
-- [ ] Docs: `docs/cache.md`, a session/JWKS example, and a "when not to use
-      this" section (no cross-worker consistency, no persistence).
-
-**Depends on:** FS-0 only.
+Depends on FS-0 only. Metrics and tracing are optional.
 
 ### 17.8 FS-5: Sessions (`uz.sessions`)
 
@@ -4310,7 +4294,7 @@ modules are green.
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
 | v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
 | v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
-| v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
+| v2.12.0 | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
 | v2.14.0 (prov.) | MCP server tools-only | JSON-RPC, OpenAPI, SSE, auth/sessions, trace | MCP conformance + security |
 
@@ -4376,7 +4360,7 @@ change that lands the module.
       presigned URLs with mock/live gates.
 - [x] `uz.jobs` supports enqueue-in-transaction, leases, retries, and
       schedules with at-least-once documentation.
-- [ ] `uz.memory_cache` is fixed-capacity, evicting, TTL-aware, and
+- [x] `uz.memory_cache` is fixed-capacity, evicting, TTL-aware, and
       allocation-free after init.
 - [x] `uz.sessions` and `uz.jwt` pass tamper, replay, and algorithm-confusion
       suites.
@@ -6362,6 +6346,8 @@ Depends on FS-0, FS-1, timing wheel.
 
 ### P15.9 FS-4: Cache (`uz.memory_cache`)
 
+Implemented in Section 17.7. See the [worker cache contract](docs/cache.md).
+
 Design summary:
 
 - Fixed-capacity typed keyspace; values are fixed-size or bytes copied into a
@@ -6493,7 +6479,7 @@ Design summary:
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
 | v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
 | v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
-| v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
+| v2.12.0 | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
 
 Provisional means the maintainer may move the slot after dependency and
@@ -7013,7 +6999,7 @@ Create these as decisions land. Keep them short and link the evidence.
 | 0019 | SQL module: PostgreSQL wire, SQLite, pools, migrations, typed rows | FS-1 |
 | [0020](docs/adr/0020-s3-worker-storage.md) | S3 ownership, SigV4, streaming, multipart, presigned URLs and endpoint policy | FS-2 |
 | [0021](docs/adr/0021-durable-jobs.md) | Durable SQL jobs, leases, retries, interval schedules and at-least-once delivery | FS-3 |
-| 0022 | In-process cache: fixed capacity, eviction, TTL, per-worker isolation | FS-4 |
+| [0022](docs/adr/0022-memory-cache.md) | Fixed capacity, CLOCK eviction, TTL and per-worker isolation | FS-4 |
 | [0023](docs/adr/0023-sealed-sessions.md) | Sealed cookies, key rotation, fixation and revocation | FS-5 |
 | [0024](docs/adr/0024-jwt-verification.md) | JWT algorithm allowlist, claims, JWKS and key zeroization | FS-6 |
 | 0025 | Proto: shared wire codec, gRPC, OTLP, unknown fields | FS-7 |
@@ -7504,13 +7490,13 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [x] At-least-once semantics and idempotency are documented.
 - [x] `docs/jobs.md` and examples compile.
 
-### v2.12.0 provisional checklist (`uz.memory_cache`)
+### v2.12.0 checklist (`uz.memory_cache`)
 
-- [ ] Fixed-capacity table, value arena, and eviction are bounded.
-- [ ] TTL, overwrite, remove, clear, and stats pass.
-- [ ] No allocation after init; oversized value fails closed.
-- [ ] Per-worker isolation is documented; no shared-cache claim.
-- [ ] `docs/cache.md` and examples compile.
+- [x] Fixed-capacity table, value arena, and eviction are bounded.
+- [x] TTL, overwrite, remove, clear, and stats pass.
+- [x] No allocation after init and oversized value fails closed.
+- [x] Per-worker isolation is documented; no shared-cache claim.
+- [x] `docs/cache.md` and examples compile.
 
 ### v2.13.0 provisional checklist (Module Integration)
 
