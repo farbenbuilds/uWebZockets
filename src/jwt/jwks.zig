@@ -10,7 +10,7 @@ const client_types = @import("../client/types.zig");
 const request_writer = @import("../client/request.zig");
 const tls = @import("../crypto/tls_client.zig");
 const jwt = @import("jwt.zig");
-const metrics_enabled = @import("module_options").metrics;
+const features = @import("module_options");
 const counters = @import("../observability/metrics.zig");
 
 /// Maximum number of prepared public verification keys per snapshot.
@@ -65,7 +65,7 @@ const Snapshot = struct {
 pub const Cache = struct {
     config: Config,
     /// Counts refresh attempts, independently of the HTTP transport result.
-    metrics: if (metrics_enabled) ?*counters.Registry else void = if (metrics_enabled) null else {},
+    metrics: if (features.metrics) ?*counters.Registry else void = if (features.metrics) null else {},
     connection: client.ClientConnection = .{},
     tls_context: ?tls.ClientContext = null,
     loop: *loop_module.Loop = undefined,
@@ -151,7 +151,7 @@ pub const Cache = struct {
         if (!self.refresh_requested and now < self.refresh_at) return;
         self.fetch_after = now +| self.config.refresh_interval_ms;
         const config = self.config;
-        if (metrics_enabled) {
+        if (features.metrics) {
             if (self.metrics) |registry| counters.add(registry, .jwks_calls, 1);
         }
         self.connection.start(.{
@@ -209,7 +209,7 @@ pub const Cache = struct {
 };
 
 fn count_refresh_error(cache: *Cache) void {
-    if (!metrics_enabled) return;
+    if (!features.metrics) return;
     if (cache.metrics) |registry| counters.add(registry, .jwks_errors, 1);
 }
 

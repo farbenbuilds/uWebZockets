@@ -136,6 +136,7 @@ probe()
 
 probe_example "$@"
 probe unused true true false false "$@"
+probe unused_no_metrics true true false false "$@" -Dmetrics=false
 probe disabled false false false true "$@"
 probe sessions true false false true "$@"
 probe jwt false true false true "$@"
