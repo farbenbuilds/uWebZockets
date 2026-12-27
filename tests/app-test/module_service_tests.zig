@@ -566,6 +566,64 @@ test "modules: a startup failure during service drain cancels the wait before st
     try std.testing.expectEqual(1, sql.stops);
 }
 
+// Independent of the wheel under test, so a missed notification cannot hang run().
+const DriverFailure = struct {
+    service_probe: *LoopProbe,
+    timer: xev.Timer,
+    completion: xev.Completion = .{},
+    injected: bool = false,
+    watchdog: bool = false,
+    ticks: usize = 0,
+
+    fn arm(self: *DriverFailure) void {
+        const loop = self.service_probe.app.loop.get_xev_loop();
+        self.timer.run(loop, &self.completion, 5, DriverFailure, self, tick);
+    }
+
+    fn tick(
+        user_data: ?*DriverFailure,
+        _: *xev.Loop,
+        _: *xev.Completion,
+        result: xev.Timer.RunError!void,
+    ) xev.CallbackAction {
+        result catch @panic("driver failure watchdog timer failed");
+        const self = user_data.?;
+        const app = self.service_probe.app;
+        if (app.shutting_down) return .disarm;
+        self.ticks += 1;
+        if (self.ticks == 100) {
+            self.watchdog = true;
+            app.request_shutdown();
+            return .disarm;
+        }
+        if (!self.injected and !app.service_timer_active) {
+            std.debug.assert(!app.scheduler.?.active);
+            self.injected = true;
+            self.service_probe.startup_failed = true;
+            app.scheduler.?.record_tick_error(error.Unexpected);
+        }
+        self.arm();
+        return .disarm;
+    }
+};
+
+test "modules: terminal wheel failure wakes a worker after readiness polling stops" {
+    var app = try TestApp.init(std.testing.io);
+    var probe = LoopProbe{ .app = &app, .request_stop = false };
+    var failure = DriverFailure{ .service_probe = &probe, .timer = try xev.Timer.init() };
+    defer failure.timer.deinit();
+    defer app.deinit();
+    try app.provide(probe.hooks("wheel_owner"));
+    try app.listen("127.0.0.1", 0);
+    failure.arm();
+    try std.testing.expectError(error.ShutdownIncomplete, app.run());
+    try std.testing.expect(failure.injected and !failure.watchdog);
+    try std.testing.expectEqualStrings("wheel_owner", app.service_failure().?.name);
+    try std.testing.expectEqual(1, probe.stops);
+    try std.testing.expect(probe.stop_drained_http and !probe.active);
+    try std.testing.expect(!app.service_timer_active);
+}
+
 test "modules: shutdown reports scheduler failure after the active service drains" {
     var app = try TestApp.init(std.testing.io);
     var probe = LoopProbe{ .app = &app };

@@ -263,6 +263,7 @@ pub fn configured_app_with_route_params(
         session_worker: if (sessions_enabled) session_module.Worker else void = if (sessions_enabled) .{} else {},
         service_timer: ?xev.Timer = null,
         service_completion: xev.Completion = .{},
+        service_driver_waiter: core_timer.FailureWaiter = .{},
         service_timer_active: bool = false,
         pending_ready: [max_tcp_listeners + 1]ReadyEndpoint = undefined,
         pending_ready_count: usize = 0,
@@ -927,6 +928,13 @@ pub fn configured_app_with_route_params(
             );
         }
 
+        // Readiness disarms the poll. Wake it once after a terminal wheel
+        // failure, letting all scheduler waiters finish before service teardown.
+        fn on_service_driver_failure(context: *anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            self.arm_service_poll();
+        }
+
         fn on_service_poll(
             user_data: ?*Self,
             _: *xev.Loop,
@@ -940,7 +948,8 @@ pub fn configured_app_with_route_params(
                 self.begin_shutdown();
             };
             if (!self.shutting_down or self.drain_window != null) {
-                if (self.services.check_failure() != null) self.begin_shutdown();
+                const driver_failed = self.scheduler != null and self.scheduler.?.failed;
+                if (self.services.check_failure() != null or driver_failed) self.begin_shutdown();
             }
             if (self.shutting_down) {
                 // A failure can rearm this poll even after the last listener closed.
@@ -1035,7 +1044,10 @@ pub fn configured_app_with_route_params(
 
         fn end_drain(self: *Self, abort: bool) void {
             self.drain_window = null;
-            if (self.scheduler) |*scheduler| scheduler.stop(&self.loop);
+            if (self.scheduler) |*scheduler| {
+                _ = scheduler.unwatch_failure(&self.service_driver_waiter);
+                scheduler.stop(&self.loop);
+            }
             if (!abort) return;
             var active = self.pool.active.iterator(.{});
             while (active.next()) |index| core_tcp.close_connection(&self.pool.storage[index]);
@@ -2101,6 +2113,8 @@ pub fn configured_app_with_route_params(
                 }
                 const worker = self.service_worker_context();
                 try self.services.start(&worker);
+                if (!self.scheduler.?.watch_failure(&self.service_driver_waiter, on_service_driver_failure, self))
+                    return error.ShutdownIncomplete;
                 self.arm_service_poll();
                 if (self.cluster_stop_requested.load(.acquire)) self.begin_drain();
             }
