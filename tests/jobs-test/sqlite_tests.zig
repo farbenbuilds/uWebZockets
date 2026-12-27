@@ -16,7 +16,9 @@ const states = 6;
 const reject_tick = 7;
 const make_retry_later = 8;
 const import_row = 9;
-const first_slot = 10;
+const change_id = 10;
+const change_rowid = 11;
+const first_slot = 12;
 
 /// SQLite borrows this fixture's prepared cache and lookaside until deinit.
 const Fixture = struct {
@@ -36,6 +38,8 @@ const Fixture = struct {
         try self.db.prepare(rollback, "ROLLBACK");
         try self.db.prepare(expire, "UPDATE uwz_jobs SET leased_until=1 WHERE state='leased'");
         try self.db.prepare(remove, "DELETE FROM uwz_jobs");
+        try self.db.prepare(change_id, "UPDATE uwz_jobs SET id=id+100");
+        try self.db.prepare(change_rowid, "UPDATE uwz_jobs SET rowid=rowid+100");
         try self.db.prepare(make_due,
             \\UPDATE uwz_jobs SET run_at=1 WHERE state='queued' AND attempts>0
         );
@@ -605,6 +609,23 @@ test "jobs: sqlite bounded claims ignore retired schedule history" {
     try fixture.db.exec(remove, &.{});
     try testing.expect((try fixture.submit(.{ .enqueue_detached = ordinary })).enqueued);
     try testing.expect(try fixture.claim(3, &job));
+    try testing.expectEqualStrings("ordinary", job.kind());
+}
+
+test "jobs: sqlite keeps scheduled job identities stable across manual updates" {
+    var fixture = Fixture{};
+    try fixture.open(.{});
+    defer fixture.db.deinit();
+    try testing.expectEqual(.enqueued, (try fixture.submit(.{ .schedule = tick("current", .queue, null) })).scheduled);
+    try testing.expectError(error.SqliteConstraint, fixture.db.exec(change_id, &.{}));
+    try testing.expectError(error.SqliteConstraint, fixture.db.exec(change_rowid, &.{}));
+    const ordinary = jobs.Enqueue{ .kind = "ordinary", .run_at_ms = 2 };
+    try testing.expect((try fixture.submit(.{ .enqueue_detached = ordinary })).enqueued);
+    var job: jobs.Job = undefined;
+    try testing.expect(try fixture.claim(1, &job));
+    try testing.expectEqual(1, job.lease.id);
+    try testing.expectEqualStrings("daily", job.kind());
+    try testing.expect(try fixture.claim(2, &job));
     try testing.expectEqualStrings("ordinary", job.kind());
 }
 

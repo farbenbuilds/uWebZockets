@@ -42,6 +42,12 @@ CREATE INDEX uwz_jobs_active_ticks ON uwz_jobs(schedule_name, scheduled_at)
     WHERE state IN ('queued','leased');
 CREATE INDEX uwz_jobs_age ON uwz_jobs(created_at) WHERE state = 'queued';
 
+-- Leases and schedule heads refer to this identity, including its rowid aliases.
+CREATE TRIGGER uwz_job_identity BEFORE UPDATE ON uwz_jobs WHEN NEW.id <> OLD.id
+BEGIN
+    SELECT RAISE(ABORT, 'immutable job id');
+END;
+
 -- A leased head hides all later occurrences. Refresh only the affected
 -- schedule, so a claim never scans historical cursors or blocked jobs.
 CREATE VIEW uwz_active_ticks AS

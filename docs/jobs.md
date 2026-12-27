@@ -229,8 +229,9 @@ dead letters and expired leases. Pool occupancy is local. Queue depth includes
 delayed rows. Oldest age measures time since the oldest queued row was
 created. SQLite maintains `uwz_job_depth` through triggers in the writer's
 transaction. It also indexes the first active job of each schedule. Preserve
-these triggers and indexes when maintaining the queue. For manual imports use
-`INSERT`, `UPDATE` or `ON CONFLICT DO UPDATE`. SQLite's `INSERT OR REPLACE`
+these triggers and indexes when maintaining the queue. Job IDs are immutable.
+For manual imports use `INSERT`, `UPDATE` or `ON CONFLICT DO UPDATE` without
+changing existing IDs or reusing deleted IDs. SQLite's `INSERT OR REPLACE`
 can skip delete triggers and leave the depth or schedule index out of sync.
 The scheduler's `.replace` policy uses explicit updates. PostgreSQL
 counts visible queued rows on each sample, so tune `sample_ms` for the backlog.
