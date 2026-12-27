@@ -1,8 +1,9 @@
-//! Bounded format conformance for S3 request targets and XML. No signer or transport.
+//! Bounded format conformance for S3 request targets, HTTP responses and XML.
 const std = @import("std");
 const assert = std.debug.assert;
 const canonical = @import("../s3/canonical.zig");
 const xml = @import("../s3/xml.zig");
+pub const http_response = @import("s3_response.zig");
 
 pub const canonical_seeds = [_][]const u8{
     "/bucket/a b//c+%?uploads&x=1&x=/",
@@ -17,6 +18,10 @@ pub const xml_seeds = [_][]const u8{
     "<CopyObjectResult><ETag>&quot;copy&quot;</ETag></CopyObjectResult>",
     "<CompleteMultipartUploadResult><ETag>done</ETag></CompleteMultipartUploadResult>",
     "<Error><Code>missing end",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;v=t\r\nab\r\n0\r\nX-T: t\r\n\r\n",
+    "HTTP/1.1 503 Busy\r\nRetry-After: Thu, 01 Jan 1970 00:00:07 GMT\r\n\r\n<Error><Code>SlowDown</Code></Error>",
+    "HTTP/1.1 429 Busy\r\nRetry-After: 9999999999999999999999\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc",
 };
 
 /// Split synthetic raw components before escaping, preserving duplicate names.
@@ -113,6 +118,7 @@ fn check_pairs(fields: []canonical.Query, encoded: []const u8) void {
 
 pub fn check_xml(input: []const u8) void {
     if (input.len > 64 * 1024 + 1) return;
+    http_response.check(input);
     var text: [4096]u8 = undefined;
     check_error(input, &text);
     check_list(input, &text);
