@@ -56,7 +56,7 @@ const Run = struct {
     request: storage.Operation = .{},
     active: ?Request = null,
     sent_ms: u64 = 0,
-    retry_at_ms: u64 = 0,
+    finish_retry_ms: u64 = 0,
     activity: observation.Activity = .{},
 
     fn submit(self: *Run, action: types.Action) void {
@@ -112,7 +112,15 @@ const Run = struct {
                     return;
                 }
                 if (err == error.LeaseLost or err == error.InvalidRow) return self.lose(err);
-                self.retry_at_ms = now +| @min(queue.config.heartbeat_ms, queue.config.poll_ms);
+                // Leave another attempt before lease expiry or forced shutdown.
+                // A pending renewal must never hold back a new settlement.
+                const end = @min(self.slot.expires_ms, queue.drain_deadline_ms);
+                const delay = @min(queue.config.heartbeat_ms, queue.config.poll_ms, (end -| now) / 2);
+                if (request == .renew) {
+                    self.slot.renew_at_ms = now +| delay;
+                } else {
+                    self.finish_retry_ms = now +| delay;
+                }
             },
             else => self.lose(error.InvalidRow),
         }
@@ -132,7 +140,7 @@ const Run = struct {
         const now = queue.scheduler.?.current_time_ms();
         self.slot.advance(now);
         if (self.slot.phase == .free) return self.lose(error.LeaseLost);
-        if (self.active != null or now < self.retry_at_ms) return;
+        if (self.active != null) return;
         if (self.slot.phase == .claimed) {
             self.activity.begin(queue.io, queue.config.diagnostics, .job_execute);
             self.slot.dispatch(.{
@@ -148,6 +156,7 @@ const Run = struct {
                 .renew = .{ .lease = self.slot.job.lease, .lease_ms = queue.config.lease_ms },
             }),
             .settling => {
+                if (now < self.finish_retry_ms) return;
                 const finish = self.slot.settlement(queue.config.retry) catch |err| return self.lose(err);
                 self.submit(.{ .finish = finish });
             },
@@ -176,6 +185,7 @@ pub const Jobs = struct {
     startup_deadline_ms: u64 = 0,
     next_claim_ms: u64 = 0,
     release_at_ms: u64 = 0,
+    drain_deadline_ms: u64 = std.math.maxInt(u64),
 
     pub fn init(backend: storage.Backend, config: Config) types.Error!Jobs {
         try config.validate();
@@ -342,7 +352,7 @@ pub const Jobs = struct {
         for (self.runs[0..self.config.concurrency]) |*run| {
             if (self.state != .running or now < self.next_claim_ms) break;
             if (run.slot.phase != .free or run.active != null) continue;
-            run.retry_at_ms = 0;
+            run.finish_retry_ms = 0;
             run.submit(.{ .claim = .{
                 .owner = self.config.owner,
                 .lease_ms = self.config.lease_ms,
@@ -370,7 +380,11 @@ pub const Jobs = struct {
         // Keep part of the shared grace window for asynchronous lease releases.
         const reserve = @min((deadline_ms -| now) / 2, self.config.release_reserve_ms);
         self.release_at_ms = deadline_ms - reserve;
-        for (self.runs[0..self.config.concurrency]) |*run| run.slot.quiesce(self.release_at_ms);
+        self.drain_deadline_ms = deadline_ms;
+        for (self.runs[0..self.config.concurrency]) |*run| {
+            run.finish_retry_ms = @min(run.finish_retry_ms, self.release_at_ms);
+            run.slot.quiesce(self.release_at_ms);
+        }
         scheduler.schedule_after(&self.poll, 1, on_poll, self);
     }
 

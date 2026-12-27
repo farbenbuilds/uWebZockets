@@ -172,6 +172,57 @@ test "jobs: heartbeat extends an active attempt and lease loss cancels it before
     try testing.expectEqual(1, try app.count("completed"));
 }
 
+fn block_until_busy(app: *Worker) !void {
+    var cursor = try app.db.query(worker.inspect, &.{.{ .value = .{ .text = "leased" } }});
+    defer cursor.deinit();
+    try testing.expectEqual(1, try (try cursor.next()).?.get(i64, 0));
+    while (app.queue.last_error == null) try app.step();
+    try testing.expectEqual(error.Busy, app.queue.last_error.?);
+}
+
+test "jobs: busy heartbeat cannot delay a subsequent completion until expiry" {
+    var handler: Recorder = .{ .mode = .pending };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{
+        .owner = 16,
+        .handlers = &handlers,
+        .lease_ms = 500,
+        .heartbeat_ms = 250,
+        .poll_ms = 250,
+    });
+    defer app.deinit();
+    try app.db.exec(worker.backlog, &.{});
+    while (handler.calls == 0) try app.step();
+    try block_until_busy(&app);
+    const token = handler.tokens[0].?;
+    try token.finish(.completed);
+    try app.drain(1000);
+    try testing.expectEqual(1, try app.count("completed"));
+}
+
+test "jobs: busy settlement retries within the remaining shutdown grace" {
+    var handler: Recorder = .{ .mode = .pending };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{
+        .owner = 17,
+        .handlers = &handlers,
+        .poll_ms = 5_000,
+        .release_reserve_ms = 400,
+    });
+    defer app.deinit();
+    try app.db.exec(worker.backlog, &.{});
+    while (handler.calls == 0) try app.step();
+    const deadline = app.scheduler.current_time_ms() + 800;
+    app.modules.quiesce(deadline);
+    try block_until_busy(&app);
+    while (!app.modules.drained() and app.scheduler.current_time_ms() < deadline) try app.step();
+    try testing.expect(app.modules.drained());
+    try testing.expectEqual(1, handler.cancellations);
+    try testing.expectEqual(0, try app.count("leased"));
+}
+
 const features = @import("module_options");
 const metrics = support.metrics;
 const trace = uz.trace;
