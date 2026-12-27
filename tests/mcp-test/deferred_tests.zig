@@ -273,6 +273,10 @@ test "MCP deferred calls retain independent requests until both delayed echoes f
     try exercise(echo_pair);
 }
 
+test "MCP deferred result within the tool budget but above SSE capacity sends a terminal error" {
+    try exercise(overflow);
+}
+
 test "MCP deferred GET subscription receives tools changed after the initial comment" {
     try exercise(changes);
 }

@@ -282,10 +282,17 @@ pub const Session = struct {
         return self.slot.pool != null and self.slot.generation == self.generation;
     }
 
+    /// Largest encoded record supported by this transport and pool, including
+    /// field names and the terminal blank line. Queue pressure can reduce room.
+    pub fn record_capacity(self: Session) usize {
+        if (!self.is_active() or self.slot.closing) return 0;
+        return self.slot.record_capacity();
+    }
+
     fn send(self: Session, record: Record) !SendResult {
         if (!self.is_active() or self.slot.closing) return error.SseClosed;
         const size = try measure(record);
-        if (!self.slot.record_fits(size.len)) return error.RecordTooLarge;
+        if (size.len > self.slot.record_capacity()) return error.RecordTooLarge;
         if (!self.slot.can_queue(size.len)) return self.slot.on_overflow();
         encode(self.slot.push(size.len), record);
         self.slot.wake();
@@ -371,8 +378,8 @@ pub const Slot = struct {
         return self.queue.len / 2;
     }
 
-    fn record_fits(self: *const Slot, len: usize) bool {
-        return len <= @min(self.record_limit, self.pending_limit, self.capacity() - record_prefix);
+    fn record_capacity(self: *const Slot) usize {
+        return @min(self.record_limit, self.pending_limit, self.capacity() - record_prefix);
     }
 
     fn can_queue(self: *const Slot, len: usize) bool {
@@ -510,7 +517,7 @@ pub const Feed = struct {
     }
 
     fn publish_to(slot: *Slot, encoded: []const u8) SendResult {
-        if (!slot.record_fits(encoded.len) or !slot.can_queue(encoded.len)) return slot.on_overflow();
+        if (encoded.len > slot.record_capacity() or !slot.can_queue(encoded.len)) return slot.on_overflow();
         const session: Session = .{ .slot = slot, .generation = slot.generation };
         @memcpy(slot.push(encoded.len), encoded);
         slot.wake();
@@ -561,7 +568,7 @@ pub const Feed = struct {
         var pending = slot.pending_limit -| slot.pending;
         for (from..self.count) |index| {
             const size = self.entry_at(index).size.len;
-            if (!slot.record_fits(size) or size > pending or size + record_prefix > storage) return error.SseReplayCapacity;
+            if (size > slot.record_capacity() or size > pending or size + record_prefix > storage) return error.SseReplayCapacity;
             storage -= size + record_prefix;
             pending -= size;
         }

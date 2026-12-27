@@ -299,7 +299,10 @@ pub const Call = struct {
         var storage: [transport.max_response_bytes]u8 = undefined;
         const limits = self.owner.config.limits;
         // Account for the SSE prefix and terminal blank line in the event budget.
-        const cap = if (self.stream != null) @min(limits.response_bytes, limits.event_bytes - 8) else limits.response_bytes;
+        const cap = if (self.stream) |stream|
+            @min(limits.response_bytes, stream.record_capacity() -| "data: \n\n".len)
+        else
+            limits.response_bytes;
         const out = storage[0..cap];
         const data = self.encode(out, value) catch blk: {
             status = .internal_error;
