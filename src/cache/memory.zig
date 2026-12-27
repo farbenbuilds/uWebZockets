@@ -1,7 +1,264 @@
 //! Fixed-capacity storage owned by one worker.
+const std = @import("std");
+const blocks = @import("arena.zig");
+const values = @import("values.zig");
+const assert = std.debug.assert;
 
 /// Integers and byte strings occupy distinct key spaces. Put copies the bytes.
 pub const Key = union(enum) {
     integer: u64,
     bytes: []const u8,
+
+    fn data(self: *const Key) []const u8 {
+        return switch (self.*) {
+            .integer => |*number| std.mem.asBytes(number),
+            .bytes => |bytes| bytes,
+        };
+    }
 };
+
+/// Byte values share a slab, defaulting to one block per slot. Records live inline.
+pub const Limits = struct {
+    capacity: usize,
+    max_probes: usize = 16,
+    max_key_bytes: usize = 64,
+    blocks: ?usize = null,
+    block_bytes: usize = 64,
+};
+
+/// Supply a different seed per worker for externally selected keys.
+pub const Config = struct {
+    default_ttl_ms: ?u64 = null,
+    hash_seed: u64 = 0,
+};
+
+/// A positive lifetime starts at insertion or replacement, never on read.
+pub const Ttl = union(enum) {
+    default,
+    forever,
+    after_ms: u64,
+
+    fn resolve(self: Ttl, config: Config) Error!u64 {
+        const lifetime = switch (self) {
+            .default => config.default_ttl_ms orelse return 0,
+            .forever => return 0,
+            .after_ms => |ms| ms,
+        };
+        if (lifetime == 0) return error.InvalidTtl;
+        return lifetime;
+    }
+};
+
+pub const Error = error{ InvalidTtl, KeyTooLarge, ValueTooLarge, BufferTooSmall, Stopped };
+
+/// Probing touches only metadata until a full key comparison is necessary.
+const Slot = struct {
+    hash: u64 = 0,
+    written_ms: u64 = 0,
+    ttl_ms: u64 = 0,
+    key_len: usize = 0,
+    integer: bool = false,
+    active: bool = false,
+    referenced: bool = false,
+
+    fn expired(self: *const Slot, now_ms: u64) bool {
+        return self.ttl_ms != 0 and now_ms -| self.written_ms >= self.ttl_ms;
+    }
+};
+
+/// Remember holes while searching the whole window for a later match.
+const Probe = struct {
+    hash: u64,
+    home: usize,
+    match: ?usize = null,
+    vacant: ?usize = null,
+};
+
+/// Value is a nonempty pointer-free record or []const u8 copied into the slab.
+/// Storage stays inside the caller's instance. Initialize large caches in place.
+pub fn cache(comptime Value: type, comptime limits: Limits) type {
+    if (!values.supported(Value)) @compileError("memory cache values must be pointer-free and nonempty, or []const u8");
+    if (limits.capacity == 0 or limits.max_probes == 0) @compileError("memory cache capacity and probe limit must be positive");
+    const bytes = Value == []const u8;
+    if (!bytes and limits.blocks != null) @compileError("only byte caches use arena blocks");
+    const capacity = limits.capacity;
+    const probes = @min(limits.max_probes, capacity);
+    const key_bytes = @max(@sizeOf(u64), limits.max_key_bytes);
+    const Stored = if (bytes) blocks.Chain else Value;
+    const Arena = if (bytes) blocks.arena(limits.blocks orelse capacity, limits.block_bytes) else void;
+
+    return struct {
+        const Self = @This();
+
+        slots: [capacity]Slot,
+        keys: [capacity][key_bytes]u8,
+        payloads: [capacity]Stored,
+        arena: Arena,
+        config: Config,
+        hand: usize,
+        stopped: bool,
+
+        pub fn init(self: *Self, config: Config) Error!void {
+            _ = try Ttl.resolve(.default, config);
+            @memset(&self.slots, .{});
+            @memset(std.mem.asBytes(&self.keys), 0);
+            @memset(std.mem.asBytes(&self.payloads), 0);
+            if (bytes) self.arena.init();
+            self.config = config;
+            self.hand = 0;
+            self.stopped = false;
+        }
+
+        pub fn deinit(self: *Self) void {
+            self.clear();
+            self.stopped = true;
+        }
+
+        /// All times use the caller's monotonic millisecond clock.
+        pub fn put(self: *Self, key: Key, value: Value, ttl: Ttl, now_ms: u64) Error!void {
+            if (self.stopped) return error.Stopped;
+            const lifetime = try ttl.resolve(self.config);
+            if (bytes and value.len > self.arena.storage.len) return error.ValueTooLarge;
+            const probe = try self.search(&key, now_ms);
+            const index = probe.match orelse probe.vacant orelse self.victim(probe.home, probes, false);
+            if (self.slots[index].active) self.discard(index);
+            if (bytes) {
+                self.make_space(value.len, now_ms);
+                // make_space reserved enough complete blocks, and oversized values
+                // were rejected before touching a live entry.
+                self.payloads[index] = self.arena.store(value) catch unreachable;
+            } else {
+                self.payloads[index] = value;
+            }
+
+            const data = key.data();
+            @memcpy(self.keys[index][0..data.len], data);
+            self.slots[index] = .{
+                .active = true,
+                .hash = probe.hash,
+                .written_ms = now_ms,
+                .ttl_ms = lifetime,
+                .key_len = data.len,
+                .integer = key == .integer,
+            };
+        }
+
+        /// Records return by value. Byte caches additionally take a destination
+        /// before now_ms and return its written prefix. No cache bytes escape.
+        pub const get = if (bytes) get_bytes else get_record;
+
+        fn get_record(self: *Self, key: Key, now_ms: u64) Error!?Value {
+            const index = try self.lookup(&key, now_ms) orelse return null;
+            self.slots[index].referenced = true;
+            return self.payloads[index];
+        }
+
+        fn get_bytes(self: *Self, key: Key, dest: []u8, now_ms: u64) Error!?[]const u8 {
+            const index = try self.lookup(&key, now_ms) orelse return null;
+            const result = try self.arena.read(self.payloads[index], dest);
+            self.slots[index].referenced = true;
+            return result;
+        }
+
+        /// Membership checks expire stale entries without promoting live ones.
+        pub fn contains(self: *Self, key: Key, now_ms: u64) Error!bool {
+            return try self.lookup(&key, now_ms) != null;
+        }
+
+        pub fn remove(self: *Self, key: Key, now_ms: u64) Error!bool {
+            const index = try self.lookup(&key, now_ms) orelse return false;
+            self.discard(index);
+            return true;
+        }
+
+        pub fn clear(self: *Self) void {
+            for (&self.slots, 0..) |*slot, index| {
+                if (slot.active) self.discard(index);
+            }
+            self.hand = 0;
+        }
+
+        fn search(self: *const Self, key: *const Key, now_ms: u64) Error!Probe {
+            const data = key.data();
+            if (key.* == .bytes and data.len > limits.max_key_bytes) return error.KeyTooLarge;
+            const hash = std.hash.Wyhash.hash(self.config.hash_seed, data);
+            const home: usize = @intCast(hash % capacity);
+            var probe = Probe{ .hash = hash, .home = home };
+            for (0..probes) |offset| {
+                const index = (home + offset) % capacity;
+                const slot = &self.slots[index];
+                if (!slot.active or slot.expired(now_ms)) {
+                    if (probe.vacant == null) probe.vacant = index;
+                    if (!slot.active) continue;
+                }
+                if (slot.hash != hash or slot.integer != (key.* == .integer)) continue;
+                if (slot.key_len != data.len) continue;
+                if (!std.mem.eql(u8, self.keys[index][0..data.len], data)) continue;
+                probe.match = index;
+                break;
+            }
+            return probe;
+        }
+
+        fn lookup(self: *Self, key: *const Key, now_ms: u64) Error!?usize {
+            if (self.stopped) return error.Stopped;
+            const index = (try self.search(key, now_ms)).match orelse return null;
+            if (!self.slots[index].expired(now_ms)) return index;
+            self.discard(index);
+            return null;
+        }
+
+        fn discard(self: *Self, index: usize) void {
+            const slot = &self.slots[index];
+            assert(slot.active);
+            std.crypto.secureZero(u8, self.keys[index][0..slot.key_len]);
+            if (bytes) {
+                self.arena.release(self.payloads[index]);
+                self.payloads[index] = .{};
+            } else {
+                std.crypto.secureZero(u8, std.mem.asBytes(&self.payloads[index]));
+            }
+            slot.* = .{};
+        }
+
+        fn make_space(self: *Self, needed: usize, now_ms: u64) void {
+            if (needed <= self.arena.available()) return;
+            // Reclaim expired blocks first. Empty values cannot relieve pressure.
+            for (&self.slots, 0..) |*slot, index| {
+                if (!slot.active or !slot.expired(now_ms)) continue;
+                self.discard(index);
+                if (needed <= self.arena.available()) return;
+            }
+            for (0..capacity) |_| {
+                self.discard(self.victim(0, capacity, true));
+                if (needed <= self.arena.available()) return;
+            }
+            // The request fits even if freeing every nonempty value is necessary.
+            unreachable;
+        }
+
+        /// CLOCK starts at the hand if it is in the probe window, otherwise
+        /// at home. A complete pass clears all reference bits in the window.
+        fn victim(self: *Self, home: usize, count: usize, need_bytes: bool) usize {
+            const distance = (self.hand + capacity - home) % capacity;
+            const start = if (distance < count) distance else 0;
+            var choice: ?usize = null;
+            for (0..count) |offset| {
+                const index = (home + (start + offset) % count) % capacity;
+                const slot = &self.slots[index];
+                if (!slot.active) continue;
+                if (bytes and need_bytes and self.payloads[index].len == 0) continue;
+                if (!slot.referenced) {
+                    choice = index;
+                    break;
+                }
+                slot.referenced = false;
+                if (choice == null) choice = index;
+            }
+            // Either the entire window is occupied or some blocks are in use.
+            const selected = choice.?;
+            self.hand = (selected + 1) % capacity;
+            return selected;
+        }
+    };
+}

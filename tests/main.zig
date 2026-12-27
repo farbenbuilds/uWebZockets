@@ -4,6 +4,7 @@ comptime {
     if (module_options.cache) {
         _ = @import("cache-test/values_tests.zig");
         _ = @import("cache-test/arena_tests.zig");
+        _ = @import("cache-test/memory_tests.zig");
     }
     _ = @import("jobs-test/feature_tests.zig");
     if (module_options.jobs) {
