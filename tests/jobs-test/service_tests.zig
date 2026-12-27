@@ -1,0 +1,236 @@
+const std = @import("std");
+const testing = std.testing;
+const support = @import("test_support");
+const uz = support.public_api;
+const jobs = uz.jobs;
+const worker = @import("worker.zig");
+const Worker = worker.Worker;
+const Capture = worker.Capture;
+
+const Mode = enum { complete, pending, fail_once, fail };
+const Recorder = struct {
+    mode: Mode = .complete,
+    calls: usize = 0,
+    cancellations: usize = 0,
+    last_attempt: u8 = 0,
+    valid_context: bool = false,
+    tokens: [jobs.max_concurrency]?jobs.Completion = @splat(null),
+
+    fn run(context: *anyopaque, job: *const jobs.JobContext) jobs.HandlerError!jobs.Result {
+        const self: *Recorder = @ptrCast(@alignCast(context));
+        self.calls += 1;
+        self.last_attempt = job.attempt;
+        self.valid_context = job.id > 0 and job.attempt <= job.max_attempts and
+            job.deadline_ms > support.jobs_execution.now_ms(job.io) and !job.completion.is_canceled() and
+            std.mem.eql(u8, job.kind, "report") and std.mem.eql(u8, job.payload, "private\x00payload");
+        switch (self.mode) {
+            .pending => {
+                self.tokens[job.index] = job.completion;
+                return .{ .pending = .{ .context = self, .cancel = cancel } };
+            },
+            .fail_once => if (job.attempt == 1) return error.Failed,
+            .fail => return error.Failed,
+            .complete => {},
+        }
+        return .completed;
+    }
+
+    fn cancel(context: *anyopaque) void {
+        const self: *Recorder = @ptrCast(@alignCast(context));
+        self.cancellations += 1;
+    }
+
+    fn binding(self: *Recorder) jobs.Handler {
+        return .{ .kind = "report", .context = self, .run = run };
+    }
+};
+
+const report = jobs.Enqueue{ .kind = "report", .payload = "private\x00payload", .idempotency_key = "private-key" };
+
+test "jobs: worker transaction remains provisional until commit and detached enqueue is explicit" {
+    var handler = Recorder{};
+    var app = Worker{};
+    const handlers = [_]jobs.Handler{handler.binding()};
+    try app.start(.{ .owner = 8, .handlers = &handlers, .poll_ms = 5 });
+    defer app.deinit();
+    try testing.expectError(error.NotReady, worker.enqueue(&app.queue, report));
+    try app.ready();
+    var op = jobs.EnqueueOperation{};
+    var capture = Capture{};
+    const tx = jobs.Transaction{ .sqlite = &app.db };
+    try testing.expectError(error.InvalidTransaction, app.queue.enqueue(&op, tx, report, &capture, Capture.receive));
+    try app.db.exec(worker.begin, &.{});
+    try testing.expectError(error.InvalidTransaction, worker.enqueue(&app.queue, report));
+    try app.queue.enqueue(&op, tx, report, &capture, Capture.receive);
+    try testing.expectEqual(1, capture.calls);
+    try testing.expect(capture.inserted);
+    try app.db.exec(worker.rollback, &.{});
+    try testing.expectEqual(0, try app.count("queued"));
+    try app.db.exec(worker.begin, &.{});
+    try app.queue.enqueue(&op, tx, report, &capture, Capture.receive);
+    try app.db.exec(worker.commit, &.{});
+    try testing.expectEqual(2, capture.calls);
+    try testing.expect(!try worker.enqueue(&app.queue, report));
+    while (try app.count("completed") == 0) try app.step();
+    try testing.expectEqual(1, handler.calls);
+    try testing.expect(handler.valid_context);
+    try app.drain(1_000);
+    try testing.expectError(error.Stopping, worker.enqueue(&app.queue, report));
+}
+
+test "jobs: concurrency caps claims and graceful shutdown allows completion then releases the remaining lease" {
+    var handler: Recorder = .{ .mode = .pending };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{
+        .owner = 9,
+        .handlers = &handlers,
+        .concurrency = 2,
+        .poll_ms = 5,
+        .release_reserve_ms = 50,
+    });
+    defer app.deinit();
+    try app.ready();
+    for (0..3) |_| try testing.expect(try worker.enqueue(&app.queue, .{ .kind = "report" }));
+    while (handler.calls < 2) try app.step();
+    try testing.expectEqual(2, try app.count("leased"));
+    try testing.expectEqual(1, try app.count("queued"));
+    app.modules.quiesce(app.scheduler.current_time_ms() + 100);
+    try testing.expect(!app.modules.drained());
+    try handler.tokens[0].?.finish(.completed);
+    while (!app.modules.drained()) try app.step();
+    try testing.expectEqual(1, try app.count("completed"));
+    try testing.expectEqual(2, try app.count("queued"));
+    try testing.expectEqual(0, try app.count("leased"));
+    try testing.expectEqual(2, handler.calls);
+    try testing.expectEqual(1, handler.cancellations);
+    try testing.expectError(error.StaleCompletion, handler.tokens[1].?.finish(.completed));
+}
+
+test "jobs: execution errors retry up to max attempts and unregistered jobs become dead letters" {
+    var handler: Recorder = .{ .mode = .fail_once };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{ .owner = 12, .handlers = &handlers, .poll_ms = 5, .retry = .{ .initial_ms = 10, .max_ms = 20 } });
+    defer app.deinit();
+    try app.ready();
+    try testing.expect(try worker.enqueue(&app.queue, report));
+    while (try app.count("completed") == 0) try app.step();
+    try testing.expectEqual(2, handler.last_attempt);
+    handler.mode = .fail;
+    try testing.expect(try worker.enqueue(&app.queue, .{ .kind = "report", .max_attempts = 2 }));
+    try testing.expect(try worker.enqueue(&app.queue, .{ .kind = "unregistered" }));
+    while (try app.count("dead") < 2) try app.step();
+    try testing.expectEqual(4, handler.calls);
+    try testing.expectEqual(2, handler.last_attempt);
+}
+
+test "jobs: heartbeat extends an active attempt and lease loss cancels it before redelivery" {
+    var handler: Recorder = .{ .mode = .pending };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{
+        .owner = 10,
+        .handlers = &handlers,
+        .poll_ms = 5,
+        .lease_ms = 250,
+        .heartbeat_ms = 50,
+        .recovery_ms = 20,
+    });
+    defer app.deinit();
+    try app.ready();
+    try testing.expect(try worker.enqueue(&app.queue, report));
+    while (handler.calls == 0) try app.step();
+    const old = handler.tokens[0].?;
+    const expiry = old.slot.expires_ms;
+    while (app.scheduler.current_time_ms() < expiry + 40) try app.step();
+    try testing.expectEqual(1, handler.calls);
+    try testing.expect(old.slot.expires_ms > expiry);
+    try app.db.exec(worker.expire, &.{});
+    while (handler.calls < 2) try app.step();
+    try testing.expectEqual(1, handler.cancellations);
+    try testing.expectEqual(2, handler.last_attempt);
+    try testing.expectError(error.StaleCompletion, old.finish(.completed));
+    try handler.tokens[0].?.finish(.completed);
+    try app.drain(500);
+    try testing.expectEqual(1, try app.count("completed"));
+}
+
+const features = @import("module_options");
+const metrics = support.metrics;
+const trace = uz.trace;
+
+fn entropy(_: ?*anyopaque, bytes: []u8) error{EntropyFailed}!void {
+    @memset(bytes, 0x64);
+}
+
+test "jobs: execution spans contain no kind, payload or key and gauges clear after retries" {
+    if (!features.trace) return;
+    var slots: [4]trace.Slot = @splat(.{});
+    var spans: [5]trace.Span = undefined;
+    var tracer = trace.Worker{
+        .slots = &slots,
+        .queue = .{ .storage = &spans },
+        .entropy = .{ .fill = entropy },
+    };
+    var registry: metrics.Registry = .{};
+    var handler: Recorder = .{ .mode = .fail_once };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{
+        .owner = 33,
+        .handlers = &handlers,
+        .poll_ms = 5,
+        .retry = .{ .initial_ms = 10, .max_ms = 20 },
+        .diagnostics = .{ .metrics = if (features.metrics) &registry else {}, .tracer = &tracer },
+    });
+    defer app.deinit();
+    try app.ready();
+    try testing.expect(try worker.enqueue(&app.queue, report));
+    try testing.expect(!try worker.enqueue(&app.queue, report));
+    while (try app.count("completed") == 0) try app.step();
+    try app.drain(250);
+    try testing.expectEqual(4, trace.pending(&tracer.queue));
+    for ([_]trace.Status{ .ok, .ok, .failed, .ok }, 0..) |status, i| {
+        var span: trace.Span = undefined;
+        try testing.expect(trace.pop(&tracer.queue, &span));
+        try testing.expectEqualStrings(if (i < 2) "job.enqueue" else "job.execute", span.name[0..span.name_len]);
+        try testing.expectEqual(if (i < 2) trace.Kind.producer else trace.Kind.consumer, span.kind);
+        try testing.expectEqual(status, span.status);
+        try testing.expect(span.end_ns >= span.start_ns);
+        try testing.expectEqual(0, span.attribute_count);
+        try testing.expectEqual(0, span.event_count);
+    }
+    if (!features.metrics) return;
+    try testing.expectEqual(1, metrics.get(&registry, .jobs_enqueued));
+    try testing.expectEqual(1, metrics.get(&registry, .jobs_completed));
+    try testing.expectEqual(1, metrics.get(&registry, .jobs_failed));
+    try testing.expectEqual(0, metrics.diagnostics(&registry, .jobs).active);
+    var buffer: [metrics.render_capacity]u8 = undefined;
+    const text = try metrics.render(&registry, .prometheus, null, &buffer);
+    try testing.expect(std.mem.find(u8, text, "uwz_jobs_claimed_total 2\n") != null);
+    try testing.expect(std.mem.find(u8, text, "uwz_jobs_retried_total 1\n") != null);
+    try testing.expect(std.mem.find(u8, text, "private") == null);
+    try testing.expect(std.mem.find(u8, text, "report") == null);
+}
+
+test "jobs: interval schedules run through the worker wheel and stop with the service" {
+    var handler: Recorder = .{};
+    const handlers = [_]jobs.Handler{handler.binding()};
+    const schedules = [_]jobs.Schedule{.{
+        .name = "daily-report",
+        .job = .{ .kind = "report" },
+        .first_run_at_ms = 1,
+        .interval_ms = 3_600_000,
+        .overlap = .skip,
+        .missed = .coalesce,
+    }};
+    var app = Worker{};
+    try app.start(.{ .owner = 15, .handlers = &handlers, .schedules = &schedules, .poll_ms = 5 });
+    defer app.deinit();
+    try app.ready();
+    while (try app.count("completed") == 0) try app.step();
+    try app.drain(500);
+    try testing.expectEqual(1, handler.calls);
+    try testing.expectEqual(0, try app.count("queued"));
+}

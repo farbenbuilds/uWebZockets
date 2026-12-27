@@ -48,3 +48,11 @@ pub const Config = @import("config.zig").Config;
 
 pub const postgres = @import("postgres.zig");
 pub const sqlite = if (@import("module_options").sqlite) @import("sqlite.zig") else struct {};
+
+const service = @import("service.zig");
+pub const Jobs = service.Jobs;
+pub const State = service.State;
+pub const EnqueueOperation = service.EnqueueOperation;
+pub const EnqueueCallback = service.EnqueueCallback;
+pub const Backend = @import("backend.zig").Backend;
+pub const Transaction = @import("backend.zig").Transaction;
