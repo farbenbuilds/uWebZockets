@@ -258,6 +258,26 @@ test "s3: worker streams a large upload and download outside the buffered HTTP l
     try testing.expectEqual(3, buffered.bytes_sent);
 }
 
+test "s3: worker rejects an early acknowledgement of a buffered upload" {
+    // The peer reads only the head. Exceed the send window so the body cannot drain.
+    const bytes = try testing.allocator.alloc(u8, 8 * 1024 * 1024);
+    defer testing.allocator.free(bytes);
+    @memset(bytes, 'x');
+    const put: s3.Put = .{ .object = object, .body = .{ .bytes = bytes } };
+    const early: peer.ExpectedRequest = .{ .line = put_line, .hold_ms = 1000 };
+    for ([_][]const u8{ empty, response("403 Forbidden", "denied") }, 0..) |wire, index| {
+        var harness: Harness = .{};
+        try start(&harness, &.{wire}, .{ .checks = &.{early} });
+        defer stop(&harness);
+        var output: runner.Capture = .{};
+        const result = try runner.run(&harness.worker, .{ .put_object = put }, &output);
+        try testing.expect(result.bytes_sent < bytes.len);
+        try testing.expect(result.outcome == .failure);
+        try testing.expectEqual(if (index == 0) @as(s3.Failure, error.InvalidResponse) else error.AccessDenied, result.outcome.failure);
+        try testing.expectEqual(1, result.attempts);
+    }
+}
+
 test "s3: worker maps errors without forwarding redirects, XML or tokens to the GET sink" {
     const denied = response("403 Forbidden", "<Error><Code>AccessDenied</Code><Message>synthetic-private</Message><RequestId>req-403</RequestId></Error>");
     const conflict = response("409 Conflict", "<Error><Code>BucketAlreadyExists</Code></Error>");

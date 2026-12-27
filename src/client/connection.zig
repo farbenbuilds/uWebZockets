@@ -550,6 +550,7 @@ pub const ClientConnection = struct {
 
     /// Drains BoringSSL ciphertext into the socket staging buffer.
     fn flush_tls_out(self: *ClientConnection) bool {
+        if (self.parser.head_parsed() and self.parser.status >= 300) return true;
         const network_bio = self.session.network_bio orelse {
             self.fail(.tls, "TLS session unavailable");
             return false;
@@ -608,6 +609,7 @@ pub const ClientConnection = struct {
             const read_bytes = c.SSL_read(ssl, &plain_buffer, plain_buffer.len);
             if (read_bytes > 0) {
                 self.consume_response(plain_buffer[0..@intCast(read_bytes)]);
+                if (self.outcome == .response) return;
                 continue;
             }
 
@@ -623,6 +625,28 @@ pub const ClientConnection = struct {
         _ = self.flush_tls_out();
     }
 
+    /// A reply can race the last socket write. Bytes still in the BIO or in
+    /// producer staging cannot have reached the peer.
+    fn request_submitted(self: *const ClientConnection) bool {
+        const length = if (self.request.source) |source| source.length else self.request.body.len;
+        const remaining = length - self.body_sent;
+        const head = self.request_head_len - self.head_sent;
+        const in_flight = if (self.write_active) self.write_requested_len else 0;
+        if (self.session.network_bio) |bio| {
+            return head == 0 and remaining == 0 and c.BIO_ctrl_pending(bio) == 0 and
+                self.tls_out_len - self.tls_out_sent == in_flight;
+        }
+        if (head != 0) return remaining == 0 and head == in_flight;
+        return remaining == in_flight;
+    }
+
+    fn complete_response(self: *ClientConnection, view: types.ResponseView) void {
+        self.outcome = .{ .response = view };
+        // A partial final write must turn an early 2xx into a protocol failure.
+        if (view.status < 300 and self.write_active) return;
+        self.teardown();
+    }
+
     /// Appends plaintext and advances the response parser.
     fn consume_response(self: *ClientConnection, data: []const u8) void {
         if (self.phase == .teardown) return;
@@ -632,17 +656,14 @@ pub const ClientConnection = struct {
         @memcpy(self.response_buffer[self.raw_len..][0..take], data[0..take]);
         self.raw_len += take;
 
+        const had_head = self.parser.head_parsed();
         const progress = self.parser.consume(&self.response_buffer, self.raw_len);
-        if (self.phase == .sending and self.parser.head_parsed()) {
-            if (self.request.source) |source| {
-                // A read may race the final write completion. Unproduced bytes cannot be in flight.
-                const remaining = source.length - self.body_sent;
-                if (self.parser.status < 300 and remaining > self.source_staged.len) {
-                    self.fail(.protocol, "response acknowledged an incomplete request body");
-                    return;
-                }
-                self.phase = .receiving;
+        if (!had_head and self.parser.head_parsed()) {
+            if (self.parser.status < 300 and !self.request_submitted()) {
+                self.fail(.protocol, "response acknowledged an incomplete request body");
+                return;
             }
+            self.phase = .receiving;
         }
         if (self.options.sink) |sink| {
             const bytes = self.parser.take_streamed(&self.response_buffer);
@@ -664,10 +685,7 @@ pub const ClientConnection = struct {
                 }
                 self.fail(.protocol, "response head exceeded the client bound");
             },
-            .complete => |view| {
-                self.outcome = .{ .response = view };
-                self.teardown();
-            },
+            .complete => |view| self.complete_response(view),
             .failed => |failure| self.fail_parse(failure),
         }
     }
@@ -687,10 +705,7 @@ pub const ClientConnection = struct {
             return;
         }
         switch (self.parser.finish_eof(&self.response_buffer, self.raw_len)) {
-            .complete => |view| {
-                self.outcome = .{ .response = view };
-                self.teardown();
-            },
+            .complete => |view| self.complete_response(view),
             .failed => |failure| self.fail_parse(failure),
             .need_more => self.fail_parse(.malformed),
         }
@@ -776,7 +791,7 @@ pub const ClientConnection = struct {
             self.consume_response(data);
         }
 
-        if (self.phase == .teardown) return .disarm;
+        if (self.phase == .teardown or self.outcome == .response) return .disarm;
         self.read_active = true;
         return .rearm;
     }
@@ -817,7 +832,16 @@ pub const ClientConnection = struct {
         } else {
             self.advance_plaintext(written);
         }
+        const partial = written != self.write_requested_len;
         self.write_requested_len = 0;
+        if (self.parser.head_parsed()) {
+            if (self.parser.status < 300 and partial) {
+                self.fail(.protocol, "response acknowledged a partial write");
+                return .disarm;
+            }
+            if (self.outcome == .response) self.teardown();
+            return .disarm;
+        }
         self.pump();
         return .disarm;
     }
