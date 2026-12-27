@@ -3701,8 +3701,6 @@ fn on_accept_complete(
         return .disarm;
     };
 
-    server.accept_fail_streak = 0;
-
     if (server.closing) {
         // AcceptEx can win cancellation and transfer a live socket.
         close_unregistered_socket(accepted_socket);
@@ -3710,8 +3708,26 @@ fn on_accept_complete(
         return .disarm;
     }
 
-    request_quickack(xev.tcp_fd(accepted_socket));
-    set_nodelay(xev.tcp_fd(accepted_socket));
+    const fd = xev.tcp_fd(accepted_socket);
+    if (builtin.os.tag == .windows) {
+        // AcceptEx sockets need the listener context before getpeername can read the peer.
+        const listener = @intFromPtr(xev.tcp_fd(server.listener));
+        const status = winsock_setsockopt(
+            @intFromPtr(fd),
+            std.os.windows.ws2_32.SOL.SOCKET,
+            std.os.windows.ws2_32.SO.UPDATE_ACCEPT_CONTEXT,
+            @ptrCast(&listener),
+            @sizeOf(usize),
+        );
+        if (status != 0) {
+            close_unregistered_socket(accepted_socket);
+            return accept_failed(server, loop, error.SocketOptionFailed);
+        }
+    }
+
+    server.accept_fail_streak = 0;
+    request_quickack(fd);
+    set_nodelay(fd);
     server.on_connection(accepted_socket, server.user_data);
     if (builtin.os.tag == .windows and server.closing) return .disarm;
     return .rearm;
