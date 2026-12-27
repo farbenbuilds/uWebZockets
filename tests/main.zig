@@ -7,6 +7,7 @@ comptime {
         _ = @import("jobs-test/execution_tests.zig");
         _ = @import("jobs-test/metrics_tests.zig");
         _ = @import("jobs-test/config_tests.zig");
+        _ = @import("jobs-test/postgres_tests.zig");
         if (module_options.sqlite) {
             _ = @import("jobs-test/sqlite_tests.zig");
         }
