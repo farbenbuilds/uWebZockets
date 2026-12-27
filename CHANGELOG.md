@@ -3,6 +3,33 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.13.0] - Unreleased
+
+### Added
+
+- `zig build module-examples` installs the recipes enabled by your native
+  build flags without starting servers or contacting external services.
+  See the [module matrix](docs/modules.md) for dependencies and run commands.
+- `jobs_postgres_transaction` shows how an order and its receipt job roll
+  back together on a duplicate. A second order commits with its receipt.
+- `cache_idempotency` uses a unique SQLite reservation and a bounded
+  worker cache. It detects conflicting payloads even after eviction.
+- The observability example serves a worker snapshot at `/dashboard`,
+  with request, cache and trace counters and a link to `/metrics`.
+
+### Changed
+
+- The downstream consumer exercises the native application modules, Proto
+  and gRPC in one executable. Release checks compare that build with a
+  disabled consumer and compare both libraries' C exports.
+- The HTTPS authentication example drains on shutdown signals.
+
+### Security
+
+- Loopback checks exercise JWT login, session cookies, CSRF enforcement
+  and logout over verified TLS. The dashboard renders only unsigned counts
+  and disables caching. No new module entry points enter the C ABI.
+
 ## [2.12.0] - Unreleased
 
 ### Added
