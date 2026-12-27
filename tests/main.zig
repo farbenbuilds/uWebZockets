@@ -4,6 +4,7 @@ comptime {
     if (module_options.cache) {
         _ = @import("cache-test/values_tests.zig");
         _ = @import("cache-test/arena_tests.zig");
+        _ = @import("cache-test/diagnostics_tests.zig");
         _ = @import("cache-test/model_tests.zig");
         _ = @import("cache-test/lifecycle_tests.zig");
         _ = @import("cache-test/accounting_tests.zig");
