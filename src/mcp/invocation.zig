@@ -326,6 +326,8 @@ pub const Call = struct {
             @min(limits.response_bytes, stream.record_capacity() -| "data: \n\n".len)
         else
             limits.response_bytes;
+        // Only a closed or retired stream can lose its minimum event budget.
+        if (cap == 0) return self.finish(.dropped, failure);
         const out = storage[0..cap];
         const data = self.encode(out, value) catch |err| blk: {
             status = .internal_error;

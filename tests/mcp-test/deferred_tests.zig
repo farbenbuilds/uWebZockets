@@ -25,6 +25,25 @@ const Worker = struct {
     server: mcp.Server = .{ .config = .{ .auth = .{ .unauthenticated_loopback_development = true } } },
     first: ?Echo = null,
     failure: ?anyerror = null,
+    dropped: bool = false,
+    cause: ?mcp.Failure = null,
+
+    fn audit(ctx: ?*anyopaque, entry: mcp.Audit) void {
+        const worker: *Worker = @ptrCast(@alignCast(ctx.?));
+        worker.dropped = entry.status == .dropped;
+        worker.cause = entry.failure;
+    }
+
+    fn complete_closed(worker: *Worker, token: api.AsyncResponse, failed: bool) !void {
+        worker.first = null;
+        worker.dropped = false;
+        // Finish before the timer wheel can observe the retired SSE handle.
+        worker.app.sse_pool.drain();
+        try token.complete(if (failed) "500 Internal Server Error" else "200 OK", "ok");
+        try expect(worker.dropped);
+        const expected: ?mcp.Failure = if (failed) error.HandlerStatus else null;
+        try std.testing.expectEqual(expected, worker.cause);
+    }
 
     fn run(worker: *Worker) void {
         worker.app.run() catch |err| {
@@ -90,7 +109,15 @@ const Worker = struct {
     fn park(ctx: *anyopaque, req: *api.Request, res: *api.Response) void {
         const worker: *Worker = @ptrCast(@alignCast(ctx));
         const first = worker.first orelse return res.end_best_effort("409 Conflict", "");
-        if (std.mem.eql(u8, req.get_param("mode").?, "complete")) {
+        const mode = req.get_param("mode").?;
+        const failed = std.mem.eql(u8, mode, "failed");
+        if (failed or std.mem.eql(u8, mode, "close")) {
+            worker.complete_closed(first.token, failed) catch |err| {
+                worker.failure = err;
+            };
+            return res.end_best_effort("200 OK", "");
+        }
+        if (std.mem.eql(u8, mode, "complete")) {
             worker.first = null;
             first.token.sleep_complete(1, "200 OK", "", first.value) catch |err| {
                 worker.failure = err;
@@ -127,6 +154,8 @@ fn exercise(comptime scenario: fn (u16) anyerror!void, comptime queue_bytes: usi
     });
     defer app.deinit();
     var worker = Worker{ .app = &app };
+    worker.server.config.context = &worker;
+    worker.server.config.audit = Worker.audit;
     _ = try app.get_async_context("/echo/:id", &worker, Worker.echo);
     _ = try app.describe(.get, "/echo/:id", &.{
         .operation_id = "echo",
@@ -293,23 +322,41 @@ fn overflow(port: u16) !void {
     ++ "\n\n", true);
 }
 
+fn parked_echo(client: loopback.Handle, sid: *const SessionId, control: loopback.Handle, comptime mode: []const u8) !void {
+    var storage: [512]u8 = undefined;
+    try send(client, sid,
+        \\{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"id":"alpha"}}}
+    );
+    _ = try receive(client, "200 OK", &storage);
+    try socket.write_socket_request(std.testing.io, control, "GET /park/" ++ mode ++ " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    _ = try receive(control, "200 OK", &storage);
+}
+
 fn park_from_http(port: u16) !void {
     const client = try connect(port);
     defer loopback.close(client);
     const sid = try initialize(client, true);
     const control = try connect(port);
     defer loopback.close(control);
-    var storage: [512]u8 = undefined;
     inline for (.{ "resume", "complete" }) |mode| {
-        try send(client, &sid,
-            \\{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"id":"alpha"}}}
-        );
-        _ = try receive(client, "200 OK", &storage);
-        try socket.write_socket_request(std.testing.io, control, "GET /park/" ++ mode ++ " HTTP/1.1\r\nHost: localhost\r\n\r\n");
-        _ = try receive(control, "200 OK", &storage);
+        try parked_echo(client, &sid, control, mode);
         try expect_event(client, "data: " ++
             \\{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"alpha"}],"structuredContent":{"text":"alpha"}},"id":11}
         ++ "\n\n", true);
+    }
+}
+
+fn closed_from_http(port: u16) !void {
+    const client = try connect(port);
+    defer loopback.close(client);
+    const sid = try initialize(client, true);
+    const control = try connect(port);
+    defer loopback.close(control);
+    var storage: [5]u8 = undefined;
+    inline for (.{ "close", "failed" }) |mode| {
+        try parked_echo(client, &sid, control, mode);
+        try read_exact(client, &storage);
+        try strings("0\r\n\r\n", &storage);
     }
 }
 
@@ -347,6 +394,10 @@ test "MCP deferred calls retain independent requests until both delayed echoes f
 
 test "MCP deferred tokens parked by a later HTTP callback pull the alarm forward" {
     try exercise(park_from_http, pending_bytes);
+}
+
+test "MCP deferred completion after stream closure preserves the actual audit cause" {
+    try exercise(closed_from_http, pending_bytes);
 }
 
 test "MCP deferred result within the tool budget but above SSE capacity sends a terminal error" {
