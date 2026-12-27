@@ -271,3 +271,26 @@ test "jobs: a timer driver failure cancels the pending handler and detaches the 
     try testing.expectError(error.StaleCompletion, handler.tokens[0].?.finish(.completed));
     try testing.expectEqual(1, try app.count("leased"));
 }
+
+test "jobs: sqlite service rejects a transaction borrowed from another connection" {
+    var handler = Recorder{};
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{ .owner = 36, .handlers = &handlers });
+    defer app.deinit();
+    try app.ready();
+    var other = Worker{};
+    try other.start(.{ .owner = 37, .handlers = &handlers });
+    defer other.deinit();
+    try other.ready();
+    try app.db.exec(worker.begin, &.{});
+    try other.db.exec(worker.begin, &.{});
+    var op = jobs.EnqueueOperation{};
+    var result = Capture{};
+    try testing.expectError(error.InvalidTransaction, app.queue.enqueue(&op, .{ .sqlite = &other.db }, report, &result, Capture.receive));
+    try app.db.exec(worker.commit, &.{});
+    try other.db.exec(worker.commit, &.{});
+    try testing.expectEqual(0, result.calls);
+    try testing.expectEqual(0, try app.count("queued"));
+    try testing.expectEqual(0, try other.count("queued"));
+}
