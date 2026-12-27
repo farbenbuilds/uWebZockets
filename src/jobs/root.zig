@@ -43,3 +43,5 @@ pub const Resolution = execution.Resolution;
 pub const Pending = execution.Pending;
 pub const CancelCallback = execution.CancelCallback;
 pub const Result = execution.Result;
+
+pub const Config = @import("config.zig").Config;
