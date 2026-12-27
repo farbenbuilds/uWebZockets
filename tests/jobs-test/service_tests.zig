@@ -252,3 +252,22 @@ test "jobs: reject a scheduler bound to a different worker before registering an
     try testing.expectError(error.InvalidConfiguration, hooks.start(hooks.context, &worker_context));
     try testing.expect(second.poll.owner == null and second.watcher.owner == null);
 }
+
+test "jobs: a timer driver failure cancels the pending handler and detaches the wheel immediately" {
+    var handler: Recorder = .{ .mode = .pending };
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{ .owner = 35, .handlers = &handlers, .poll_ms = 5 });
+    defer app.deinit();
+    try app.ready();
+    try testing.expect(try worker.enqueue(&app.queue, report));
+    while (handler.calls == 0) try app.step();
+    app.scheduler.record_tick_error(error.Unexpected);
+    try testing.expectEqual(1, handler.cancellations);
+    try testing.expectEqual(.failed, app.queue.state);
+    try testing.expectEqual(error.Unexpected, app.modules.check_failure().?.err);
+    try testing.expectEqual(null, app.queue.poll.owner);
+    try testing.expectEqual(null, app.queue.watcher.owner);
+    try testing.expectError(error.StaleCompletion, handler.tokens[0].?.finish(.completed));
+    try testing.expectEqual(1, try app.count("leased"));
+}

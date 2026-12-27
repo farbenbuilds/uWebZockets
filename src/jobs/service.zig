@@ -271,6 +271,7 @@ pub const Jobs = struct {
     fn driver_failed(context: *anyopaque) void {
         const self: *Jobs = @ptrCast(@alignCast(context));
         self.fail(error.Unexpected);
+        _ = self.scheduler.?.cancel(&self.poll);
         self.cancel_work();
     }
 
