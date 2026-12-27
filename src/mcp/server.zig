@@ -339,8 +339,13 @@ pub const Server = struct {
             return reply.json(res, body);
         }
         if (msg.method != .tools_call) return reply.failure(res, msg.id, -32601, "Method not found");
-        pending.reap(now);
-        if (pending.active) return reply.failure(res, msg.id, -32000, "Tool call already in progress");
+        if (pending.active) {
+            // Closing the old stream may dispatch a buffered DELETE and reuse the slot.
+            pending.reap(now);
+            if (!self.running) return reply.empty(res, "503 Service Unavailable");
+            if (!sessions.current(&self.table, key) or slot.retiring) return reply.empty(res, "404 Not Found");
+            if (pending.active) return reply.failure(res, msg.id, -32000, "Tool call already in progress");
+        }
         for (self.catalog.items(), 0..) |*tool, index| {
             if (!std.mem.eql(u8, msg.name, tool.name())) continue;
             if (!self.config.permits(identity, tool)) break;

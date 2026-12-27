@@ -465,7 +465,45 @@ const CloseProbe = struct {
     fn occupancy(_: *anyopaque, _: u32) usize {
         return 0;
     }
+
+    fn delete_on_close(ctx: *anyopaque, _: u32) void {
+        const self: *CloseProbe = @ptrCast(@alignCast(ctx));
+        const f = self.fixture;
+        if (f.server.channels[0].pending.active or self.woke) return;
+        self.woke = true;
+        f.send(.delete, "") catch return;
+        self.admitted = std.mem.eql(u8, "204 No Content", f.reply.status);
+    }
 };
+
+test "MCP server rechecks session ownership after a timeout wakes a buffered DELETE" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.ready();
+    try f.send(.post, call);
+    var probe = CloseProbe{ .fixture = &f };
+    var pool = try support.sse.Pool.init(std.testing.allocator, 1, 2048);
+    defer pool.deinit(std.testing.allocator);
+    const sub = try pool.acquire(.{});
+    defer sub.slot.release();
+    sub.slot.binding = .{
+        .context = &probe,
+        .wake = CloseProbe.delete_on_close,
+        .abort = CloseProbe.delete_on_close,
+        .occupancy = CloseProbe.occupancy,
+    };
+    // Place the prior call exactly at its deadline, ahead of the wheel tick.
+    const pending = &f.server.channels[0].pending;
+    pending.active = true;
+    pending.deadline_ms = 0;
+    pending.stream = sub;
+    try f.send(.post, call);
+    try expect(probe.woke and probe.admitted);
+    try equal(1, f.calls);
+    try strings("404 Not Found", f.reply.status);
+    try expect(!pending.active);
+}
 
 test "MCP server retires a session before its GET close wakes a buffered request" {
     var f: Fixture = .{};
