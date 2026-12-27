@@ -1,6 +1,7 @@
 const std = @import("std");
 const request_module = @import("../http/request.zig");
 const Request = request_module.Request;
+const AbortSignal = @import("../http/abort.zig").AbortSignal;
 const Response = @import("../http/response.zig").Response;
 const AsyncResponse = @import("../http/response.zig").AsyncResponse;
 const WebSocket = @import("../ws/socket.zig").WebSocket;
@@ -947,9 +948,12 @@ pub const Router = struct {
         request: *Request,
         response: *Response,
     ) MiddlewareResult {
+        // A callback can quiesce the worker and retire the synthetic request.
+        const signal: ?AbortSignal = if (mcp_enabled and request.mcp != null) request.mcp.?.signal else null;
         for (self.middleware[0..self.middleware_count]) |entry| {
             const result = entry.callback(entry.context, request, response);
             if (result == .stop or response.is_started()) return .stop;
+            if (signal) |pending| if (pending.aborted()) return .stop;
         }
         return .continue_dispatch;
     }

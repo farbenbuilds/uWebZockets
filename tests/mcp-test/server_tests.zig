@@ -663,8 +663,11 @@ test "MCP server shutdown during middleware cancels the pending handler" {
     var f: Fixture = .{ .stop_in_middleware = true };
     try f.init();
     defer f.deinit();
+    // A second callback must never see the first one's retired request.
+    _ = try f.app.use(&f, Fixture.policy);
     try f.ready();
     try f.send(.post, call);
+    try equal(1, f.middleware_calls);
     try equal(0, f.calls);
     try strings("503 Service Unavailable", f.reply.status);
 }
