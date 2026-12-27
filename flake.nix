@@ -168,9 +168,10 @@
         devShells =
           {
             default = mkDevShell pkgs nativeTarget [];
-            # Independent scrape validation only. Zig consumers need no Python.
+            # Loopback and scrape validation only. Zig consumers need no Python.
             observability = mkDevShell pkgs nativeTarget [
               (pkgs.python3.withPackages (ps: [ps.prometheus-client]))
+              pkgs.openssl
             ];
           }
           // lib.optionalAttrs isLinux {

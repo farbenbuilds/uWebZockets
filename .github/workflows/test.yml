@@ -224,6 +224,9 @@ jobs:
       - name: Compile a clean standalone Protobuf consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
 
+      - name: Check the module matrix, runnable recipes and C exports
+        run: nix develop "path:.#observability" -c sh scripts/check_module_matrix.sh -j4
+
   fuzz:
     name: Fuzz smoke
     runs-on: ubuntu-24.04

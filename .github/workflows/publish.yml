@@ -253,6 +253,10 @@ jobs:
           nix develop "path:." -c sh scripts/check_cache_feature_gates.sh
           nix develop "path:." -c sh scripts/check_package_paths.sh -Dcache=true
 
+      - name: Check the module matrix, runnable recipes and C exports
+        if: needs.metadata.outputs.release == 'true'
+        run: nix develop "path:.#observability" -c sh scripts/check_module_matrix.sh -j4
+
   release:
     name: Create GitHub release
     needs:

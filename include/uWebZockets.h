@@ -29,8 +29,8 @@ typedef struct uwz_async_response uwz_async_response;
 
 /*
  * This header exposes the high-level fixed-capacity server ABI. Compile-time
- * Zig configuration and low-level protocol-helper modules have no C entry
- * points in ABI version 1.0.
+ * Zig configuration, optional application modules and low-level protocol
+ * helpers have no C entry points in ABI version 1.0.
  */
 
 typedef struct uwz_slice {
