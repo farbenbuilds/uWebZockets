@@ -484,6 +484,35 @@ test "MCP server retires a session before its GET close wakes a buffered request
     try expect(!probe.admitted);
 }
 
+test "MCP server disconnects a slow GET subscriber without retiring its session" {
+    var registry: support.metrics.Registry = .{};
+    const worker = support.observe_http.Worker{ .io = std.testing.io, .registry = &registry };
+    var f: Fixture = .{ .observation = &worker };
+    try f.init();
+    defer f.deinit();
+    try f.ready();
+    // The transport takes no bytes. A single event fits, but two cannot queue.
+    var pool = try support.sse.Pool.init(std.testing.allocator, 1, 112);
+    defer pool.deinit(std.testing.allocator);
+    const sub = try pool.acquire(.{ .overflow = .disconnect });
+    defer sub.slot.release();
+    f.server.channels[0].listener = sub;
+    f.server.notify_tools_changed();
+    try expect(sub.slot.pending != 0);
+    try expect(!sub.slot.closing);
+    const first = sub.slot.pending;
+    f.server.notify_tools_changed();
+    try expect(sub.slot.closing);
+    try expect(f.server.channels[0].listener == null);
+    f.server.notify_tools_changed();
+    try equal(first, sub.slot.pending);
+    if (@import("module_options").metrics) {
+        try equal(1, registry.mcp[@backingInt(support.metrics.McpEvent.dropped)]);
+    }
+    try f.send(.post, list);
+    try strings("200 OK", f.reply.status);
+}
+
 fn positional(rpc: *support.json_rpc.Call) support.json_rpc.HandlerError!void {
     const raw = rpc.params orelse return error.InvalidParams;
     if (!std.mem.eql(u8, raw, "[1,2]")) return error.InvalidParams;
