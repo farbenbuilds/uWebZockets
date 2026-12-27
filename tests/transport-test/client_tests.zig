@@ -1902,6 +1902,9 @@ test "client IOCP deadline wins before queued connect and slot reuse" {
     while (slot.connect_active) try loop.run(.once);
     const sending = slot.phase == .sending and slot.read_active and slot.write_active and
         slot.timer_active and !slot.timer_cancel_active;
+    // Make the one-millisecond timer due before IOCP can dispatch the write.
+    try xev.submit(loop);
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake);
     while (slot.active and slot.phase != .teardown) try loop.run(.once);
     const timed_out = slot.phase == .teardown and !slot.timer_active and !slot.timer_cancel_active and
         slot.read_active and slot.read_cancel_active;
