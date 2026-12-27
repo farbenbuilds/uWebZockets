@@ -1,0 +1,345 @@
+//! One in-flight invocation per session. The transport owns the event stream.
+//! Only copied IDs, abort state and the existing async token survive dispatch.
+const std = @import("std");
+const Request = @import("../http/request.zig").Request;
+const Response = @import("../http/response.zig").Response;
+const deferred = @import("../http/async_response.zig");
+const abort = @import("../http/abort.zig");
+const sse = @import("../http/sse.zig");
+const radix = @import("../router/radix.zig");
+const observer = @import("../observability/http.zig");
+const Server = @import("server.zig").Server;
+const security = @import("security.zig");
+const sessions = @import("sessions.zig");
+const Tool = @import("registry.zig").Tool;
+const context = @import("context.zig");
+const capture = @import("capture.zig");
+const reply = @import("reply.zig");
+const results = @import("results.zig");
+const wire = @import("wire.zig");
+const transport = @import("transport.zig");
+const observation = @import("observation.zig");
+const log = std.log.scoped(.mcp);
+
+pub const Outcome = enum { ok, rejected, internal_error, cancelled, timeout, dropped };
+
+/// The numeric request ID is worker-assigned. Client-selected IDs can be secrets.
+pub const Audit = struct {
+    tool: []const u8,
+    principal: []const u8,
+    request_id: u64,
+    duration_ms: u64,
+    status: Outcome,
+};
+
+const Id = struct {
+    bytes: [wire.max_id_bytes]u8 = undefined,
+    len: usize = 0,
+
+    fn set(self: *Id, value: []const u8) void {
+        std.debug.assert(value.len <= self.bytes.len);
+        @memcpy(self.bytes[0..value.len], value);
+        self.len = value.len;
+    }
+
+    fn get(self: *const Id) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+const Resume = *const fn (*anyopaque) void;
+const Callback = struct { context: *anyopaque, resume_fn: Resume };
+const Payload = struct {
+    token: deferred.AsyncResponse,
+    status: []const u8,
+    headers: []const u8,
+    body: []const u8,
+};
+const Wake = union(enum) { callback: Callback, payload: Payload };
+
+pub const Call = struct {
+    owner: *Server = undefined,
+    key: sessions.Handle = undefined,
+    tool: *const Tool = undefined,
+    worker: ?*const observer.Worker = null,
+    child: observation.Child = .{},
+    controller: abort.AbortController = .{},
+    token: deferred.AsyncResponseState = .{},
+    stream: ?sse.Session = null,
+    id: Id = .{},
+    canonical: Id = .{},
+    progress_token: Id = .{},
+    last_progress: ?u32 = null,
+    total: ?u32 = null,
+    serial: u64 = 0,
+    start_ms: u64 = 0,
+    deadline_ms: u64 = 0,
+    wake_ms: u64 = 0,
+    wake: ?Wake = null,
+    active: bool = false,
+
+    pub fn run(
+        self: *Call,
+        server: *Server,
+        key: sessions.Handle,
+        outer: *const Request,
+        res: *Response,
+        user: security.Identity,
+        tool: *const Tool,
+        msg: wire.Message,
+        now: u64,
+    ) void {
+        std.debug.assert(!self.active);
+        self.controller.reset();
+        self.owner = server;
+        self.key = key;
+        self.tool = tool;
+        self.worker = outer.observation.worker;
+        self.child = observation.begin(outer, tool.name());
+        observation.record(self.worker, .call);
+        self.id.set(msg.id.?);
+        self.canonical.set(msg.request_id.?);
+        self.progress_token.set(msg.progress_token orelse "");
+        self.serial = server.serial;
+        self.start_ms = now;
+        const slot = &server.table.slots[key.index];
+        self.deadline_ms = @min(now +| server.config.timeout_ms, slot.expires_ms);
+        self.active = true;
+        if (msg.arguments.len > server.config.limits.argument_bytes) return self.invalid(res);
+        const body = tool.arguments(msg.arguments) catch return self.invalid(res);
+        var envelope: [transport.max_request_bytes]u8 = undefined;
+        const procedure = tool.metadata.mcp.?.procedure;
+        const payload = if (procedure) |method|
+            wire.rpc_request(&envelope, method, msg.arguments) catch return self.invalid(res)
+        else
+            body;
+        var scratch: transport.Synthetic = undefined;
+        const req = scratch.prepare(outer, tool.method, tool.path, msg.arguments, payload) catch return self.invalid(res);
+        const router = server.router.?;
+        const route = router.match_explicit_request(req, tool.method) orelse return self.invalid(res);
+        if (!std.mem.eql(u8, tool.path, route.template)) return self.invalid(res);
+        const handler = route.handler orelse return self.invalid(res);
+        if (tool.destructive()) {
+            const confirm = server.config.confirm orelse return self.denied(res);
+            if (!confirm(server.config.context, user, outer, tool.name(), msg.arguments)) return self.denied(res);
+        }
+        var meta: context.McpContext = .{
+            .principal = user.principal,
+            .session_id = &slot.id,
+            .request_id = msg.id.?,
+            .audit_id = self.serial,
+            .deadline_ms = self.deadline_ms,
+            .tool_name = tool.name(),
+            .signal = self.controller.signal(),
+            .span = self.child.span,
+        };
+        req.mcp = &meta;
+        req.observation.worker = self.worker;
+        req.observation.protocol = outer.observation.protocol;
+        req.observation.span = self.child.span;
+        var sink = capture.Capture{ .limit = server.config.limits.result_bytes, .progress = null };
+        var response = sink.response();
+        if (router.run_middleware(req, &response) == .stop) {
+            return self.respond(res, if (sink.code >= 400) sink.result(tool) else .{ .defined_error = "Access denied" });
+        }
+        if (handler == .asynchronous or handler == .contextual_async or msg.progress_token != null) {
+            self.stream = reply.stream(outer, res, server.config.limits) orelse return self.finish(.dropped);
+            if (msg.progress_token != null) {
+                meta.progress = .{ .owner = self, .generation = self.serial, .publish = publish };
+                sink.progress = meta.progress;
+            }
+        }
+        switch (handler) {
+            .synchronous => |callback| callback(req, &response),
+            .contextual => |entry| entry.callback(entry.context, req, &response),
+            .asynchronous => |callback| return callback(req, self.arm()),
+            .contextual_async => |entry| return entry.callback(entry.context, req, self.arm()),
+            .streaming => return self.invalid(res),
+        }
+        if (self.active) self.respond(res, sink.result(tool));
+    }
+
+    fn arm(self: *Call) deferred.AsyncResponse {
+        return self.token.arm(.{
+            .context = self,
+            .complete_fn = complete,
+            .wake_fn = after_completion,
+            .sleep_fn = sleep,
+            .sleep_complete_fn = sleep_complete,
+        });
+    }
+
+    fn sleep(ctx: *anyopaque, ms: u64, user: *anyopaque, resume_fn: Resume) void {
+        const self: *Call = @ptrCast(@alignCast(ctx));
+        self.wake_ms = self.owner.scheduler.?.current_time_ms() +| @max(ms, 1);
+        self.wake = .{ .callback = .{ .context = user, .resume_fn = resume_fn } };
+    }
+
+    fn sleep_complete(
+        ctx: *anyopaque,
+        ms: u64,
+        token: deferred.AsyncResponse,
+        status: []const u8,
+        headers: []const u8,
+        body: []const u8,
+    ) void {
+        const self: *Call = @ptrCast(@alignCast(ctx));
+        self.wake_ms = self.owner.scheduler.?.current_time_ms() +| @max(ms, 1);
+        // The ordinary AsyncResponse contract requires these slices to outlive the delay.
+        self.wake = .{ .payload = .{ .token = token, .status = status, .headers = headers, .body = body } };
+    }
+
+    fn complete(ctx: *anyopaque, status: []const u8, headers: []const u8, body: []const u8) !void {
+        const self: *Call = @ptrCast(@alignCast(ctx));
+        if (!self.active) return error.AsyncResponseExpired;
+        if (self.owner.scheduler.?.current_time_ms() >= self.deadline_ms) {
+            self.cancel(.timeout);
+            return error.AsyncResponseExpired;
+        }
+        self.respond(null, capture.deferred(self.tool, self.owner.config.limits.result_bytes, status, headers, body));
+    }
+
+    fn after_completion(ctx: *anyopaque) void {
+        const self: *Call = @ptrCast(@alignCast(ctx));
+        std.debug.assert(!self.active);
+    }
+
+    pub fn matches(self: *const Call, id: []const u8) bool {
+        return self.active and std.mem.eql(u8, id, self.canonical.get());
+    }
+
+    pub fn next_deadline(self: *const Call) u64 {
+        // Check transport liveness even for external producers with no timer.
+        const check = self.owner.scheduler.?.current_time_ms() +| 25;
+        return @min(self.deadline_ms, check, if (self.wake != null) self.wake_ms else check);
+    }
+
+    /// Recheck on admission too. A disconnect can precede the next wheel tick.
+    pub fn reap(self: *Call, now: u64) void {
+        if (!self.active) return;
+        if (now >= self.deadline_ms) return self.cancel(.timeout);
+        if (self.stream) |stream| {
+            if (!stream.is_active()) return self.cancel(.connection_closed);
+        }
+    }
+
+    pub fn poll(self: *Call, now: u64) void {
+        self.reap(now);
+        if (!self.active) return;
+        const wake = self.wake orelse return;
+        if (now < self.wake_ms) return;
+        self.wake = null;
+        switch (wake) {
+            .callback => |call| call.resume_fn(call.context),
+            .payload => |payload| payload.token.complete_with_headers(
+                payload.status,
+                payload.headers,
+                payload.body,
+            ) catch {
+                if (self.active) self.cancel(.connection_closed);
+            },
+        }
+    }
+
+    fn publish(ctx: *anyopaque, generation: u64, amount: u32, total: ?u32) context.ProgressError!void {
+        const self: *Call = @ptrCast(@alignCast(ctx));
+        if (!self.active or self.serial != generation) return error.Closed;
+        const stream = self.stream orelse return error.Closed;
+        if (self.last_progress) |last| {
+            if (amount <= last or self.total != total) return error.InvalidProgress;
+        }
+        var bytes: [512]u8 = undefined;
+        const data = results.progress(
+            &bytes,
+            self.progress_token.get(),
+            @floatFromInt(amount),
+            if (total) |limit| @floatFromInt(limit) else null,
+            null,
+        ) catch return error.InvalidProgress;
+        if (!reply.send(stream, data)) {
+            self.cancel(.connection_closed);
+            return error.Backpressure;
+        }
+        self.total = total;
+        self.last_progress = amount;
+    }
+
+    fn invalid(self: *Call, res: *Response) void {
+        self.respond(res, .{ .defined_error = "Invalid arguments" });
+    }
+
+    fn denied(self: *Call, res: *Response) void {
+        self.respond(res, .{ .defined_error = "Confirmation required" });
+    }
+
+    fn encode(self: *const Call, out: []u8, value: results.Value) results.WriteError![]const u8 {
+        const id = self.id.get();
+        if (self.tool.metadata.output_schema != null) {
+            if (value == .internal_error) return results.schema_error(out, id, "Internal error");
+            if (value == .defined_error) return results.schema_error(out, id, value.defined_error);
+        }
+        return results.call(out, id, value);
+    }
+
+    fn respond(self: *Call, response: ?*Response, value: results.Value) void {
+        var status: Outcome = switch (value) {
+            .defined_error => .rejected,
+            .internal_error => .internal_error,
+            else => .ok,
+        };
+        var storage: [transport.max_response_bytes]u8 = undefined;
+        const limits = self.owner.config.limits;
+        // Account for the SSE prefix and terminal blank line in the event budget.
+        const cap = if (self.stream != null) @min(limits.response_bytes, limits.event_bytes - 8) else limits.response_bytes;
+        const out = storage[0..cap];
+        const data = self.encode(out, value) catch blk: {
+            status = .internal_error;
+            break :blk self.encode(out, .internal_error) catch return self.finish(.dropped);
+        };
+        if (self.stream) |stream| {
+            if (!reply.send(stream, data)) status = .dropped;
+        } else {
+            reply.json(response.?, data);
+        }
+        self.finish(status);
+    }
+
+    pub fn cancel(self: *Call, reason: abort.AbortReason) void {
+        if (!self.active) return;
+        _ = self.controller.abort(reason);
+        self.token.cancel();
+        var status: Outcome = if (reason == .timeout) .timeout else .cancelled;
+        if (reason == .connection_closed) status = .dropped;
+        if (self.stream) |stream| {
+            var bytes: [512]u8 = undefined;
+            const data = results.failure(&bytes, self.id.get(), -32800, "Request cancelled") catch return self.finish(.dropped);
+            if (!reply.send(stream, data)) status = .dropped;
+        }
+        self.finish(status);
+    }
+
+    fn finish(self: *Call, status: Outcome) void {
+        self.active = false;
+        self.wake = null;
+        if (self.stream) |stream| stream.close();
+        self.stream = null;
+        self.last_progress = null;
+        self.total = null;
+        observation.finish(self.child, status != .ok);
+        if (status != .ok) observation.record(self.worker, .failed);
+        if (status == .cancelled or status == .timeout) observation.record(self.worker, .cancelled);
+        if (status == .dropped) observation.record(self.worker, .dropped);
+        const principal = &self.owner.table.slots[self.key.index].principal;
+        const audit = Audit{
+            .tool = self.tool.name(),
+            .principal = principal.bytes[0..principal.len],
+            .request_id = self.serial,
+            .duration_ms = self.owner.scheduler.?.current_time_ms() -| self.start_ms,
+            .status = status,
+        };
+        if (self.owner.config.audit) |callback| return callback(self.owner.config.context, audit);
+        log.info("tool={s} principal={s} status={s} duration_ms={d} request_id={d}", .{
+            audit.tool, audit.principal, @tagName(status), audit.duration_ms, audit.request_id,
+        });
+    }
+};

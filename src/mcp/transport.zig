@@ -114,8 +114,8 @@ pub const Synthetic = struct {
 
 fn forward(name: []const u8) bool {
     const remove = [_][]const u8{
-        "accept", "accept-encoding", "connection", "transfer-encoding", "upgrade", "expect",
-        "last-event-id", "te", "trailer", "proxy-authorization", "keep-alive",
+        "accept",        "accept-encoding", "connection", "transfer-encoding",   "upgrade",    "expect",
+        "last-event-id", "te",              "trailer",    "proxy-authorization", "keep-alive",
     };
     if (std.ascii.startsWithIgnoreCase(name, "mcp-") or std.ascii.startsWithIgnoreCase(name, "content-")) return false;
     for (remove) |field| {

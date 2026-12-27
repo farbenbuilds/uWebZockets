@@ -172,7 +172,7 @@ test "MCP wire encodes tools-only initialization and bounded JSON-RPC replies" {
     var bytes: [512]u8 = undefined;
     try expect_equal(
         "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-06-18\"," ++
-            "\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"a\\\"b\"," ++
+            "\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"a\\\"b\"," ++
             "\"version\":\"1\"}},\"id\":2}",
         try results.initialize(&bytes, "2", "2025-06-18", "a\"b", "1"),
     );

@@ -168,11 +168,15 @@ pub const AuthOptions = struct {
 pub const Auth = struct {
     options: AuthOptions,
 
+    /// Evaluate the same credentials when a protocol owns the challenge response.
+    pub fn accepts(self: *const Auth, request: *const Request) bool {
+        const value = request.get_unique_header("authorization") orelse return false;
+        return authorized(self.options, value);
+    }
+
     pub fn handler(context: *anyopaque, request: *Request, response: *Response) radix.MiddlewareResult {
         const self: *const Auth = @ptrCast(@alignCast(context));
-        if (request.get_unique_header("authorization")) |value| {
-            if (authorized(self.options, value)) return .continue_dispatch;
-        }
+        if (self.accepts(request)) return .continue_dispatch;
         reject_auth(self.options, response);
         return .stop;
     }

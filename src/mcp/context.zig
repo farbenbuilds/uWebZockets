@@ -25,6 +25,8 @@ pub const McpContext = struct {
     principal: []const u8,
     session_id: []const u8,
     request_id: []const u8,
+    /// Worker-generated correlation for logs, independent of the JSON-RPC ID.
+    audit_id: u64,
     tool_name: []const u8,
     deadline_ms: u64,
     signal: abort.AbortSignal,

@@ -34,7 +34,7 @@ pub fn initialize(
     var writer = Writer.fixed(output);
     try writer.writeAll(result_prefix ++ "{\"protocolVersion\":");
     try write_string(&writer, version);
-    try writer.writeAll(",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":");
+    try writer.writeAll(",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":");
     try write_string(&writer, server_name);
     try writer.writeAll(",\"version\":");
     try write_string(&writer, server_version);
@@ -100,6 +100,21 @@ pub fn call(output: []u8, id: []const u8, value: Value) WriteError![]const u8 {
         .binary => |binary| try binary_result(&writer, binary),
     }
     try writer.writeByte('}');
+    return finish(&writer, id);
+}
+
+/// An advertised outputSchema applies to every structuredContent object.
+/// Keep the bounded error object as JSON text outside the success contract.
+pub fn schema_error(output: []u8, id: []const u8, message: []const u8) WriteError![]const u8 {
+    var scratch: [256]u8 = undefined;
+    var body = Writer.fixed(&scratch);
+    try body.writeAll("{\"error\":");
+    try write_string(&body, message);
+    try body.writeByte('}');
+    var writer = Writer.fixed(output);
+    try writer.writeAll(result_prefix ++ "{\"content\":[{\"type\":\"text\",\"text\":");
+    try write_string(&writer, body.buffered());
+    try writer.writeAll("}],\"isError\":true}");
     return finish(&writer, id);
 }
 

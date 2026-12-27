@@ -52,6 +52,8 @@ const xdp_transport_module = @import("../xdp/transport.zig");
 const http_rejection = @import("../http/rejection.zig");
 const http2_profile = @import("../http2/profile.zig");
 const sessions_enabled = @import("module_options").sessions;
+const mcp_enabled = @import("module_options").mcp;
+const mcp_module = if (mcp_enabled) @import("../mcp/root.zig") else struct {};
 const session_module = if (sessions_enabled) @import("../sessions/root.zig") else struct {};
 /// Worker-local resource registration and lifecycle contracts.
 pub const module_service = @import("../modules/service.zig");
@@ -1177,6 +1179,26 @@ pub fn configured_app_with_route_params(
         /// Registers a GET endpoint serving the current OpenAPI 3.1 document.
         pub fn openapi(self: *Self, path: []const u8) !*Self {
             return self.get_context(path, &self.router, serve_openapi);
+        }
+
+        /// Borrows an immutable declaration for an existing method and template.
+        pub fn describe(
+            self: *Self,
+            method: radix.HttpMethod,
+            path: []const u8,
+            metadata: *const @import("../http/openapi.zig").Metadata,
+        ) !*Self {
+            try self.ensure_routes_mutable();
+            try self.router.describe(method, path, metadata);
+            return self;
+        }
+
+        /// Mount after describing tools. The server belongs to this worker until deinit.
+        pub fn mcp(self: *Self, server: if (mcp_enabled) *mcp_module.Server else void) !*Self {
+            if (!mcp_enabled) @compileError("App.mcp requires -Dmcp=true");
+            try self.ensure_routes_mutable();
+            try server.mount(&self.router, &self.services);
+            return self;
         }
 
         /// Mounts a fixed-capacity JSON-RPC 2.0 service on one POST route.

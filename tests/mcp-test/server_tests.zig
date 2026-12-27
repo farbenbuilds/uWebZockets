@@ -1,0 +1,435 @@
+const std = @import("std");
+const support = @import("test_support");
+const api = support.public_api;
+const mcp = api.mcp;
+const App = api.App(2);
+const expect = std.testing.expect;
+const equal = std.testing.expectEqual;
+const strings = std.testing.expectEqualStrings;
+const contains = std.mem.indexOf;
+
+const init_body =
+    \\{"jsonrpc":"2.0","id":"start","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+;
+const init_done =
+    \\{"jsonrpc":"2.0","method":"notifications/initialized"}
+;
+const list =
+    \\{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+;
+const call =
+    \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"planet_lookup","arguments":{"id":3}}}
+;
+const change =
+    \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"erase"}}
+;
+const lookup: mcp.Metadata = .{
+    .operation_id = "planet_lookup",
+    .summary = "Look up a planet",
+    .input_schema = .{ .object = &.{.{ .name = "id", .schema = .{ .integer = .{ .minimum = 1, .maximum = 42 } } }} },
+    .output_schema = .{ .object = &.{.{ .name = "name", .schema = .{ .string = .{ .max_length = 20 } } }} },
+    .mcp = .{},
+};
+
+const Reply = struct {
+    status: []const u8 = "",
+    fields: [1024]u8 = undefined,
+    data: [mcp.transport.max_response_bytes]u8 = undefined,
+    fields_len: usize = 0,
+    len: usize = 0,
+
+    fn capture(ctx: *anyopaque, status: []const u8, fields: []const u8, payload: []const u8) !void {
+        const self: *Reply = @ptrCast(@alignCast(ctx));
+        if (fields.len > self.fields.len or payload.len > self.data.len) return error.BufferOverflow;
+        self.status = status;
+        @memcpy(self.fields[0..fields.len], fields);
+        @memcpy(self.data[0..payload.len], payload);
+        self.fields_len = fields.len;
+        self.len = payload.len;
+    }
+
+    fn begin(_: *anyopaque, _: []const u8, _: []const u8) !void {
+        return error.UnexpectedStream;
+    }
+    fn write(_: *anyopaque, _: []const u8) !void {
+        return error.UnexpectedStream;
+    }
+    fn finish(_: *anyopaque) !void {
+        return error.UnexpectedStream;
+    }
+    fn body(self: *const Reply) []const u8 {
+        return self.data[0..self.len];
+    }
+};
+
+fn authenticate(_: ?*anyopaque, req: *const api.Request) ?mcp.security.Identity {
+    const bearer = req.get_header("authorization") orelse return null;
+    if (std.mem.eql(u8, bearer, "Bearer secret")) return .{ .principal = "test", .scheme = .bearer };
+    if (std.mem.eql(u8, bearer, "Bearer other")) return .{ .principal = "other", .scheme = .bearer };
+    return null;
+}
+
+const Fixture = struct {
+    app: App = undefined,
+    server: mcp.Server = .{ .config = .{ .auth = .{ .authenticate = authenticate } } },
+    scheduler: support.timer.Scheduler = undefined,
+    reply: Reply = .{},
+    auth: []const u8 = "Bearer secret",
+    sid: [mcp.sessions.id_length]u8 = undefined,
+    active: bool = false,
+    middleware_calls: usize = 0,
+    calls: usize = 0,
+    block: bool = false,
+    confirmed: bool = false,
+
+    fn init(self: *Fixture) !void {
+        // Select libxev's worker backend before constructing its timer.
+        self.app = try App.init(std.testing.io);
+        errdefer self.app.deinit();
+        self.scheduler = try support.timer.Scheduler.init(std.testing.io);
+        errdefer self.scheduler.deinit();
+        _ = try self.app.use(self, policy);
+        _ = try self.app.route_context(.get, "/planet/:id", self, planet);
+        _ = try self.app.describe(.get, "/planet/:id", &lookup);
+        _ = try self.app.delete("/erase", erase);
+        _ = try self.app.describe(.delete, "/erase", &.{ .mcp = .{ .annotations = .{ .destructive_hint = false } } });
+    }
+
+    fn worker(self: *Fixture) api.modules.WorkerContext {
+        return .{
+            .worker_index = 0,
+            .io = std.testing.io,
+            .loop = &self.app.loop,
+            .scheduler = &self.scheduler,
+            .config = &self.app.worker_config,
+            .loopback_only = true,
+        };
+    }
+
+    fn start(self: *Fixture) !void {
+        _ = try self.app.mcp(&self.server);
+        try self.app.services.start(&self.worker());
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.app.services.stop(&self.worker());
+        self.scheduler.deinit();
+        self.app.deinit();
+    }
+
+    fn policy(context: *anyopaque, req: *api.Request, res: *api.Response) api.MiddlewareResult {
+        const self: *Fixture = @ptrCast(@alignCast(context));
+        if (req.mcp == null) return .continue_dispatch;
+        self.middleware_calls += 1;
+        if (!self.block) return .continue_dispatch;
+        res.end_best_effort("403 Forbidden", "secret SQL /internal");
+        return .stop;
+    }
+
+    fn planet(context: *anyopaque, req: *api.Request, res: *api.Response) void {
+        const self: *Fixture = @ptrCast(@alignCast(context));
+        self.calls += 1;
+        const meta = req.mcp orelse return;
+        if (!std.mem.eql(u8, meta.principal, "test") or !std.mem.eql(u8, meta.session_id, &self.sid)) return;
+        if (!std.mem.eql(u8, meta.request_id, "2") or !std.mem.eql(u8, meta.tool_name, "planet_lookup")) return;
+        if (meta.deadline_ms == 0 or meta.progress != null or req.has_header("Mcp-Session-Id")) return;
+        if (!std.mem.eql(u8, req.get_param("id") orelse return, "3") or authenticate(null, req) == null) return;
+        if (!std.mem.eql(u8, req.body, "{\"id\":3}")) return;
+        res.end_with_headers_best_effort("200 OK", "Content-Type: application/json\r\n", "{\"name\":\"Earth\"}");
+    }
+
+    fn erase(_: *api.Request, res: *api.Response) void {
+        res.end_best_effort("204 No Content", "");
+    }
+
+    fn send(self: *Fixture, method: support.radix.HttpMethod, body: []const u8) !void {
+        self.reply = .{};
+        var req = api.Request{ .method = method.name(), .path = "/mcp", .target = "/mcp", .body = body };
+        if (self.auth.len > 0) try req.add_header("Authorization", self.auth);
+        try req.add_header("Content-Type", "application/json");
+        try req.add_header("Accept", "application/json, text/event-stream");
+        if (self.active) {
+            try req.add_header("Mcp-Session-Id", &self.sid);
+            try req.add_header("MCP-Protocol-Version", mcp.protocol_version);
+        }
+        var res = api.Response{ .target = .{ .http3 = .{
+            .context = &self.reply,
+            .end_fn = Reply.capture,
+            .begin_fn = Reply.begin,
+            .write_fn = Reply.write,
+            .finish_fn = Reply.finish,
+        } } };
+        const route = self.app.router.match_explicit_request(&req, method) orelse return error.RouteNotFound;
+        const handler = (route.handler orelse return error.RouteNotFound).contextual;
+        if (self.app.router.run_middleware(&req, &res) != .stop) handler.callback(handler.context, &req, &res);
+        try expect(self.reply.status.len > 0);
+    }
+
+    fn open(self: *Fixture) !void {
+        try self.send(.post, init_body);
+        try strings("200 OK", self.reply.status);
+        const fields = self.reply.fields[0..self.reply.fields_len];
+        const key = "Mcp-Session-Id: ";
+        const at = (contains(u8, fields, key) orelse return error.NoSession) + key.len;
+        @memcpy(&self.sid, fields[at..][0..self.sid.len]);
+        self.active = true;
+        try expect(contains(u8, fields, "Cache-Control: no-store") != null);
+        try expect(contains(u8, self.reply.body(), "\"capabilities\":{\"tools\":{\"listChanged\":true}") != null);
+        try expect(contains(u8, self.reply.body(), "\"id\":\"start\"") != null);
+    }
+
+    fn ready(self: *Fixture) !void {
+        try self.start();
+        try self.open();
+        try self.send(.post, init_done);
+        try strings("202 Accepted", self.reply.status);
+        try strings("", self.reply.body());
+    }
+};
+
+test "MCP server uses one privileged endpoint with explicit negotiation and principal binding" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.start();
+    f.auth = "";
+    try f.send(.post, init_body);
+    try strings("401 Unauthorized", f.reply.status);
+    f.auth = "Bearer secret";
+    try f.send(.post, list);
+    try strings("400 Bad Request", f.reply.status);
+    try f.send(.post,
+        \\{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"invalid","capabilities":{},"clientInfo":{"name":"client","version":"1"}}}
+    );
+    try expect(contains(u8, f.reply.body(), "\"code\":-32602") != null);
+    try f.open();
+    try f.send(.post, list);
+    try expect(contains(u8, f.reply.body(), "\"error\"") != null);
+    try f.send(.post, init_done);
+    try strings("202 Accepted", f.reply.status);
+    f.auth = "Bearer other";
+    try f.send(.post, list);
+    try strings("404 Not Found", f.reply.status);
+    f.auth = "Bearer secret";
+    try f.send(.post, "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":0}");
+    try strings("{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":0}", f.reply.body());
+    try f.send(.delete, "");
+    try strings("204 No Content", f.reply.status);
+    try f.send(.post, list);
+    try strings("404 Not Found", f.reply.status);
+}
+
+test "MCP server JSON tools share middleware, handler, schema and bounded errors" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.ready();
+    try f.send(.post, list);
+    const body = f.reply.body();
+    try expect(contains(u8, body, "\"tools\":[{\"name\":\"planet_lookup\",\"title\":\"Look up a planet\"") != null);
+    try expect(contains(u8, body, "\"outputSchema\":") != null);
+    try expect(contains(u8, body, "erase") == null);
+    try f.send(.post, call);
+    try strings(
+        \\{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"{\"name\":\"Earth\"}"}],"structuredContent":{"name":"Earth"}},"id":2}
+    , f.reply.body());
+    try equal(1, f.calls);
+    f.block = true;
+    try f.send(.post, call);
+    try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
+    try expect(contains(u8, f.reply.body(), "secret") == null);
+    // The SDK validates every structuredContent object against the success schema.
+    try expect(contains(u8, f.reply.body(), "structuredContent") == null);
+    try expect(contains(u8, f.reply.body(), "{\\\"error\\\":\\\"Access denied\\\"}") != null);
+    try f.send(.post,
+        \\{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"planet_lookup","arguments":{"id":100}}}
+    );
+    try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
+    try expect(contains(u8, f.reply.body(), "structuredContent") == null);
+    try f.send(.post, change);
+    try expect(contains(u8, f.reply.body(), "\"code\":-32602") != null);
+    try equal(1, f.calls);
+    try equal(2, f.middleware_calls);
+}
+
+test "MCP server mount validates before mutation and denies loopback bypass on other binds" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    f.server.config.ttl_ms = 0;
+    try std.testing.expectError(error.InvalidConfiguration, f.app.mcp(&f.server));
+    try equal(0, f.app.services.count);
+    f.server.config.ttl_ms = 1000;
+    f.server.config.auth = .{ .unauthenticated_loopback_development = true };
+    _ = try f.app.mcp(&f.server);
+    var w = f.worker();
+    w.loopback_only = false;
+    try std.testing.expectError(error.InvalidConfiguration, f.app.services.start(&w));
+}
+
+fn confirm(ctx: ?*anyopaque, user: mcp.security.Identity, _: *const api.Request, tool: []const u8, args: []const u8) bool {
+    const f: *Fixture = @ptrCast(@alignCast(ctx.?));
+    return f.confirmed and std.mem.eql(u8, user.principal, "test") and std.mem.eql(u8, tool, "erase") and std.mem.eql(u8, args, "{}");
+}
+
+test "MCP server filters by allowlist and requires application approval despite a safe hint" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    f.server.config.context = &f;
+    f.server.config.confirm = confirm;
+    f.server.config.allowlist = &.{"erase"};
+    f.server.config.rates.per_destructive_tool = 2;
+    try f.ready();
+    try f.send(.post, list);
+    try expect(contains(u8, f.reply.body(), "erase") != null);
+    try expect(contains(u8, f.reply.body(), "planet_lookup") == null);
+    try f.send(.post, call);
+    try expect(contains(u8, f.reply.body(), "\"code\":-32602") != null);
+    try f.send(.post, change);
+    try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
+    try equal(0, f.middleware_calls);
+    f.confirmed = true;
+    try f.send(.post, change);
+    try strings("{\"jsonrpc\":\"2.0\",\"result\":{\"content\":[]},\"id\":3}", f.reply.body());
+    try equal(1, f.middleware_calls);
+    try f.send(.post, change);
+    try strings("429 Too Many Requests", f.reply.status);
+    try equal(1, f.middleware_calls);
+}
+
+fn private_response(req: *api.Request, res: *api.Response) void {
+    if (std.mem.eql(u8, req.path, "/private")) {
+        return res.end_best_effort("500 Internal Server Error", "secret SQL diagnostic");
+    }
+    if (std.mem.eql(u8, req.path, "/oversize")) return res.end_best_effort("200 OK", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+    if (std.mem.eql(u8, req.path, "/invalid")) {
+        return res.end_with_headers_best_effort("200 OK", "Content-Type: application/json\r\n", "{\"debug\":\"secret\"}");
+    }
+    res.end_best_effort("200 OK", "secret fallback route");
+}
+
+fn invoke(comptime name: []const u8) []const u8 {
+    return "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"" ++ name ++ "\"}}";
+}
+
+test "MCP server masks diagnostics, schema violations and output overflow, and prevents route substitution" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    _ = try f.app.get("/planet/3", private_response);
+    inline for (.{ "private", "oversize", "invalid" }) |name| {
+        _ = try f.app.get("/" ++ name, private_response);
+        _ = try f.app.describe(.get, "/" ++ name, &.{
+            .mcp = .{},
+            .output_schema = if (comptime std.mem.eql(u8, name, "invalid")) lookup.output_schema else null,
+        });
+    }
+    f.server.config.limits.result_bytes = 32;
+    try f.ready();
+    inline for (.{ invoke("private"), invoke("oversize"), invoke("invalid"), call }) |msg| {
+        try f.send(.post, msg);
+        try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
+        try expect(contains(u8, f.reply.body(), "secret") == null);
+    }
+    try equal(0, f.calls);
+}
+
+test "MCP server enforces bounded single-message errors and both request budgets" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    f.server.config.rates.per_session = 5;
+    f.server.config.limits.argument_bytes = 2;
+    try f.ready();
+    try f.send(.post, "[]");
+    try expect(contains(u8, f.reply.body(), "\"code\":-32600") != null);
+    try f.send(.post, "{");
+    try expect(contains(u8, f.reply.body(), "\"code\":-32700") != null);
+    try f.send(.post, "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"resources/list\"}");
+    try expect(contains(u8, f.reply.body(), "\"code\":-32601") != null);
+    try f.send(.post, call);
+    try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
+    try equal(0, f.calls);
+    try f.send(.post, list);
+    try strings("429 Too Many Requests", f.reply.status);
+}
+
+fn respond(req: *api.Request, res: *api.Response) void {
+    if (std.mem.eql(u8, req.path, "/bytes")) {
+        return res.end_with_headers_best_effort("200 OK", "Content-Type: application/octet-stream\r\n", "\x00\xff");
+    }
+    if (std.mem.eql(u8, req.path, "/chunks")) {
+        res.begin_chunked("200 OK", "Content-Type: text/plain\r\n") catch return;
+        res.write_chunk("hu") catch return;
+        res.write_chunk("ge") catch return;
+        res.end_chunks() catch return;
+        return;
+    }
+    res.end_best_effort("200 OK", "hello");
+}
+
+fn rpc_result(rpc: *support.json_rpc.Call) support.json_rpc.HandlerError!void {
+    try rpc.result(.{ .number = 42 });
+}
+
+test "MCP server handles bounded chunked, text, binary and pinned RPC results" {
+    var f: Fixture = .{};
+    var service = support.json_rpc.Service{};
+    try service.register("answer", rpc_result);
+    try f.init();
+    defer f.deinit();
+    inline for (.{ "/bytes", "/chunks", "/plain" }) |path| {
+        _ = try f.app.get(path, respond);
+        _ = try f.app.describe(.get, path, &.{ .mcp = .{} });
+    }
+    _ = try f.app.rpc("/answer", &service);
+    _ = try f.app.describe(.post, "/answer", &.{ .mcp = .{ .procedure = "answer" } });
+    f.server.config.confirm = allow_rpc;
+    try f.ready();
+    inline for (.{ "bytes", "chunks", "plain", "answer" }, .{
+        "\"blob\":\"AP8=\"",
+        "\"structuredContent\":{\"text\":\"huge\"}",
+        "\"structuredContent\":{\"text\":\"hello\"}",
+        "\"structuredContent\":{\"number\":42}",
+    }) |name, fragment| {
+        try f.send(.post, invoke(name));
+        try expect(contains(u8, f.reply.body(), fragment) != null);
+    }
+}
+
+fn allow_rpc(_: ?*anyopaque, _: mcp.security.Identity, _: *const api.Request, tool: []const u8, _: []const u8) bool {
+    return std.mem.eql(u8, tool, "answer");
+}
+
+fn deferred(_: *api.Request, token: api.AsyncResponse) void {
+    token.sleep_complete(10, "200 OK", "", "done") catch return;
+}
+
+test "MCP server refuses to execute an async tool without a live SSE transport" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    _ = try f.app.route_async(.get, "/deferred", deferred);
+    _ = try f.app.describe(.get, "/deferred", &.{ .mcp = .{} });
+    try f.ready();
+    try f.send(.post, invoke("deferred"));
+    try strings("503 Service Unavailable", f.reply.status);
+    try equal(0, f.calls);
+    try f.send(.post, call);
+    try equal(1, f.calls);
+    f.app.services.quiesce(0);
+    try expect(f.app.services.drained());
+    try f.send(.post, list);
+    try strings("503 Service Unavailable", f.reply.status);
+}
+
+test "MCP server can reuse the HTTP bearer decision without sending a second challenge" {
+    const policy = api.middleware.auth(.{ .bearer = &.{.{ .token = "example" }} });
+    var req: api.Request = .{};
+    try expect(!policy.accepts(&req));
+    try req.add_header("Authorization", "Bearer example");
+    try expect(policy.accepts(&req));
+    try req.add_header("authorization", "Bearer example");
+    try expect(!policy.accepts(&req));
+}
