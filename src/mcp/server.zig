@@ -170,12 +170,14 @@ pub const Server = struct {
         exchange: ?*const observer.Exchange,
     ) void {
         const channel = &self.channels[session.index];
+        // Cancelling or closing a stream can complete its HTTP exchange inline.
+        const source = if (exchange) |active| active.* else observer.Exchange{ .worker = channel.worker };
         self.table.slots[session.index].retiring = true;
         const listener = channel.listener;
         channel.listener = null;
         channel.pending.cancel(reason);
         if (listener) |stream| stream.close();
-        observation.record(exchange orelse &.{ .worker = channel.worker }, .session_closed);
+        observation.record(&source, .session_closed);
         channel.worker = null;
         const removed = sessions.remove(&self.table, session);
         std.debug.assert(removed);
@@ -296,10 +298,11 @@ pub const Server = struct {
         self.random.fill(&entropy);
         const key = sessions.create(&self.table, entropy, identity.principal, version, now, self.config.ttl_ms) catch
             return reply.empty(res, "503 Service Unavailable");
-        self.channels[key.index].worker = req.observation.worker;
-        observation.record(&req.observation, .session_opened);
+        const exchange = req.observation;
+        self.channels[key.index].worker = exchange.worker;
+        observation.record(&exchange, .session_opened);
         reply.initialized(res, &self.table.slots[key.index].id, body) catch {
-            self.retire(key, .connection_closed, &req.observation);
+            self.retire(key, .connection_closed, &exchange);
             if (!res.is_started()) reply.empty(res, "503 Service Unavailable");
         };
     }
@@ -313,10 +316,11 @@ pub const Server = struct {
         if (channel.listener) |listener| {
             if (listener.is_active()) return reply.empty(res, "409 Conflict");
         }
+        const exchange = req.observation;
         const listener = reply.stream(req, res, self.config.limits) orelse return;
         const status = listener.send_comment("connected") catch .disconnected;
         if (status != .queued) {
-            observation.record(&req.observation, .dropped);
+            observation.record(&exchange, .dropped);
             return listener.close();
         }
         channel.listener = listener;
