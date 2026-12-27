@@ -256,6 +256,13 @@ test "metrics: full width values and 64 finite packet buckets fit the advertised
         metrics.observe_http(&registry, status, 0, max);
     }
     metrics.observe_http(&registry, 200, max, max);
+    if (options.metrics and options.mcp) {
+        for (std.meta.tags(metrics.McpEvent)) |event| metrics.add_mcp(&registry, event, 1);
+    }
+    if (options.metrics and options.jobs) {
+        for (std.meta.tags(metrics.JobEvent)) |event| metrics.add_jobs(&registry, event, 1);
+        metrics.set_jobs_queue(&registry, .{ .depth = max, .oldest_age_ms = max });
+    }
     if (options.metrics and options.s3) {
         const statuses = [_]u16{ 100, 200, 300, 400, 500, 0 };
         for (std.meta.tags(metrics.S3Operation), 0..) |operation, index| {
@@ -282,6 +289,9 @@ test "metrics: full width values and 64 finite packet buckets fit the advertised
         try expect_line(text, "uwz_latency_packets_bucket{le=\"+Inf\"} 18446744073709551615");
         try expect_line(text, "uwz_http_latency_microseconds_count 18446744073709551615");
         try expect_line(text, "uwz_http_latency_microseconds_sum 18446744073709551615");
+        if (options.metrics and options.mcp) {
+            try expect_line(text, "uwz_mcp_events_total{event=\"call\"} 18446744073709551615");
+        }
         if (options.metrics and options.s3) {
             try expect_line(text, "uwz_s3_latency_microseconds_count 18446744073709551615");
             try expect_line(text, "uwz_s3_latency_microseconds_sum 18446744073709551615");

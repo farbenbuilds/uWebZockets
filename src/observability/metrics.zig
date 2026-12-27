@@ -163,6 +163,19 @@ const JobsSeries = struct {
     queue: JobQueue = .{ .depth = 0, .oldest_age_ms = 0 },
 };
 
+/// Fixed labels keep tool names, session identifiers and arguments out of scrapes.
+pub const McpEvent = enum(u8) {
+    session_opened,
+    session_closed,
+    call,
+    failed,
+    cancelled,
+    dropped,
+    rate_limited,
+};
+
+const McpStorage = if (options.metrics and options.mcp) [std.meta.tags(McpEvent).len]u64 else void;
+
 /// One writer per registry. After publishing its address, use the accessors
 /// below instead of copying live fields. Multiple scrapers can read in parallel.
 pub const Registry = struct {
@@ -173,6 +186,7 @@ pub const Registry = struct {
     s3: S3Storage = if (S3Storage == void) {} else .{},
     pools: [std.meta.tags(Pool).len]Occupancy = @splat(.{}),
     jobs: JobsStorage = if (JobsStorage == void) {} else .{},
+    mcp: McpStorage = if (McpStorage == void) {} else @splat(0),
 
     pub fn add(self: *Registry, comptime which: Slot, delta: u64) void {
         increment(&self.counters[@backingInt(which)], delta);
@@ -274,6 +288,12 @@ pub inline fn add_jobs(registry: *Registry, event: JobEvent, delta: u64) void {
     increment(&registry.jobs.events[@backingInt(event)], delta);
 }
 
+/// A worker can close multiple sessions in one expiry or shutdown pass.
+pub inline fn add_mcp(registry: *Registry, event: McpEvent, delta: u64) void {
+    if (McpStorage == void) return;
+    increment(&registry.mcp[@backingInt(event)], delta);
+}
+
 /// Replace the last poll's gauges, clearing stale age when the queue drains.
 pub inline fn set_jobs_queue(registry: *Registry, queue: JobQueue) void {
     if (JobsStorage == void) return;
@@ -352,6 +372,7 @@ pub fn merge(target: *Registry, worker: *const Registry) void {
     }
     merge_counts(&target.responses, &worker.responses);
     merge_histogram(&target.latency, &worker.latency);
+    if (McpStorage != void) merge_counts(&target.mcp, &worker.mcp);
     if (S3Storage != void) {
         merge_counts(&target.s3.operations, &worker.s3.operations);
         merge_counts(&target.s3.responses, &worker.s3.responses);
@@ -435,6 +456,9 @@ pub fn render(
     if (JobsStorage != void) {
         write_jobs(&writer, format, &registry.jobs) catch return error.NoSpaceLeft;
     }
+    if (McpStorage != void) {
+        write_mcp(&writer, format, &registry.mcp) catch return error.NoSpaceLeft;
+    }
     write_pools(&writer, registry) catch return error.NoSpaceLeft;
     if (histogram_buckets) |buckets| {
         writer.writeAll("# TYPE uwz_latency_packets histogram\n") catch return error.NoSpaceLeft;
@@ -474,6 +498,15 @@ fn write_jobs(writer: *std.Io.Writer, format: Format, jobs: *const JobsSeries) !
     }
     try write_gauge(writer, "uwz_jobs_queue_depth", load(&jobs.queue.depth));
     try write_gauge(writer, "uwz_jobs_oldest_age_ms", load(&jobs.queue.oldest_age_ms));
+}
+
+fn write_mcp(writer: *std.Io.Writer, format: Format, counts: *const McpStorage) !void {
+    try write_counter_type(writer, format, "uwz_mcp_events");
+    for (std.meta.tags(McpEvent), counts) |event, *value| {
+        try writer.print("uwz_mcp_events_total{{event=\"{s}\"}} {d}\n", .{
+            @tagName(event), load(value),
+        });
+    }
 }
 
 fn write_s3(writer: *std.Io.Writer, format: Format, s3: *const S3Series) !void {
