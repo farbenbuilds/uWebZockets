@@ -15,6 +15,23 @@ These examples target the live `App` transports. The bounded HTTP/2/HPACK
 components and the C ABI header are library surfaces rather than standalone
 example servers.
 
+## Optional module recipes
+
+From a source checkout, choose flags from the [module matrix](../docs/modules.md).
+This subset builds two loopback servers and a reservation example. The
+second command uses Python 3 and OpenSSL to generate disposable credentials,
+exercise the servers and shut them down. The build itself needs only Zig.
+
+```sh
+zig build module-examples -Dsql=true -Dsqlite=true -Dcache=true -Dsessions=true -Djwt=true
+python3 -B scripts/check_module_recipes.py zig-out/bin
+zig-out/bin/cache_idempotency
+```
+
+The install step also builds other examples whose requirements are met.
+It starts no services. Use `--prefix` to choose an empty output directory
+when comparing two feature sets.
+
 ## Use as a Zig dependency
 
 µWebZockets is consumed as a normal Zig package. From a new project, fetch a
@@ -110,6 +127,25 @@ Generation runs once at startup and nothing touches the disk.
 [tls](https://github.com/farbenbuilds/uWebZockets/wiki/tls) covers custom names, production PEM files, and
 the C ABI equivalents.
 
+## SQLite CRUD
+
+Run `zig build sql_sqlite -Dsql=true -Dsqlite=true`. The [server](sql_sqlite.zig)
+binds `127.0.0.1:3000` and prepares its statements at startup. Use another
+terminal to create an item, read its value, increment it and delete it.
+
+```sh
+item=http://127.0.0.1:3000/items/42
+curl -i -X POST "$item"
+curl -i "$item"
+curl -i -X PUT "$item"
+curl -i -X DELETE "$item"
+curl -i "$item"
+```
+
+The value changes from 0 to 1. Deletion returns 204 and the final read
+returns 404. Stop with Ctrl+C. The default database lives in memory.
+Set `UWZ_SQLITE_PATH` for a file or `UWZ_HTTP_PORT` for a different port.
+
 ## HTTPS authentication
 
 Build [auth_routes](auth_routes.zig) with both authentication features enabled.
@@ -203,10 +239,13 @@ zig build rpc_server -Doptimize=safe
 zig build observability -Dtrace=true
 ```
 
-In a second terminal, create an item lookup with a known trace ID and
-inspect both scrape formats.
+Open [the worker dashboard](http://127.0.0.1:3000/dashboard). Follow a
+sample lookup, then refresh the snapshot. Each lookup records a cache
+outcome and a child span. In a second terminal, check readiness, create a
+lookup with a known trace ID and inspect both scrape formats.
 
 ```sh
+curl -i http://127.0.0.1:3000/ready
 curl -i -H 'traceparent: 00-11111111111111111111111111111111-2222222222222222-01' http://127.0.0.1:3000/items/greeting
 curl -i http://127.0.0.1:3000/metrics
 curl -i -H 'Accept: application/openmetrics-text' http://127.0.0.1:3000/metrics
@@ -258,8 +297,10 @@ sh scripts/test_sql.sh -Djobs=true -Dtrace=true -Dtest-filter=jobs
 The [transaction example](jobs_sqlite.zig) verifies a committed order
 and receipt. The [interval worker](jobs_scheduled.zig) stops after two
 refreshes. Both use in-memory SQLite. The last command uses Docker and
-OpenSSL to run the [PostgreSQL worker](jobs_postgres.zig) against a
-temporary database over TLS and checks the completed row. See the
+OpenSSL to run the [detached worker](jobs_postgres.zig) and the
+[PostgreSQL CRUD transaction](jobs_postgres_transaction.zig) in separate
+databases over TLS. A fresh connection checks the committed order, the
+completed job and the absence of the rolled-back trial. See the
 [jobs contract](../docs/jobs.md) for direct PostgreSQL configuration,
 handler lifetimes and duplicate delivery.
 
@@ -269,6 +310,7 @@ handler lifetimes and duplicate delivery.
 zig build cache-examples -Dcache=true -Dsessions=true
 zig build cache_fragments -Dcache=true
 zig build cache_sessions -Dcache=true -Dsessions=true
+zig build cache_idempotency -Dcache=true -Dsql=true -Dsqlite=true
 ```
 
 The first command builds both examples. The [fragment example](cache_fragments.zig)
@@ -276,8 +318,11 @@ checks the ETag after reusing its scratch buffer and renders again when
 the entry expires. The [session example](cache_sessions.zig) opens a
 freshly issued cookie before each preferences lookup. It checks that an
 expired session cannot use a live cache entry. Both examples run once
-with simulated time. See the [cache contract](../docs/cache.md) for
-storage limits and per-worker isolation.
+with simulated time. The [reservation example](cache_idempotency.zig)
+adds SQLite. It replays a receipt after expiry and eviction, keeps two
+accounts separate and rejects a request ID reused with a different seat
+count. See the [cache contract](../docs/cache.md) for storage limits and
+per-worker isolation.
 
 ## Terminal development log
 

@@ -27,13 +27,20 @@ temporarily on loopback and stop by themselves. Choose a file path for
 persistence across SQLite restarts.
 
 The last command uses Docker and OpenSSL to start a disposable PostgreSQL
-server, run the tests and check the [PostgreSQL example](../examples/jobs_postgres.zig)
-over verified TLS. To run `zig build jobs_postgres -Dsql=true -Djobs=true`
-directly, supply `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`,
-`PGSSLROOTCERT` and `PGSSLSERVERNAME` in the environment. Use a dedicated empty
-database with schema privileges. The example owns its migration history
-and will claim any eligible row. Plaintext needs an explicit
-`UWZ_SQL_ALLOW_PLAINTEXT=1` and the example restricts it to `127.0.0.1`.
+server and run two examples over verified TLS. The [detached worker](../examples/jobs_postgres.zig)
+enqueues a catalog revision. The [order worker](../examples/jobs_postgres_transaction.zig)
+inserts two orders, reads and updates one, and deletes the draft. It enqueues
+a receipt on the same `Tx`. A duplicate key triggers rollback on the trial.
+The next transaction commits a different order and receipt. A fresh connection
+checks that only the committed order and completed receipt remain.
+
+For direct runs, use `zig build jobs_postgres -Dsql=true -Djobs=true` or
+`zig build jobs_postgres_transaction -Dsql=true -Djobs=true`. Supply
+`PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGHOST`, `PGPORT`, `PGSSLROOTCERT`
+and `PGSSLSERVERNAME` in the environment. Give each example its own empty
+database with schema privileges. Each owns its migration history and can
+claim any eligible row. Plaintext requires `UWZ_SQL_ALLOW_PLAINTEXT=1`
+and is restricted to `127.0.0.1`.
 
 ## Register a worker
 

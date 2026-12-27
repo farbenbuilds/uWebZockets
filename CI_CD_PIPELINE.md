@@ -109,12 +109,13 @@ same downstream fixture from the fetched package. The path dependency above
 exercises the module; the clean-package check also proves the manifest carries
 every file the build reads.
 
-The optional SQL workflow runs `scripts/test_sql.sh` with `-Dsql=true`,
-`-Dsqlite=true` and `-Djobs=true`. The harness creates its own digest-pinned PostgreSQL container,
+The SQL workflow runs `scripts/test_sql.sh` with all native modules
+enabled. The harness supplies `-Dsql=true -Dsqlite=true` and creates its
+own digest-pinned PostgreSQL container,
 random credentials, trusted/untrusted test CAs, and Unicode password roles,
 then removes those resources. Its safe and ASan/UBSan jobs require live
 database tests; missing-service skips in the ordinary suite are not integration
-evidence. Both legs run the PostgreSQL jobs example against a fresh database.
+evidence. Both legs run each PostgreSQL jobs example in a fresh database.
 The non-sanitized leg also builds the standalone SQL examples. Each leg has a
 45-minute budget. SQLite C
 allocation exception SQL-ALLOC-001 is documented in
@@ -139,6 +140,37 @@ The SQL workflow runs both selectors explicitly. The general fuzz workflow
 also runs `zig build udp-fuzz --fuzz=100K -Doptimize=safe`, so ancillary
 metadata receives its own coverage run rather than only seed execution in
 the combined test binary.
+
+### Module matrix
+
+The downstream consumer job in `test.yml` and the release verification job
+in `publish.yml` run the [combined gate](scripts/check_module_matrix.sh).
+Run it on native Linux with Zig 0.17.1, `nm`, Git, tar, OpenSSL, Python 3
+and `prometheus-client`. The validation shell supplies the fixture tools.
+
+```sh
+nix develop "path:.#observability" -c sh scripts/check_module_matrix.sh -j4
+```
+
+1. Disable all optional modules, including metrics. Require an empty recipe
+   installation and a non-stripped server consumer. Reject SQLite without SQL.
+2. Enable every native module in the [matrix](docs/modules.md). Require
+   gRPC to bring in the public Proto codec. Build all 17 examples, run the
+   centralized tests and check the cache and S3 codec objects for allocations.
+3. Check each module's symbols in the enabled and disabled consumers.
+   Compare the defined `uwz_` names from both libraries with
+   [the header](include/uWebZockets.h). Run the combined consumer and
+   compile it again from the manifest-filtered archive.
+4. Exercise the Proto codec, SQLite and interval workers, cache examples,
+   HTTP CRUD and HTTPS login. Verify CSRF enforcement, logout, redaction
+   and clean shutdown. Check both scrape formats, the worker dashboard,
+   service readiness and log correlation.
+
+The combined gate runs without an external database or object store.
+Retain the individual feature checks, live PostgreSQL and MinIO fixtures,
+verified OTLP loopback, sanitizer jobs and parser fuzz gates. Record an
+unavailable service as a skip with its reason. A skipped fixture leaves
+its live integration unverified.
 
 ### Authentication gates
 
@@ -168,6 +200,9 @@ and server symbol tables, including disabled, unused and no-op builds.
 The [live validation](scripts/check_observability.py) starts the installed
 example, parses both scrape formats, checks every series for finite values
 and duplicate labels, and correlates access logs with exported spans.
+It verifies the six numeric dashboard counters and checks that no query
+or trace identifier enters the page. Add `--s3` for a build with S3 to
+require the exact operation names, response classes and latency buckets.
 
 ```sh
 nix develop "path:." -c zig build observability-example -Dtrace=true
@@ -181,9 +216,11 @@ The native build and consumer packages require only the Zig toolchain.
 
 The SQL workflow runs [durable jobs](docs/jobs.md) on PostgreSQL and
 SQLite in safe mode with and without ASan/UBSan. With `-Djobs=true`
-the disposable fixture also runs the PostgreSQL example over TLS. It
-uses a separate database and checks the completed row from another
-connection. The worker test rejects further allocations through the
+the disposable fixture also runs two PostgreSQL workers over TLS. One
+submits a detached job. The [other](examples/jobs_postgres_transaction.zig)
+rolls back an order with a duplicate enqueue and then commits a new order
+with its receipt job. Separate connections check the surviving rows,
+completion state and released leases. The worker test rejects further allocations through the
 supplied SQL allocator and confirms shutdown releases a pending lease.
 Live fixtures bypass the test result cache so offline skips cannot
 stand in for a database run.
@@ -580,6 +617,10 @@ Existing releases need no retagging. Downstream verification tags skip this job.
 - Update all release surfaces and run `sh scripts/check_release_version.sh`.
 - Run formatting, convention, and documentation link checks.
 - Run Debug tests and safe/fast build checks.
+- Run the [module matrix](#module-matrix) and each feature gate. Confirm
+  that both C export sets match the header. Review the live PostgreSQL,
+  MinIO and OTLP results, skipped fixtures and outstanding allocation
+  decisions in [the module contract](docs/modules.md#release-boundary).
 - Run the native Linux ASan/UBSan/LeakSanitizer and MSan passes.
 - Run the ClusterFuzzLite bad-build check and bounded batch for all fifteen
   OSS-Fuzz targets.

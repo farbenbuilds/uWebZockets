@@ -37,10 +37,18 @@ Times in this example are simulated monotonic milliseconds. Run the
 a miss and generate an ETag. The [session example](../examples/cache_sessions.zig)
 opens a sealed cookie before looking up display preferences by session ID.
 It rejects an expired cookie even when the preferences are still live.
+The [reservation example](../examples/cache_idempotency.zig) caches an
+immutable SQLite receipt in one slot. A unique `(account_id, request_id)`
+constraint protects the insert on a miss. A retry must match the saved
+seat count. Expiry or eviction costs a lookup, never a second reservation.
+Authorize the account on every attempt. This example uses `:memory:` and
+loses the authoritative rows when the connection closes. For multiple
+workers or restarts, use a durable store shared by all writers.
 
 ```sh
 zig build cache_fragments -Dcache=true
 zig build cache_sessions -Dcache=true -Dsessions=true
+zig build cache_idempotency -Dcache=true -Dsql=true -Dsqlite=true
 zig build test-unit -Dcache=true -Dtrace=true -Dtest-filter='memory cache:'
 zig build cache-allocations -Dcache=true -Dtrace=true
 sh scripts/check_cache_feature_gates.sh

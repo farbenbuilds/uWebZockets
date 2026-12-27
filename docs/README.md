@@ -16,6 +16,9 @@ checkouts need:
   delivery. [ADR 0026](adr/0026-observability.md) records the ownership choices.
 - [ADR 0027](adr/0027-graceful-drain.md) defines worker drain deadlines,
   protocol shutdown and Linux listener ownership.
+- The [module matrix](modules.md) lists feature dependencies, lifecycle
+  obligations, runnable recipes and the core C ABI boundary.
+  [ADR 0028](adr/0028-module-integration.md) defines the integration checks.
 - [S3](s3.md) defines endpoint trust, streaming, signatures, retries and
   callback ownership. [ADR 0020](adr/0020-s3-worker-storage.md) records
   connection storage and the proposed TLS allocation exception.

@@ -4,12 +4,15 @@
 
 # µWebZockets
 
-A zero-allocation, shared-nothing server framework for Zig 0.17.1. One type-safe
+A shared-nothing server framework with optional application modules for
+Zig 0.17.1. One type-safe
 `Request`/`Response` API serves HTTP/1.1, HTTP/2, HTTP/3, WebSocket, and
 JSON-RPC from bounded slabs that are allocated once at startup, owned by one
 thread each, and reused without locking.
 
-- **Zero allocation:** no request, parse, route, or write path allocates.
+- **Zero allocation on core paths** means HTTP parsing, routing and response
+  writes reuse worker storage. The [module matrix](docs/modules.md)
+  documents where external drivers and TLS libraries can allocate.
 - **Shared-nothing:** every worker runs its own libxev loop, slab set, and
   pinned physical core, coordinated only through lock-free rings.
 - **Data-oriented:** struct-of-arrays pools, parallel router arrays, and
@@ -27,8 +30,13 @@ thread each, and reused without locking.
 [Client](https://github.com/farbenbuilds/uWebZockets/wiki/client) | [Deployment](https://github.com/farbenbuilds/uWebZockets/wiki/deployment) |
 [Operations](https://github.com/farbenbuilds/uWebZockets/wiki/operations) | [Roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap)
 
-Optional worker-local database access is available through [SQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql)
-with `-Dsql=true`; [module hooks](https://github.com/farbenbuilds/uWebZockets/wiki/modules) define startup and shutdown.
+Choose features with the [module matrix](docs/modules.md). The native build
+includes metrics by default. Other modules are opt-in. Register resources
+with `app.provide` before binding. [Module hooks](https://github.com/farbenbuilds/uWebZockets/wiki/modules)
+govern worker startup and shutdown. Optional modules stay Zig-only.
+
+Enable [PostgreSQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql)
+with `-Dsql=true`. Add `-Dsqlite=true` for [SQLite CRUD](examples/readme_examples_test.md#sqlite-crud).
 
 Enable the standalone Protobuf codec with `-Dproto=true` and import `uz.proto`
 from the package. Enable the native HTTP/2 gRPC profile with `-Dgrpc=true` and
@@ -45,8 +53,9 @@ combines login, session-bound CSRF, logout, and bearer verification.
 [Build and provision the example](examples/readme_examples_test.md#https-authentication)
 [Sessions guide](https://github.com/farbenbuilds/uWebZockets/wiki/sessions) · [JWT and JWKS guide](https://github.com/farbenbuilds/uWebZockets/wiki/jwt)
 
-Run `zig build observability -Dtrace=true` and request `/items/greeting`,
-`/items/missing` and `/metrics` on `127.0.0.1:3000`. The
+Run `zig build observability -Dtrace=true` and open
+[the worker dashboard](http://127.0.0.1:3000/dashboard). Try a lookup and
+refresh to see the request, cache and trace counters. The
 [example](examples/observability.zig) emits JSON access logs on stdout and
 correlated spans on stderr. The scrape route is opt-in. Use
 `.with_observability(true)` on a protected listener to expose aggregated
@@ -542,11 +551,23 @@ and CLOCK eviction. Each worker owns its entries. They disappear on restart
 and invalidations stay local to the worker. The HTTP ETag and conditional
 GET helpers remain in `uz.cache`.
 
-Run `zig build cache_fragments -Dcache=true` for a rendered fragment, or
+Run `zig build cache_fragments -Dcache=true` for a rendered fragment or
 `zig build cache_sessions -Dcache=true -Dsessions=true` for a session
-check before every preferences lookup.
+check before every preferences lookup. The [reservation example](examples/cache_idempotency.zig)
+uses SQLite to resolve retries even after the local entry expires.
 
 ## Examples
+
+From a checkout, install all 17 optional examples without starting them.
+`-Dgrpc=true` also enables the standalone Proto codec.
+
+```sh
+zig build module-examples -Dsql=true -Dsqlite=true -Djobs=true -Ds3=true \
+  -Dsessions=true -Djwt=true -Dcache=true -Dgrpc=true -Dtrace=true
+```
+
+The [recipes](docs/modules.md#reproduce-the-matrix) explain which binaries
+run once, which start servers and which need external services.
 
 | Step | Shows |
 | --- | --- |
@@ -563,7 +584,7 @@ check before every preferences lookup.
 | `zig build jobs-examples -Dsql=true -Djobs=true -Dsqlite=true` | PostgreSQL, transactional SQLite and interval job workers |
 | `zig build cache-examples -Dcache=true -Dsessions=true` | Rendered fragments and authenticated display preferences |
 
-Every step appends `-Doptimize=safe` for production builds. Sources live
+Append `-Doptimize=safe` for optimized builds with safety checks. Sources live
 in [`examples/`](examples/), with walkthroughs in
 [`examples/readme_examples_test.md`](examples/readme_examples_test.md).
 
@@ -582,6 +603,7 @@ executing them.
 | --- | --- |
 | [Getting started](https://github.com/farbenbuilds/uWebZockets/wiki/getting_started) | Install, first server, first route, first WebSocket, examples |
 | [API guide](https://github.com/farbenbuilds/uWebZockets/wiki/api) | Application types, lifecycle, routing, middleware, ownership rules |
+| [Module matrix](docs/modules.md) | Build flags, storage owners, recipes and release checks |
 | [HTTP](https://github.com/farbenbuilds/uWebZockets/wiki/http) | HTTP/1.1 parsing, routing, middleware, helpers, static files |
 | [HTTP/2](https://github.com/farbenbuilds/uWebZockets/wiki/http2) | Frames, HPACK, flow control, RFC 8441 tunnels |
 | [HTTP/3 and QUIC](https://github.com/farbenbuilds/uWebZockets/wiki/quic) | QPACK, WebTransport status, RFC 10008 `QUERY` |

@@ -38,9 +38,17 @@ issue these requests in another terminal.
 ```sh
 curl -i http://127.0.0.1:3000/items/greeting
 curl -i http://127.0.0.1:3000/items/missing
+curl -i http://127.0.0.1:3000/ready
 curl -i http://127.0.0.1:3000/metrics
 curl -i -H 'Accept: application/openmetrics-text' http://127.0.0.1:3000/metrics
 ```
+
+The example also serves [a worker dashboard](http://127.0.0.1:3000/dashboard).
+It embeds six numeric counters into a fixed buffer. Each manual refresh
+counts as a request. The sample item route records hits and misses through
+`uz.diagnostics` without storing user data. `GET /ready` consults
+`app.service_readiness()` and returns 200 or 503 without naming the owner.
+Both example routes disable caching and bind only to loopback.
 
 Each worker owns one cache-line-aligned registry in its startup slab.
 `app.metrics()` borrows that registry for updates on its owning worker.

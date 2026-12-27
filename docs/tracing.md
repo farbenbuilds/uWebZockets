@@ -23,6 +23,11 @@ has parent `2222222222222222`. Each span gets its own ID. The example
 uses `.development`, which writes IDs, name, status and duration to the
 info log. Stop the example with Ctrl+C to drain the services.
 
+Refresh [the worker dashboard](http://127.0.0.1:3000/dashboard) to compare
+delivered, pending and dropped spans. Pending counts queued spans. A batch
+in flight can leave the queue before it contributes to delivered totals.
+The page renders no span names, attributes or trace IDs.
+
 ## Worker and request lifetime
 
 Give each worker stable storage for its active spans and completed queue.

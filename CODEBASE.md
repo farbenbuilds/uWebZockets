@@ -2,8 +2,9 @@
 
 ## Scope
 
-µWebZockets 2.13.0 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
-server library with bounded HPACK protocol storage. It combines an
+µWebZockets 2.13.0 is a Zig 0.17.1 server framework with optional application
+modules. It supports HTTP/1.1, HTTP/2, WebSocket and HTTP/3 with bounded
+HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
 
@@ -565,6 +566,14 @@ compacts its arena. Both skip `.git`, `.zig-cache`, `zig-out`, `zig-pkg`,
 `builder.with_watch_paths` enables them and requires `enable_dev_log`.
 
 ## Build graph
+
+The [module matrix](docs/modules.md) maps native feature switches to their
+Zig packages, prerequisites and worker storage. `builds/targets/native.zig`
+creates `module-examples` when the checkout includes examples.
+`builds/examples.zig` and `builds/protocol_modules.zig` attach the enabled
+install steps without running any server. The filtered downstream package
+omits examples. [ADR 0028](docs/adr/0028-module-integration.md) records the
+combined consumer and ABI checks.
 
 `src/version.zig` is the single Zig source of truth for the release version;
 the root `build.zig` derives its `std.SemanticVersion` from it and delegates
