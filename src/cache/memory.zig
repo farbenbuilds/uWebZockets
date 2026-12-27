@@ -51,6 +51,19 @@ pub const Ttl = union(enum) {
 
 pub const Error = error{ InvalidTtl, KeyTooLarge, ValueTooLarge, BufferTooSmall, Stopped };
 
+/// Lifetime counters and a snapshot of the unexpired payloads.
+pub const Stats = struct {
+    hits: u64 = 0,
+    misses: u64 = 0,
+    evictions: u64 = 0,
+    expirations: u64 = 0,
+    entries: usize = 0,
+    bytes: usize = 0,
+    oldest_age_ms: u64 = 0,
+};
+
+const Removal = enum { discard, expiration, eviction };
+
 /// Probing touches only metadata until a full key comparison is necessary.
 const Slot = struct {
     hash: u64 = 0,
@@ -96,6 +109,8 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
         arena: Arena,
         config: Config,
         hand: usize,
+        sweep_cursor: usize,
+        totals: Stats,
         stopped: bool,
 
         pub fn init(self: *Self, config: Config) Error!void {
@@ -106,6 +121,8 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
             if (bytes) self.arena.init();
             self.config = config;
             self.hand = 0;
+            self.sweep_cursor = 0;
+            self.totals = .{};
             self.stopped = false;
         }
 
@@ -121,7 +138,9 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
             if (bytes and value.len > self.arena.storage.len) return error.ValueTooLarge;
             const probe = try self.search(&key, now_ms);
             const index = probe.match orelse probe.vacant orelse self.victim(probe.home, probes, false);
-            if (self.slots[index].active) self.discard(index);
+            if (self.slots[index].active and !self.expire(index, now_ms)) {
+                self.discard(index, if (probe.match != null) .discard else .eviction);
+            }
             if (bytes) {
                 self.make_space(value.len, now_ms);
                 // make_space reserved enough complete blocks, and oversized values
@@ -141,6 +160,8 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
                 .key_len = data.len,
                 .integer = key == .integer,
             };
+            self.totals.entries += 1;
+            self.totals.bytes += self.payload_size(index);
         }
 
         /// Records return by value. Byte caches additionally take a destination
@@ -148,16 +169,27 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
         pub const get = if (bytes) get_bytes else get_record;
 
         fn get_record(self: *Self, key: Key, now_ms: u64) Error!?Value {
-            const index = try self.lookup(&key, now_ms) orelse return null;
-            self.slots[index].referenced = true;
+            const index = try self.read_index(&key, now_ms) orelse return null;
+            self.hit(index);
             return self.payloads[index];
         }
 
         fn get_bytes(self: *Self, key: Key, dest: []u8, now_ms: u64) Error!?[]const u8 {
-            const index = try self.lookup(&key, now_ms) orelse return null;
+            const index = try self.read_index(&key, now_ms) orelse return null;
             const result = try self.arena.read(self.payloads[index], dest);
-            self.slots[index].referenced = true;
+            self.hit(index);
             return result;
+        }
+
+        fn read_index(self: *Self, key: *const Key, now_ms: u64) Error!?usize {
+            const index = try self.lookup(key, now_ms);
+            if (index == null) self.totals.misses +|= 1;
+            return index;
+        }
+
+        fn hit(self: *Self, index: usize) void {
+            self.slots[index].referenced = true;
+            self.totals.hits +|= 1;
         }
 
         /// Membership checks expire stale entries without promoting live ones.
@@ -167,15 +199,40 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
 
         pub fn remove(self: *Self, key: Key, now_ms: u64) Error!bool {
             const index = try self.lookup(&key, now_ms) orelse return false;
-            self.discard(index);
+            self.discard(index, .discard);
             return true;
         }
 
+        /// Retain lifetime counts while retiring all owned data.
         pub fn clear(self: *Self) void {
             for (&self.slots, 0..) |*slot, index| {
-                if (slot.active) self.discard(index);
+                if (slot.active) self.discard(index, .discard);
             }
             self.hand = 0;
+            self.sweep_cursor = 0;
+        }
+
+        /// Visit at most one full turn. Empty slots cost one unit of the budget too.
+        pub fn sweep(self: *Self, now_ms: u64, budget: usize) usize {
+            var removed: usize = 0;
+            for (0..@min(budget, capacity)) |_| {
+                const index = self.sweep_cursor;
+                self.sweep_cursor = (index + 1) % capacity;
+                if (self.expire(index, now_ms)) removed += 1;
+            }
+            return removed;
+        }
+
+        /// A full scan reclaims expired entries and computes age since the last write.
+        pub fn stats(self: *Self, now_ms: u64) Stats {
+            var oldest: u64 = 0;
+            for (&self.slots, 0..) |*slot, index| {
+                if (!slot.active or self.expire(index, now_ms)) continue;
+                oldest = @max(oldest, now_ms -| slot.written_ms);
+            }
+            var result = self.totals;
+            result.oldest_age_ms = oldest;
+            return result;
         }
 
         fn search(self: *const Self, key: *const Key, now_ms: u64) Error!Probe {
@@ -203,14 +260,31 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
         fn lookup(self: *Self, key: *const Key, now_ms: u64) Error!?usize {
             if (self.stopped) return error.Stopped;
             const index = (try self.search(key, now_ms)).match orelse return null;
-            if (!self.slots[index].expired(now_ms)) return index;
-            self.discard(index);
-            return null;
+            if (self.expire(index, now_ms)) return null;
+            return index;
         }
 
-        fn discard(self: *Self, index: usize) void {
+        fn expire(self: *Self, index: usize, now_ms: u64) bool {
+            const slot = &self.slots[index];
+            if (!slot.active or !slot.expired(now_ms)) return false;
+            self.discard(index, .expiration);
+            return true;
+        }
+
+        fn payload_size(self: *const Self, index: usize) usize {
+            return if (bytes) self.payloads[index].len else @sizeOf(Value);
+        }
+
+        fn discard(self: *Self, index: usize, reason: Removal) void {
             const slot = &self.slots[index];
             assert(slot.active);
+            self.totals.entries -= 1;
+            self.totals.bytes -= self.payload_size(index);
+            switch (reason) {
+                .discard => {},
+                .expiration => self.totals.expirations +|= 1,
+                .eviction => self.totals.evictions +|= 1,
+            }
             std.crypto.secureZero(u8, self.keys[index][0..slot.key_len]);
             if (bytes) {
                 self.arena.release(self.payloads[index]);
@@ -224,13 +298,12 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
         fn make_space(self: *Self, needed: usize, now_ms: u64) void {
             if (needed <= self.arena.available()) return;
             // Reclaim expired blocks first. Empty values cannot relieve pressure.
-            for (&self.slots, 0..) |*slot, index| {
-                if (!slot.active or !slot.expired(now_ms)) continue;
-                self.discard(index);
+            for (0..capacity) |index| {
+                if (!self.expire(index, now_ms)) continue;
                 if (needed <= self.arena.available()) return;
             }
             for (0..capacity) |_| {
-                self.discard(self.victim(0, capacity, true));
+                self.discard(self.victim(0, capacity, true), .eviction);
                 if (needed <= self.arena.available()) return;
             }
             // The request fits even if freeing every nonempty value is necessary.
