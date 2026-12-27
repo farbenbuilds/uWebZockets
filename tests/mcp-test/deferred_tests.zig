@@ -78,6 +78,34 @@ const Worker = struct {
         };
     }
 
+    fn resume_echo(ctx: *anyopaque) void {
+        const worker: *Worker = @ptrCast(@alignCast(ctx));
+        const first = worker.first.?;
+        worker.first = null;
+        first.token.complete("200 OK", first.value) catch |err| {
+            worker.failure = err;
+        };
+    }
+
+    fn park(ctx: *anyopaque, req: *api.Request, res: *api.Response) void {
+        const worker: *Worker = @ptrCast(@alignCast(ctx));
+        const first = worker.first orelse return res.end_best_effort("409 Conflict", "");
+        if (std.mem.eql(u8, req.get_param("mode").?, "complete")) {
+            worker.first = null;
+            first.token.sleep_complete(1, "200 OK", "", first.value) catch |err| {
+                worker.failure = err;
+            };
+        } else {
+            first.token.sleep(1, worker, resume_echo) catch |err| {
+                worker.failure = err;
+            };
+        }
+        const alarm = &worker.server.alarm;
+        const call = &worker.server.channels[0].pending;
+        if (alarm.state == .idle or alarm.deadline_ms > call.wake_ms) worker.failure = error.LateAlarm;
+        res.end_best_effort("200 OK", "");
+    }
+
     fn notify(ctx: *anyopaque, _: *api.Request, res: *api.Response) void {
         const worker: *Worker = @ptrCast(@alignCast(ctx));
         worker.server.notify_tools_changed();
@@ -111,6 +139,7 @@ fn exercise(comptime scenario: fn (u16) anyerror!void) !void {
     _ = try app.get_async_context("/large", &worker, Worker.large);
     _ = try app.describe(.get, "/large", &.{ .mcp = .{} });
     _ = try app.get_context("/notify", &worker, Worker.notify);
+    _ = try app.get_context("/park/:mode", &worker, Worker.park);
     _ = try app.mcp(&worker.server);
     try app.listen("127.0.0.1", 0);
     app.cluster_wakeup = try support.xev.Async.init();
@@ -254,6 +283,26 @@ fn overflow(port: u16) !void {
     ++ "\n\n", true);
 }
 
+fn park_from_http(port: u16) !void {
+    const client = try connect(port);
+    defer loopback.close(client);
+    const sid = try initialize(client);
+    const control = try connect(port);
+    defer loopback.close(control);
+    var storage: [512]u8 = undefined;
+    inline for (.{ "resume", "complete" }) |mode| {
+        try send(client, &sid,
+            \\{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"id":"alpha"}}}
+        );
+        _ = try receive(client, "200 OK", &storage);
+        try socket.write_socket_request(std.testing.io, control, "GET /park/" ++ mode ++ " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        _ = try receive(control, "200 OK", &storage);
+        try expect_event(client, "data: " ++
+            \\{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"alpha"}],"structuredContent":{"text":"alpha"}},"id":11}
+        ++ "\n\n", true);
+    }
+}
+
 fn changes(port: u16) !void {
     const client = try connect(port);
     defer loopback.close(client);
@@ -271,6 +320,10 @@ fn changes(port: u16) !void {
 
 test "MCP deferred calls retain independent requests until both delayed echoes finish" {
     try exercise(echo_pair);
+}
+
+test "MCP deferred tokens parked by a later HTTP callback pull the alarm forward" {
+    try exercise(park_from_http);
 }
 
 test "MCP deferred result within the tool budget but above SSE capacity sends a terminal error" {

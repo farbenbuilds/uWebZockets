@@ -202,8 +202,14 @@ pub const Server = struct {
             _ = scheduler.cancel(&self.alarm);
             return;
         }
-        if (self.alarm.state != .idle and self.alarm.deadline_ms <= next) return;
-        scheduler.schedule(&self.alarm, next, tick, self);
+        self.schedule_wake(next);
+    }
+
+    /// A deferred token can request an earlier wake outside MCP dispatch.
+    pub fn schedule_wake(self: *Server, deadline_ms: u64) void {
+        if (!self.running) return;
+        if (self.alarm.state != .idle and self.alarm.deadline_ms <= deadline_ms) return;
+        self.scheduler.?.schedule(&self.alarm, deadline_ms, tick, self);
     }
 
     /// Notify current GET subscribers when application visibility changes.

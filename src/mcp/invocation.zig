@@ -188,10 +188,15 @@ pub const Call = struct {
         });
     }
 
+    fn park(self: *Call, ms: u64, wake: Wake) void {
+        self.wake_ms = self.owner.scheduler.?.current_time_ms() +| @max(ms, 1);
+        self.wake = wake;
+        self.owner.schedule_wake(@min(self.deadline_ms, self.wake_ms));
+    }
+
     fn sleep(ctx: *anyopaque, ms: u64, user: *anyopaque, resume_fn: Resume) void {
         const self: *Call = @ptrCast(@alignCast(ctx));
-        self.wake_ms = self.owner.scheduler.?.current_time_ms() +| @max(ms, 1);
-        self.wake = .{ .callback = .{ .context = user, .resume_fn = resume_fn } };
+        self.park(ms, .{ .callback = .{ .context = user, .resume_fn = resume_fn } });
     }
 
     fn sleep_complete(
@@ -203,9 +208,8 @@ pub const Call = struct {
         body: []const u8,
     ) void {
         const self: *Call = @ptrCast(@alignCast(ctx));
-        self.wake_ms = self.owner.scheduler.?.current_time_ms() +| @max(ms, 1);
         // The ordinary AsyncResponse contract requires these slices to outlive the delay.
-        self.wake = .{ .payload = .{ .token = token, .status = status, .headers = headers, .body = body } };
+        self.park(ms, .{ .payload = .{ .token = token, .status = status, .headers = headers, .body = body } });
     }
 
     fn complete(ctx: *anyopaque, status: []const u8, headers: []const u8, body: []const u8) !void {
