@@ -4,6 +4,8 @@
 pub const sql = if (@import("module_options").sql) @import("sql/root.zig") else struct {};
 /// Durable per-worker jobs, enabled with `-Djobs=true -Dsql=true`.
 pub const jobs = if (@import("module_options").jobs) @import("jobs/root.zig") else struct {};
+/// Worker-local storage with `-Dcache=true`. HTTP ETag helpers remain in `cache`.
+pub const memory_cache = if (@import("module_options").cache) @import("cache/memory.zig") else struct {};
 /// Optional sealed-cookie sessions, enabled with `-Dsessions=true`.
 pub const sessions = if (@import("module_options").sessions) @import("sessions/root.zig") else struct {};
 /// Optional JWT verification and JWKS cache, enabled with `-Djwt=true`.

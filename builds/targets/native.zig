@@ -28,11 +28,13 @@ pub fn inject(
     const sessions_enabled = b.option(bool, "sessions", "Enable sealed cookie sessions") orelse false;
     const jwt_enabled = b.option(bool, "jwt", "Enable JWT verification and JWKS") orelse false;
     const s3_enabled = b.option(bool, "s3", "Enable the worker-owned HTTPS S3 client") orelse false;
+    const cache_enabled = b.option(bool, "cache", "Enable the worker-local in-memory cache") orelse false;
     const metrics_enabled = b.option(bool, "metrics", "Compile worker metrics and the opt-in scrape route") orelse true;
     const trace_enabled = b.option(bool, "trace", "Enable W3C tracing and the OTLP exporter") orelse false;
     module_options.addOption(bool, "sessions", sessions_enabled);
     module_options.addOption(bool, "jwt", jwt_enabled);
     module_options.addOption(bool, "s3", s3_enabled);
+    module_options.addOption(bool, "cache", cache_enabled);
     module_options.addOption(bool, "metrics", metrics_enabled);
     module_options.addOption(bool, "trace", trace_enabled);
     const sql_config = sql.configure(b, target, optimize, sanitizer, module_options);
