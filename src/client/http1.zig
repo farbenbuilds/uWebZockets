@@ -482,7 +482,10 @@ pub const Parser = struct {
         }
 
         const end = self.find_header_end(buffer, raw_len) orelse {
-            if (raw_len - self.mark > max_trailer_bytes) return self.fail(.trailer_too_large);
+            const trailers = buffer[self.mark..raw_len];
+            if (trailers.len > max_trailer_bytes and !trailer_end_pending(trailers)) {
+                return self.fail(.trailer_too_large);
+            }
             return .need_more;
         };
         if (end - self.mark > max_trailer_bytes) return self.fail(.trailer_too_large);
@@ -518,6 +521,16 @@ pub const Parser = struct {
         return end;
     }
 };
+
+/// Only a prefix of the final CRLFCRLF may extend beyond the field limit.
+fn trailer_end_pending(trailers: []const u8) bool {
+    const end = "\r\n\r\n";
+    var length = trailers.len - max_trailer_bytes;
+    while (length < end.len) : (length += 1) {
+        if (std.mem.endsWith(u8, trailers, end[0..length])) return true;
+    }
+    return false;
+}
 
 /// Parses `HTTP/1.1 NNN [reason]` and returns the status code.
 pub fn parse_status_code(line: []const u8) ?u16 {

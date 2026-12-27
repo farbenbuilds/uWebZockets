@@ -253,6 +253,22 @@ test "client parser: header and trailer terminators split at every position" {
     }
 }
 
+test "client parser: trailer limit excludes every split of the final delimiter" {
+    const prefix = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nz\r\n0\r\nX: " ++
+        @as([http1.max_trailer_bytes - 3]u8, @splat('a'));
+    const end = "\r\n\r\n";
+    const wire = prefix ++ end;
+    for (0..end.len) |split| {
+        var harness: ResponseHarness = .{ .parser = http1.Parser.init(1, false) };
+        try std.testing.expect(harness.feed(wire[0 .. prefix.len + split]) == .need_more);
+        const result = harness.feed(end[split..]);
+        try std.testing.expect(result == .complete);
+        try std.testing.expectEqualStrings("z", result.complete.body);
+    }
+    try std.testing.expectEqual(http1.ParseFailure.trailer_too_large, parse_failure(1, prefix ++ "a"));
+    try std.testing.expectEqual(http1.ParseFailure.trailer_too_large, parse_failure(1, prefix ++ "a" ++ end));
+}
+
 test "client parser: rejects conflicting framing" {
     try std.testing.expectEqual(
         http1.ParseFailure.conflicting_framing,
