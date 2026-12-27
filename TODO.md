@@ -2,7 +2,7 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Section 17.7 tracks the 2.12.0 implementation. See Section 19 for the
+> Section 17.13 tracks the 2.13.0 implementation. See Section 19 for the
 > release checklist and Section 16 for the next reliability program.
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
@@ -271,7 +271,7 @@ timeline
 | **v2.10.0** | **Object Storage** | `uz.s3` with SigV4, presigned URLs, streaming GET/PUT, multipart and bounded retries | Mock S3, optional MinIO and the TLS allocation decision |
 | **v2.11.0** | **Durable Jobs** | `uz.jobs` with transactional enqueue, leases, retries and interval schedules | PostgreSQL and SQLite claim, retry, recovery and shutdown tests |
 | **v2.12.0** | **In-Process Cache** | `uz.memory_cache` with typed values, copied bytes, TTL and CLOCK eviction | Bounded memory, worker isolation, diagnostics and consumer tests |
-| **v2.13.0** | **Module Integration** | Service lifecycle, feature flags, recipes, docs, C ABI boundary statement | Every module has a runnable example and a gate |
+| **v2.13.0** | **Module Integration** | [Module matrix](docs/modules.md), lifecycle, runnable examples and release checks | [Combined consumer, recipe and C export checks](scripts/check_module_matrix.sh) |
 | **v2.14.0** | **MCP Server** (provisional) | `uz.mcp`: tool metadata from OpenAPI, `tools/list`, `tools/call`, Streamable HTTP, SSE, sessions, auth, tracing | MCP Inspector/tools-only conformance passes; no tool-call secret leakage |
 | **v3.0.0** | **Boundary Register & Baseline** | Boundary IDs, threat model, evidence contract, supply-chain and disclosure baseline | Every `SECURITY.md` claim classified, owned, and linked to evidence |
 | **v3.1.0** | **Event Loop & Platform** | Completion lifecycle, IOCP, UDP GRO, signals, backend policy, runtime sanitizers | No stale completion, Windows runtime green, all backends soak-tested |
@@ -3066,15 +3066,15 @@ Owners use the repository specialist names.
 | SB-52 | CVE, advisory, and private-disclosure drill | Harden | v3.9.0 | maintainer, verification | Drill report and corrected process |
 | SB-53 | Final boundary register closure and v3.9.0 security release | Fix | v3.9.0 | integrator | Zero Open, no Defer without trigger |
 | SB-54 | Post-release monitoring, review, and next-boundary intake | Accept | v3.9.0 | maintainer, verification | Dated review and intake procedure |
-| SB-55 | `uz.sql`: parameter binding, TLS, pool exhaustion, secret redaction | Fix | v3.5.0 | crypto_tls, dx_router | Injection and pool-exhaustion suites pass |
-| SB-56 | `uz.s3`: SigV4 canonicalization, SSRF, redirects, credential redaction | Fix | v3.7.0 | crypto_tls, http_protocol | Golden vectors and mock-S3 security suite |
-| SB-57 | `uz.jobs`: lease, at-least-once semantics, payload bounds, shutdown | Fix | v3.6.0 | dx_router, verification | Claim/retry/lease/duplicate-delivery tests |
-| SB-58 | `uz.memory_cache`: secrecy, TTL, eviction, capacity, per-worker isolation | Fix | v3.6.0 | dx_router, verification | No-allocation and secret-lifetime tests |
+| SB-55 | `uz.sql`: injection, parameter binding, TLS, pool exhaustion, secret redaction | Fix | v3.5.0 | crypto_tls, dx_router | [Bound wire input](tests/sql-test/sql_wire_tests.zig), [runtime and pool limits](tests/sql-test/sql_runtime_tests.zig), [live TLS](scripts/test_sql.sh) |
+| SB-56 | `uz.s3`: SigV4 canonicalization, SSRF, redirects, credential redaction | Fix | v3.7.0 | crypto_tls, http_protocol | [Signing](tests/s3-test/signing_tests.zig), [endpoint policy](tests/s3-test/endpoint_tests.zig), [live MinIO and log checks](scripts/test_minio.sh) |
+| SB-57 | `uz.jobs`: leases, idempotency, at-least-once delivery, payload bounds, shutdown | Fix | v3.6.0 | dx_router, verification | [Lease recovery](tests/jobs-test/postgres_worker_tests.zig), [SQLite](tests/jobs-test/sqlite_tests.zig), [rollback on duplicate](examples/jobs_postgres_transaction.zig) |
+| SB-58 | `uz.memory_cache`: secrecy, TTL, eviction, capacity, per-worker isolation | Fix | v3.6.0 | dx_router, verification | [Storage lifetime](tests/cache-test/memory_tests.zig), [allocation](tests/cache-test/allocation_tests.zig), [scoped replay](examples/cache_idempotency.zig) |
 | SB-59 | `uz.sessions`: AEAD, key rotation, fixation, replay, CSRF | Implemented | v2.7.0 | crypto_tls, dx_router | [Sealed-cookie cases](tests/app-test/sessions_tests.zig), [shared revocation](tests/sql-test/session_postgres_tests.zig) |
 | SB-60 | `uz.jwt`: algorithm confusion, JWKS trust, claim validation, key zeroization | Implemented | v2.7.0 | crypto_tls, verification | [Signature and claim vectors](tests/app-test/jwt_tests.zig), [TLS issuer rotation and expiry](tests/transport-test/client_tests.zig) |
-| SB-61 | `uz.proto`: recursion, length, unknown-field, and allocation bounds | Fix | v3.2.0 | http_protocol, verification | Canonical vectors and fuzz corpus |
-| SB-62 | `uz.metrics`: cardinality, label injection, secret leakage | Fix | v3.8.0 | verification, dx_router | Label and redaction tests |
-| SB-63 | `uz.trace`: redaction, sampling, export blocking, queue bounds | Fix | v3.8.0 | verification, transport_io | Golden OTLP and shutdown-flush tests |
+| SB-61 | `uz.proto`: recursion, length, unknown-field, and allocation bounds | Fix | v3.2.0 | http_protocol, verification | [Codec limits and wire vectors](tests/protocol-test/proto_tests.zig), [gRPC framing](tests/protocol-test/grpc_tests.zig) |
+| SB-62 | `uz.metrics`: cardinality, label injection, secret leakage | Fix | v3.8.0 | verification, dx_router | [Registry bounds](tests/observability-test/metrics_tests.zig), [live labels and dashboard redaction](scripts/check_observability.py) |
+| SB-63 | `uz.trace`: redaction, sampling, export blocking, queue bounds | Fix | v3.8.0 | verification, transport_io | [Span lifecycle](tests/observability-test/trace_tests.zig), [OTLP receiver and shutdown](tests/observability-test/otlp_tests.zig) |
 | SB-64 | `uz.mcp`: tool authorization, session, argument/result redaction, SSRF | Fix | v3.8.0 | dx_router, crypto_tls, verification | MCP auth/redaction/conformance suite |
 
 ### 16.3 Release gates and evidence contract
@@ -3899,8 +3899,8 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This inventory reflects the 2.12.0 implementation. Extend the existing module where
-it already owns the behavior.
+This inventory reflects the 2.13.0 implementation. See the [module matrix](docs/modules.md)
+for the flag dependencies and runnable recipes.
 
 | Capability | Current state | Public name today | New module or change |
 | --- | --- | --- | --- |
@@ -3933,46 +3933,33 @@ to rename the HTTP helper.
 **Priority:** P0 for the module program; blocks every module that owns a
 connection, worker, or background task.
 
-**Problem:** the core app has no shared lifecycle for per-worker resources.
-SQL pools, S3 clients, job workers, caches, and trace exporters need to start
-after the listener binds, fail startup cleanly, report readiness, and stop in
-reverse order after drain. A module must not invent its own hidden global or
-spawn an unowned thread.
+The [worker lifecycle](docs/adr/0012-worker-module-lifecycle.md) and
+[graceful drain](docs/adr/0027-graceful-drain.md) are implemented.
+[Loop and cluster tests](tests/app-test/module_service_tests.zig) cover
+startup, rollback, bounded readiness and cancellation.
 
 **Tasks:**
 
-- [ ] Define `src/modules/service.zig` (or `src/core/service.zig`) with named,
-      explicit types:
-      - `WorkerContext`: worker index, `std.Io`, opaque loop handle, config
-        pointer, and a `*anyopaque` module context.
-      - `ServiceHooks`: `start`, `stop`, `ready`, and `deinit` named function
-        pointers plus a context pointer.
-      - `ServiceError`: a bounded error set with `Unexpected` and module
-        errors; modules map their internal errors into it.
-  - Do not use `anytype` in the public API. Do not hide state behind a global
-    registry.
-- [ ] Add `App.provide(hooks)` or an equivalent explicit registration. The App
-      owns the hook list in its existing fixed-capacity storage. No dynamic
-      allocation after `init`.
-- [ ] Startup order: bind listeners, then start services in registration order,
-      then log ready. A service start failure stops the services already
-      started and returns a stable error naming the service.
-- [ ] Shutdown order: stop accepting, drain connections, stop services in
-      reverse registration order, then destroy the loop. A service that owns a
-      task must stop it before the loop is destroyed.
-- [ ] Cluster: each worker gets its own service instance and `WorkerContext`.
-      A service that needs shared state must use SQL or an external system, not
-      shared memory. Provide a bounded way to report per-worker start failure
-      to the cluster's existing `WorkerFailure` record.
-- [ ] Readiness: a service may return a reason string or null. The health route
-      asks services, not the process. Bound the reason length; no secrets.
-- [ ] Feature gates: add build options and conditionals for `sql`, `sqlite`,
-      `s3`, `jobs`, `cache`, `sessions`, `jwt`, `proto`, `metrics`, `trace`.
-      A program that disables a module must not link its code or C dependency.
-- [ ] Add a module test harness that starts a real loop, a fake worker context,
-      and a bounded service with start/stop/ready/drain assertions.
-- [ ] Document the lifecycle in [modules](https://github.com/farbenbuilds/uWebZockets/wiki/modules) and the ADR for the module
-      foundation.
+- [x] [Named service types](src/modules/service.zig) include `WorkerContext`
+      for the worker index, I/O, loop, configuration and scheduler. `ServiceHooks`
+      holds the explicit module context and named callback types. `ServiceError`
+      bounds startup failures. There is no global registry or public `anytype`.
+- [x] `App.provide` stores up to 16 hook records inline before binding.
+- [x] Start services in registration order after binding, then report ready.
+      Stop a partially started owner and all prior owners on failure. Preserve
+      the first name and error in `app.service_failure()`.
+- [x] Quiesce dependents first, bound drain by the original deadline, cancel
+      in reverse order and retain storage until all completions drain.
+- [x] Give each cluster worker its own context and service instances.
+      Propagate startup errors through `WorkerFailure`. Shared application
+      state lives in SQL or another external system.
+- [x] The [readiness route](examples/observability.zig) checks services and
+      withholds the bounded 128-byte internal reason.
+- [x] [Combined and isolated feature checks](CI_CD_PIPELINE.md#module-matrix)
+      inspect binaries for disabled module code and SQLite symbols.
+- [x] Exercise service hooks with synthetic contexts, real loops and workers.
+- [x] Document worker ownership in [modules](https://github.com/farbenbuilds/uWebZockets/wiki/modules)
+      and [ADR 0012](docs/adr/0012-worker-module-lifecycle.md).
 
 **Acceptance:**
 
@@ -3985,24 +3972,27 @@ spawn an unowned thread.
 
 ### 17.4 FS-1: SQL (`uz.sql`)
 
-**Release:** v2.3.0 (PostgreSQL), v2.3.1 if SQLite/migrations slip.
+Both backends and the migration runners are implemented. See
+[ADR 0013](docs/adr/0013-worker-local-sql.md) for the outstanding TLS
+allocation and performance acceptance criteria.
 
 **Canonical tasks:** Section 9, D-0 through D-11. This section adds the module
 integration contract only.
 
-- [ ] Export `uz.sql` with `Sql`, `Db`, `Tx`, `Rows`, `Value`, `FromRow`, and
-      `ToParam` from `src/sql/`.
-- [ ] PostgreSQL first; SQLite optional and feature-gated.
-- [ ] Per-worker pool; no global pool; no mutex on the query path.
-- [ ] Parameter binding only; no string interpolation.
-- [ ] Bound statement, parameter, row, field, and response bytes.
-- [ ] SQLite amalgamation pinned under `vendor/sqlite/`, compiled by `zig cc`.
-- [ ] Migrations with checksums and an advisory/exclusive lock.
+- [x] Export `Sql`, `Db`, `Tx`, `Rows`, `Value`, `FromRow` and `ToParam`
+      from [`uz.sql`](src/sql/root.zig).
+- [x] Gate SQLite separately from PostgreSQL.
+- [x] Use a per-worker pool without a global pool or query-path mutex.
+- [x] Bind values as parameters without string interpolation.
+- [x] Bound statement, parameter, row, field and response bytes.
+- [x] Compile the pinned `vendor/sqlite/` amalgamation with Zig.
+- [x] Verify migration checksums under a PostgreSQL advisory lock or an
+      exclusive SQLite transaction.
 - [x] SQL pool metrics added to `uz.metrics`.
 - [x] PostgreSQL and SQLite child spans carry only a statement name or slot ID.
-- [ ] Integration tests: SQLite in CI; PostgreSQL service container with a
-      written skip reason when unavailable.
-- [ ] Update [sql](https://github.com/farbenbuilds/uWebZockets/wiki/sql), `README.md`, and [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap).
+- [x] Run SQLite and [disposable PostgreSQL](scripts/test_sql.sh) in CI.
+      Offline tests report missing service credentials as a skip.
+- [x] Update [sql](https://github.com/farbenbuilds/uWebZockets/wiki/sql), `README.md` and [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap).
 
 **Depends on:** FS-0, client TLS, timing wheel, metrics, trace (optional).
 
@@ -4258,30 +4248,36 @@ JWKS.
 
 ### 17.13 FS-10: Integration, recipes, and release surface
 
-**Release:** v2.13.0 provisional, or the first release after all enabled
-modules are green.
+Implemented in the 2.13.0 candidate. [ADR 0028](docs/adr/0028-module-integration.md)
+defines the integration checks. The [offline matrix](docs/modules.md)
+ships with the source. Wiki edits are maintained in the separate wiki
+repository and require publication there.
 
-- [ ] Add [modules](https://github.com/farbenbuilds/uWebZockets/wiki/modules) with the module matrix, feature flags, lifecycle,
-      ownership, and C ABI boundary.
-- [ ] Add runnable recipes:
-      - SQLite CRUD.
-      - PostgreSQL CRUD + transaction + jobs.
-      - S3 upload/download + presigned URL.
-      - Sessions + JWT login.
-      - Cache-backed JWKS/session/idempotency.
-      - Metrics + tracing dashboard.
-- [ ] Update `README.md` from "server framework" to "server framework with
-      optional application modules" without overclaiming.
-- [ ] Update [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap) and remove or narrow any deliberate boundary
-      that the modules close.
-- [ ] Update [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model) with module startup costs and per-worker
-      storage.
-- [ ] Add the module boundaries to the v3 security register:
-      SQL injection/TLS, S3 SigV4/SSRF, sessions AEAD/replay, JWT alg
-      confusion/JWKS, proto bombs, jobs lease/idempotency, cache secrecy,
-      tracing redaction, metrics cardinality.
-- [ ] Add the module matrix to the release checklist and CI.
-- [ ] Do not expose modules through the C ABI in this program.
+- [x] Document the flags, prerequisites, lifecycle, ownership and C ABI
+      boundary in [modules](https://github.com/farbenbuilds/uWebZockets/wiki/modules).
+- [x] Install enabled recipes with `zig build module-examples`.
+      - [SQLite CRUD](examples/sql_sqlite.zig) and [HTTPS login](examples/auth_routes.zig)
+        have [loopback checks](scripts/check_module_recipes.py).
+      - [PostgreSQL CRUD](examples/jobs_postgres_transaction.zig) rolls back
+        a duplicate and commits an order and job on the same transaction.
+      - [MinIO](scripts/test_minio.sh) checks S3 uploads, downloads and presigning.
+      - [JWKS](tests/transport-test/client_tests.zig) uses the issuer cache.
+        [Preferences](examples/cache_sessions.zig) require a verified session.
+        [Reservation retries](examples/cache_idempotency.zig) use a unique
+        SQLite row across cache misses.
+      - [Metrics and tracing](examples/observability.zig) provide a local
+        dashboard, readiness route and two scrape formats.
+- [x] Describe the server framework with optional application modules in
+      [README.md](README.md) and [the API guide](https://github.com/farbenbuilds/uWebZockets/wiki/api).
+- [x] Narrow the [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap)
+      boundaries and document [per-worker storage](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model).
+- [x] Map SB-55 through SB-63 to regression coverage. Retain the v3 review
+      scope for SQL injection and TLS, SigV4 and SSRF, job leases and
+      idempotency, cache secrecy, session replay, JWT and JWKS trust,
+      Proto bounds, metric cardinality and trace redaction.
+- [x] Run the [module gate](scripts/check_module_matrix.sh) in test and
+      publish workflows and add it to the [release checklist](CI_CD_PIPELINE.md#release-checklist).
+- [x] Compare enabled and disabled C exports with the public header.
 
 ### 17.14 Module release map and dependencies
 
@@ -4295,7 +4291,7 @@ modules are green.
 | v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
 | v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
-| v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
+| v2.13.0 | Integration, recipes, docs | all enabled modules | [Combined and isolated checks](CI_CD_PIPELINE.md#module-matrix) |
 | v2.14.0 (prov.) | MCP server tools-only | JSON-RPC, OpenAPI, SSE, auth/sessions, trace | MCP conformance + security |
 
 Provisional means the maintainer may move the release slot after the
@@ -4303,6 +4299,9 @@ dependency and security evidence is known. [S3 production limits](docs/s3.md#con
 cover verification, peer pinning and the lack of client pooling.
 
 ### 17.15 Module test matrix and gates
+
+The [module matrix](docs/modules.md) and [CI checks](CI_CD_PIPELINE.md#module-matrix)
+identify the test commands, external fixtures and per-module obligations.
 
 Every module must pass:
 
@@ -4354,8 +4353,8 @@ change that lands the module.
 
 ### 17.17 Definition of done for the module program
 
-- [ ] FS-0 lifecycle and feature gates are green.
-- [ ] `uz.sql` supports PostgreSQL and SQLite with typed rows and migrations.
+- [x] FS-0 lifecycle and feature gates are green.
+- [x] `uz.sql` supports PostgreSQL and SQLite with typed rows and migrations.
 - [x] `uz.s3` supports SigV4, get/put/head/delete/list, multipart, and
       presigned URLs with mock/live gates.
 - [x] `uz.jobs` supports enqueue-in-transaction, leases, retries, and
@@ -4367,12 +4366,14 @@ change that lands the module.
 - [x] `uz.proto` passes canonical vectors and backs gRPC and OTLP.
 - [x] `uz.metrics` and `uz.trace` are integrated, redacted, bounded, and
       exportable.
-- [ ] Every module has a feature gate, docs, a runnable recipe, and a test
+- [x] Every module has a feature gate, docs, a runnable recipe, and a test
       matrix entry.
-- [ ] `README.md`, [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap), [api](https://github.com/farbenbuilds/uWebZockets/wiki/api), [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model),
+- [x] `README.md`, [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap), [api](https://github.com/farbenbuilds/uWebZockets/wiki/api), [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model),
       `CI_CD_PIPELINE.md`, and `CHANGELOG.md` describe the shipped surface.
 - [ ] No module weakens the zero-allocation, shared-nothing, or C ABI
-      contracts.
+      contracts. The existing [PostgreSQL](docs/adr/0013-worker-local-sql.md)
+      and [S3](docs/adr/0020-s3-worker-storage.md) TLS allocation decisions
+      remain open. SQL-ALLOC-001 covers SQLite C allocations only.
 
 ### 17.18 Agent execution for module work
 
@@ -6455,6 +6456,10 @@ Design summary:
 
 ### P15.15 FS-10: Integration, recipes, and release surface
 
+The 2.13.0 candidate implements this contract. See Section 17.13, the
+[integration decision](docs/adr/0028-module-integration.md) and the
+[release matrix](docs/modules.md).
+
 - [modules](https://github.com/farbenbuilds/uWebZockets/wiki/modules) with the module matrix, feature flags, lifecycle,
   ownership, and C ABI boundary.
 - Recipes: SQLite CRUD; PostgreSQL CRUD + transaction + jobs; S3
@@ -6480,11 +6485,10 @@ Design summary:
 | v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
 | v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
-| v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
+| v2.13.0 | Integration, recipes, docs | all enabled modules | [Combined and isolated checks](CI_CD_PIPELINE.md#module-matrix) |
 
-Provisional means the maintainer may move the slot after dependency and
-security evidence is known. S3 may use the current one-request client at first;
-production guidance must state the pooling limitation until WS-8 C2 lands.
+The [S3 client](docs/s3.md) opens a new verified connection on every
+attempt. Client pooling remains separate work under WS-8 C2.
 
 ### P15.17 Module test matrix
 
@@ -6989,26 +6993,26 @@ Create these as decisions land. Keep them short and link the evidence.
 | 0009 | Build feature matrix: minimal/full configurations | WS-3 |
 | 0010 | Four-axis quality budget | WS-5 |
 | 0011 | HTTP/2 storage optional and WebSocket-only preset | WS-2 |
-| 0012 | Handler I/O and bounded blocking pool | WS-9 |
-| 0013 | Streaming request body contract | WS-9 |
+| Proposed | Handler I/O and bounded blocking pool | WS-9 |
+| [0008](docs/adr/0008-request-body-streaming.md) | Streaming request body contract | WS-9 |
+| [0012](docs/adr/0012-worker-module-lifecycle.md) | Worker lifecycle, registration and startup failure | WS-11 / FS-0 |
+| [0013](docs/adr/0013-worker-local-sql.md) | PostgreSQL wire, SQLite, pools, migrations and typed rows | FS-1 |
 | 0014 | Typed handler layer: adopt, reject, or experimental | WS-10 |
 | 0015 | Zig 0.17 support and `uwz/zig-0.17` fork branch | WS-7 |
 | 0016 | Client pooling and WebSocket client | WS-8 |
 | 0017 | Windows support claim and release evidence | WS-6 |
-| 0018 | Optional module lifecycle, feature gates, and C ABI boundary | WS-11 / FS-0 |
-| 0019 | SQL module: PostgreSQL wire, SQLite, pools, migrations, typed rows | FS-1 |
 | [0020](docs/adr/0020-s3-worker-storage.md) | S3 ownership, SigV4, streaming, multipart, presigned URLs and endpoint policy | FS-2 |
 | [0021](docs/adr/0021-durable-jobs.md) | Durable SQL jobs, leases, retries, interval schedules and at-least-once delivery | FS-3 |
 | [0022](docs/adr/0022-memory-cache.md) | Fixed capacity, CLOCK eviction, TTL and per-worker isolation | FS-4 |
 | [0023](docs/adr/0023-sealed-sessions.md) | Sealed cookies, key rotation, fixation and revocation | FS-5 |
 | [0024](docs/adr/0024-jwt-verification.md) | JWT algorithm allowlist, claims, JWKS and key zeroization | FS-6 |
-| 0025 | Proto: shared wire codec, gRPC, OTLP, unknown fields | FS-7 |
+| [0025](docs/adr/0025-standalone-protobuf-and-grpc.md) | Shared Proto codec and native gRPC profile | FS-7 |
 | [0026](docs/adr/0026-observability.md) | Worker-local observability and bounded export | FS-8, FS-9 |
-| 0027 | Module integration, recipes, and release surface | FS-10 |
+| [0027](docs/adr/0027-graceful-drain.md) | Bounded worker drain and Linux listener takeover | FS-0 / v2.9.0 |
+| [0028](docs/adr/0028-module-integration.md) | Module integration, recipes and release surface | FS-10 |
 
-Numbering may collide with existing ADRs; assign the next free numbers when
-writing. Existing ADRs 0001 through 0007 are already in `docs/adr/`; the table
-above starts at 0008.
+Linked rows use the actual decision numbers in `docs/adr/`. Unlinked
+proposals reserve no number. Assign the next free number when writing.
 
 ---
 
@@ -7498,15 +7502,19 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [x] Per-worker isolation is documented; no shared-cache claim.
 - [x] `docs/cache.md` and examples compile.
 
-### v2.13.0 provisional checklist (Module Integration)
+### v2.13.0 checklist (Module Integration)
 
-- [ ] [modules](https://github.com/farbenbuilds/uWebZockets/wiki/modules) lists every module, feature flag, and lifecycle hook.
-- [ ] Every module has a runnable recipe and a CI compile test.
-- [ ] Disabled modules are absent from the binary.
-- [ ] Module boundaries are added to the v3 security register.
-- [ ] `README.md`, [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap), [api](https://github.com/farbenbuilds/uWebZockets/wiki/api), [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model),
-      `CI_CD_PIPELINE.md`, and `CHANGELOG.md` are synchronized.
+- [x] The [module matrix](docs/modules.md) and [modules](https://github.com/farbenbuilds/uWebZockets/wiki/modules)
+      cover the build flags, service hooks and worker ownership.
+- [x] Every module has a runnable recipe and a CI compile test.
+- [x] Disabled module symbols are absent from the downstream binary.
+- [x] Module boundaries are mapped to SB-55 through SB-63.
+- [x] Synchronize `README.md`, [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap), [api](https://github.com/farbenbuilds/uWebZockets/wiki/api), [memory_model](https://github.com/farbenbuilds/uWebZockets/wiki/memory_model),
+      `CI_CD_PIPELINE.md` and `CHANGELOG.md`. Publish wiki edits separately.
+- [x] Verify identical C exports, worker isolation and cache and S3 codec
+      allocation probes. No new allocation exception is introduced.
 - [ ] No module weakens zero-allocation, shared-nothing, or the C ABI.
+      Existing TLS allocation decisions remain open under Section 17.17.
 
 ### v2.14.0 provisional checklist (MCP Server)
 
