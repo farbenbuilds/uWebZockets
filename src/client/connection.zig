@@ -378,8 +378,7 @@ pub const ClientConnection = struct {
     }
 
     /// A queued socket completion or a user callback can run ahead of an expired timer.
-    fn total_expired(self: *ClientConnection) bool {
-        if (self.options.total_timeout_ms == null) return false;
+    fn deadline_expired(self: *ClientConnection) bool {
         if (now_ms(self.io) < self.deadline_ms) return false;
         self.fail(.timeout, "request deadline expired");
         return true;
@@ -492,7 +491,7 @@ pub const ClientConnection = struct {
             self.fail(.protocol, "request body source failed");
             return null;
         };
-        if (self.phase == .teardown or self.total_expired()) return null;
+        if (self.phase == .teardown or self.deadline_expired()) return null;
         if (count == 0 or count > capacity) {
             self.fail(.protocol, "request body source violated its declared length");
             return null;
@@ -672,7 +671,7 @@ pub const ClientConnection = struct {
                     self.fail(.protocol, "response body sink failed");
                     return;
                 };
-                if (self.phase == .teardown or self.total_expired()) return;
+                if (self.phase == .teardown or self.deadline_expired()) return;
             }
         }
         switch (progress) {
@@ -743,7 +742,7 @@ pub const ClientConnection = struct {
             return .disarm;
         }
 
-        if (self.total_expired()) return .disarm;
+        if (self.deadline_expired()) return .disarm;
         result catch |err| {
             log.debug("client connect failed: {}", .{err});
             self.fail(.connect, "TCP connect failed");
@@ -774,7 +773,7 @@ pub const ClientConnection = struct {
             return .disarm;
         }
 
-        if (self.total_expired()) return .disarm;
+        if (self.deadline_expired()) return .disarm;
         const bytes_read = result catch |err| {
             self.handle_read_failure(err);
             return .disarm;
@@ -812,7 +811,7 @@ pub const ClientConnection = struct {
             return .disarm;
         }
 
-        if (self.total_expired()) return .disarm;
+        if (self.deadline_expired()) return .disarm;
         const written = result catch |err| {
             log.debug("client write failed: {}", .{err});
             self.fail(.closed, "request write failed");

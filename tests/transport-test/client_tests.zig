@@ -1225,6 +1225,30 @@ test "client streaming: sink errors, limits, bad trailers and truncated bodies f
     }
 }
 
+fn expire_read_budget(context: *anyopaque, _: []const u8) error{SinkFailed}!void {
+    const slot: *client.ClientConnection = @ptrCast(@alignCast(context));
+    // Model time consumed by the sink without sleeping on the worker.
+    slot.deadline_ms = 0;
+}
+
+test "client streaming: final sink write respects the read deadline without a total timeout" {
+    var peer = try start_peer(.{ .plain = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx" });
+    defer stop_peer(&peer);
+    var instance = try client.client(1).init(std.testing.io);
+    defer instance.deinit();
+    var capture: OutcomeCapture = .{};
+    const slot = &instance.slots[0];
+    try instance.fetch(.{ .host = "127.0.0.1" }, .{
+        .port = peer.listener.socket.address.getPort(),
+        .sink = .{ .context = slot, .limit = 1, .write = expire_read_budget },
+    }, &capture, OutcomeCapture.on_outcome);
+    try instance.run();
+    try std.testing.expectEqual(0, slot.deadline_ms);
+    try std.testing.expect(capture.completed and capture.outcome == .failure);
+    try std.testing.expectEqual(client.FailureKind.timeout, capture.outcome.failure.kind);
+    try expect_reused_slot(&instance);
+}
+
 test "client streaming: total deadline survives connect and returns a reusable slot" {
     var instance = try client.client(1).init(std.testing.io);
     defer instance.deinit();
