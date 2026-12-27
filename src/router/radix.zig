@@ -7,6 +7,7 @@ const WebSocket = @import("../ws/socket.zig").WebSocket;
 const tachyon = @import("tachyon");
 const openapi = @import("../http/openapi.zig");
 const radix_pattern = @import("radix_pattern.zig");
+const mcp_enabled = @import("module_options").mcp;
 
 /// Existing synchronous route callback ABI.
 pub const Handler = *const fn (req: *Request, res: *Response) void;
@@ -253,6 +254,8 @@ pub const PatternRoute = struct {
 
 /// One route retained for introspection.
 pub const RouteRecord = struct {
+    /// Immutable, caller-owned declaration borrowed for the worker lifetime.
+    metadata: if (mcp_enabled) ?*const openapi.Metadata else void = if (mcp_enabled) null else {},
     // u32 keeps the 64 KiB registry representable; u16 overflowed at 65536.
     offset: u32,
     length: u16,
@@ -976,7 +979,53 @@ pub const Router = struct {
         self.record_route(path, .get, true);
     }
 
-    /// Writes OpenAPI 3.1 JSON for all successfully registered routes.
+    /// Describes one exact HTTP registration without method or path fallback.
+    /// The declaration and all nested storage must outlive the router.
+    pub fn describe(
+        self: *Router,
+        method: HttpMethod,
+        path: []const u8,
+        metadata: *const openapi.Metadata,
+    ) !void {
+        if (!mcp_enabled) return error.McpDisabled;
+        for (self.route_records[0..self.route_record_count]) |*record| {
+            if (record.websocket or record.method != method) continue;
+            if (!std.mem.eql(u8, self.openapi_route(record.*).path, path)) continue;
+            if (record.metadata != null) return error.RouteAlreadyDescribed;
+            try metadata.validate();
+            if (metadata.tool()) |mcp_options| {
+                try self.validate_tool_route(method, path, mcp_options.procedure != null);
+                try @import("../mcp/schema.zig").validate_parameters(metadata.input_schema, path);
+            }
+            record.metadata = metadata;
+            return;
+        }
+        return error.RouteNotFound;
+    }
+
+    fn validate_tool_route(
+        self: *const Router,
+        method: HttpMethod,
+        path: []const u8,
+        procedure: bool,
+    ) !void {
+        switch (method) {
+            .get, .head, .query, .post, .put, .patch, .delete => {},
+            else => return error.InvalidToolRoute,
+        }
+        if (procedure and method != .post) return error.InvalidToolProcedure;
+        // A literal lookup against a template could select a more specific route.
+        const handlers = if (self.find_node(path)) |node|
+            &self.http_handlers[node]
+        else for (0..self.pattern_count) |index| {
+            if (!std.mem.eql(u8, self.pattern_path(@intCast(index)), path)) continue;
+            break &self.pattern_routes[index].handlers;
+        } else return error.RouteNotFound;
+        const handler = handlers[@backingInt(method)] orelse return error.RouteNotFound;
+        if (handler == .streaming) return error.InvalidToolRoute;
+    }
+
+    /// Writes OpenAPI 3.1 JSON for all public registered routes.
     ///
     /// The document is generated into the tail of `buffer`; the leading bytes
     /// hold the bounded route snapshot and are not part of the result. Returns
@@ -1020,12 +1069,14 @@ pub const Router = struct {
         );
     }
 
-    fn openapi_route(self: *const Router, record: RouteRecord) openapi.Route {
+    /// Both the path and declaration borrow the lifetime of this router.
+    pub fn openapi_route(self: *const Router, record: RouteRecord) openapi.Route {
         const start: usize = record.offset;
         return .{
             .method = if (record.method == .any) "x-any" else lower_method(record.method),
             .path = self.registry_storage[start .. start + record.length],
             .websocket = record.websocket,
+            .metadata = if (mcp_enabled) record.metadata else null,
         };
     }
 

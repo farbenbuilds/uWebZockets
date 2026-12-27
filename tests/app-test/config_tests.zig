@@ -229,7 +229,10 @@ test "config: with merges request limit overrides" {
 test "config: default slab carries the router region at the end" {
     const config = ServerConfig{};
     const router_bytes = try config.router_storage_bytes();
-    try std.testing.expectEqual(@as(usize, 874_112), router_bytes);
+    // One declaration per route and one invocation context per HTTP request.
+    const mcp_binding = if (@import("module_options").mcp) @sizeOf(usize) else 0;
+    const metadata_bytes = 320 * mcp_binding;
+    try std.testing.expectEqual(@as(usize, 874_112 + metadata_bytes), router_bytes);
 
     const total = comptime config.slab_bytes() catch @compileError("default slab layout overflow");
     // Per-connection file slots, stream ids, HTTP/1 streaming state, and the
@@ -250,13 +253,14 @@ test "config: default slab carries the router region at the end" {
     const span_bytes: usize = if (@import("module_options").trace) 56 else 0;
     const observation_bytes = 32 + span_bytes;
     comptime std.debug.assert(@sizeOf(support.observe_http.Exchange) == observation_bytes);
-    const request_bytes = session_binding + observation_bytes;
+    const request_bytes = session_binding + mcp_binding + observation_bytes;
     // Each streaming body also keeps its own generation-checked handle.
     // GOAWAY and deferred receive credit need 16 bytes, and eight retained
     // PING or SETTINGS acknowledgements need 72 bytes per connection.
     // Replacing three unused zslay slots with the pending Pong saves 40 bytes.
     const transport_bytes = 72 + 16 + 72 - 40 + 9 * span_bytes;
-    const expected_total = baseline_total + config.max_connections * (transport_bytes + 9 * request_bytes);
+    const expected_total = baseline_total + metadata_bytes +
+        config.max_connections * (transport_bytes + 9 * request_bytes);
     if (comptime support.tcp.max_http2_streams == 8) {
         comptime std.debug.assert(total == expected_total);
         const expected_conn_stride: usize = switch (builtin.os.tag) {
