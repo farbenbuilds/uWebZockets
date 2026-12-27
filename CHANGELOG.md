@@ -3,6 +3,33 @@
 All notable changes to µWebZockets are documented in this file. The project
 uses Semantic Versioning.
 
+## [2.14.0] - Unreleased
+
+### Added
+
+- Enable `-Dmcp=true` to expose selected routes or JSON-RPC procedures as
+  MCP tools over Streamable HTTP. The server supports the 2025-11-25 and
+  2025-06-18 session profiles, structured results, SSE progress, cancellation
+  and tool list changes.
+- The `mcp_server` example demonstrates authenticated lookups, a deferred
+  operation and a destructive tool with separate approval. The observability
+  example can serve an authenticated lookup with worker metrics and tracing.
+
+### Changed
+
+- `app.describe` attaches immutable OpenAPI metadata and bounded schema
+  declarations to a registered route. An explicit `.mcp` declaration opts
+  the route into discovery when the worker mounts its server.
+- The module matrix now checks MCP consumer feature gates, allocation-free
+  operations and a live client. The C API remains unchanged.
+
+### Security
+
+- The endpoint denies unauthenticated access by default, binds expiring
+  sessions to authenticated principals and enforces origin, cookie CSRF,
+  visibility and rate policies. Tool audits omit raw arguments and results.
+  See the [MCP contract](docs/mcp.md) for application responsibilities.
+
 ## [2.13.0] - Unreleased
 
 ### Added
