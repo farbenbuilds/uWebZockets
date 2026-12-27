@@ -225,8 +225,10 @@ test "MCP server uses one privileged endpoint with explicit negotiation and prin
     f.auth = "Bearer secret";
     try f.send(.post, "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":0}");
     try strings("{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":0}", f.reply.body());
+    try expect(f.server.alarm.state != .idle);
     try f.send(.delete, "");
     try strings("204 No Content", f.reply.status);
+    try expect(f.server.alarm.state == .idle);
     try f.send(.post, list);
     try strings("404 Not Found", f.reply.status);
 }

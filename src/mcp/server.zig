@@ -198,14 +198,19 @@ pub const Server = struct {
             next = @min(next, slot.expires_ms);
             if (channel.pending.active) next = @min(next, channel.pending.next_deadline());
         }
+        if (next == std.math.maxInt(u64)) {
+            _ = scheduler.cancel(&self.alarm);
+            return;
+        }
         if (self.alarm.state != .idle and self.alarm.deadline_ms <= next) return;
-        if (next != std.math.maxInt(u64)) scheduler.schedule(&self.alarm, next, tick, self);
+        scheduler.schedule(&self.alarm, next, tick, self);
     }
 
     /// Notify current GET subscribers when application visibility changes.
     /// The caller stays on the owning worker. Lagging clients must reconnect.
     pub fn notify_tools_changed(self: *Server) void {
         if (!self.running) return;
+        defer self.arm();
         self.reap(self.scheduler.?.current_time_ms());
         for (&self.channels) |*channel| {
             const listener = channel.listener orelse continue;
@@ -232,6 +237,7 @@ pub const Server = struct {
             error.Forbidden => "403 Forbidden",
         });
         const now = self.scheduler.?.current_time_ms();
+        defer self.arm();
         self.reap(now);
         const rates = self.config.rates;
         if (!sessions.consume_principal(&self.table, rates, identity.principal, now)) return limited(req, res);
@@ -252,7 +258,6 @@ pub const Server = struct {
             }
             if (!sessions.consume_session(&self.table, rates, key, now)) return limited(req, res);
         }
-        defer self.arm();
         if (std.mem.eql(u8, req.method, "DELETE")) {
             self.retire(session orelse return bad_request(res), .caller);
             return reply.empty(res, "204 No Content");
