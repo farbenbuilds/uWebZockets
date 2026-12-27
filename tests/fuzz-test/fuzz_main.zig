@@ -77,6 +77,11 @@ test "fuzz: sealed session envelope decoding preserves bounds" {
     } });
 }
 
+test "fuzz: MCP requests and declared arguments preserve bounds" {
+    const corpus = comptime smith_slices(&support.fuzz_mcp.seeds);
+    try std.testing.fuzz({}, fuzz_mcp, .{ .corpus = &corpus });
+}
+
 test "fuzz: S3 canonical paths and queries round trip" {
     const corpus = comptime smith_slices(&support.fuzz_s3.canonical_seeds);
     try std.testing.fuzz({}, fuzz_s3_canonical, .{ .corpus = &corpus });
@@ -122,6 +127,22 @@ fn smith_slices(comptime seeds: []const []const u8) [seeds.len][]const u8 {
         encoded.* = bytes;
     }
     return result;
+}
+
+fn fuzz_mcp(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [support.fuzz_mcp.max_input_bytes]u8 = undefined;
+    const length = smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 0, 255, 1),
+        .rangeAtMost(u8, 32, 126, 8),
+        .value(u8, '"', 5),
+        .value(u8, ':', 3),
+        .value(u8, ',', 2),
+        .value(u8, '{', 2),
+        .value(u8, '}', 2),
+        .value(u8, '\\', 2),
+    });
+    support.fuzz_mcp.fuzz_one(input[0..length]);
 }
 
 fn fuzz_s3_canonical(_: void, smith: *std.testing.Smith) !void {

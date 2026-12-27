@@ -2,6 +2,7 @@ pub const fuzz_http_body = @import("fuzz_support.zig").fuzz_http_body;
 pub const fuzz_jwt = @import("fuzz_support.zig").fuzz_jwt;
 pub const fuzz_session_envelope = @import("fuzz_support.zig").fuzz_session_envelope;
 pub const fuzz_s3 = @import("fuzz_support.zig").fuzz_s3;
+pub const fuzz_mcp = @import("fuzz_support.zig").fuzz_mcp;
 pub const streaming_request = @import("http/streaming_request.zig");
 pub const request_body = @import("http/request_body.zig");
 pub const public_api = @import("root.zig");

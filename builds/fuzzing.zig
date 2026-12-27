@@ -62,10 +62,16 @@ pub fn inject(
     b.step("udp-fuzz", "Fuzz ancillary metadata and bounded GRO datagrams").dependOn(&run_udp.step);
 
     const auth_fuzz = b.step("auth-fuzz", "Fuzz bounded JWT and sealed-session parsers");
+    const mcp_fuzz = b.step("mcp-fuzz", "Fuzz MCP JSON-RPC requests and tool arguments");
     const s3_fuzz = b.step("s3-fuzz", "Fuzz canonical S3 request targets and bounded XML responses");
     const smith_targets = [_]SmithTarget{
         .{ .step = auth_fuzz, .name = "jwt_smith", .filter = "fuzz: JWT compact and claims parsers preserve bounds" },
         .{ .step = auth_fuzz, .name = "session_smith", .filter = "fuzz: sealed session envelope decoding preserves bounds" },
+        .{
+            .step = mcp_fuzz,
+            .name = "mcp_smith",
+            .filter = "fuzz: MCP requests and declared arguments preserve bounds",
+        },
         .{ .step = s3_fuzz, .name = "s3_canonical_smith", .filter = "fuzz: S3 canonical paths and queries round trip" },
         .{ .step = s3_fuzz, .name = "s3_xml_smith", .filter = "fuzz: S3 XML preserves bounded response fields" },
     };
@@ -111,6 +117,11 @@ pub fn inject(
         .{ .name = "otlp_trace", .source = "fuzz/otlp_trace.zig", .smoke = "fuzz/smoke_otlp.zig" },
         .{ .name = "s3_canonical", .source = "fuzz/s3_canonical.zig", .smoke = "fuzz/smoke_s3_canonical.zig" },
         .{ .name = "s3_xml", .source = "fuzz/s3_xml.zig", .smoke = "fuzz/smoke_s3_xml.zig" },
+        .{
+            .name = "mcp_request",
+            .source = "fuzz/mcp_request.zig",
+            .smoke = "fuzz/smoke_mcp.zig",
+        },
     };
 
     const object_step = b.step("oss-fuzz-objects", "Build libFuzzer ABI objects with sanitizer coverage");
