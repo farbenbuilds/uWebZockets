@@ -19,6 +19,7 @@ const Options = struct {
     checks: []const peer.ExpectedRequest = &.{},
     authority: []const u8 = "localhost",
     retry: s3.RetryPolicy = .{ .max_attempts = 3, .initial_delay_ms = 5, .max_delay_ms = 20, .deadline_ms = 6000 },
+    connect_timeout_ms: u32 = fixtures.config.connect_timeout_ms,
     request_timeout_ms: u32 = 2000,
 };
 
@@ -53,6 +54,7 @@ fn start(harness: *Harness, responses: []const []const u8, options: Options) !vo
     config.allowlist = &harness.endpoints;
     config.ca_path = path;
     config.retry = options.retry;
+    config.connect_timeout_ms = options.connect_timeout_ms;
     config.request_timeout_ms = options.request_timeout_ms;
     try runner.start(&harness.worker, config);
 }
@@ -403,6 +405,21 @@ test "s3: worker reports a failed source exactly once" {
     try testing.expectEqual(error.SourceFailed, result.outcome.failure);
     try testing.expectEqual(1, result.attempts);
     try testing.expectEqual(1, source.calls);
+}
+
+test "s3: worker accepts the longest configured deadlines on every loop backend" {
+    const longest = std.math.maxInt(u32);
+    var harness: Harness = .{};
+    try start(&harness, &.{ok}, .{
+        .connect_timeout_ms = longest,
+        .request_timeout_ms = longest,
+        .retry = .{ .deadline_ms = longest },
+    });
+    defer stop(&harness);
+    var output: runner.Capture = .{};
+    const result = try runner.run(&harness.worker, head, &output);
+    try testing.expectEqual(200, result.status);
+    try testing.expect(result.outcome == .object);
 }
 
 test "s3: worker bounds slow bodies by the attempt timeout and total deadline" {

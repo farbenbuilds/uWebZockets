@@ -360,7 +360,9 @@ pub const ClientConnection = struct {
             return;
         }
 
-        const sleep_ms: u64 = @intCast(@max(1, @min(remaining, self.options.read_timeout_ms)));
+        // epoll_wait takes signed milliseconds. Early wakes rearm against the absolute deadline.
+        const cap_ms = @min(self.options.read_timeout_ms, std.math.maxInt(i32));
+        const sleep_ms: u64 = @intCast(@max(1, @min(remaining, cap_ms)));
         self.timer_active = true;
         self.timer.run(self.loop.?, &self.timer_completion, sleep_ms, ClientConnection, self, on_timeout);
     }
