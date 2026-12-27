@@ -571,6 +571,7 @@ const LinuxWatcher = struct {
     ) xev.CallbackAction {
         const self = user_data.?;
         self.read_active = false;
+        if (xev.cancel_owns_registration(self.read_cancel_active)) return .rearm;
         _ = result catch |err| {
             if (self.stopping or err == error.Canceled) return .disarm;
             log.warn("watch poll failed: {}", .{err});

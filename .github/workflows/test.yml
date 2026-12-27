@@ -17,6 +17,12 @@ permissions:
   contents: read
 
 jobs:
+  macos:
+    name: macOS runtime verification
+    # Pull requests already trigger the native workflow directly.
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/macos.yml
+
   debug:
     name: Debug tests
     runs-on: ubuntu-24.04
@@ -49,6 +55,36 @@ jobs:
           build_id=$(tr -d '-' < /proc/sys/kernel/random/uuid)
           nix develop "path:." -c zig build test-unit -Dtest-filter='udp wake:' --build-id="0x$build_id" -j2 --summary all
 
+      - name: Run optional authentication tests
+        run: nix develop "path:." -c zig build test-unit -Dsessions=true -Djwt=true --summary all
+
+      - name: Run SQLite jobs without metrics
+        run: |
+          nix develop "path:." -c zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtest-filter=jobs --summary all
+          nix develop "path:." -c zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtrace=true -Dtest-filter=jobs --summary all
+
+      - name: Run tracing with and without the metrics registry
+        run: |
+          nix develop "path:." -c zig build test-unit -Dtrace=true --summary all
+          nix develop "path:." -c zig build test-unit -Dtrace=true -Dmetrics=false --summary all
+
+      - name: Verify S3 operations, codec allocations and examples
+        run: |
+          nix develop "path:." -c zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3 --summary all
+          nix develop "path:." -c zig build test-unit -Ds3=true -Dmetrics=false -Dtest-filter=s3 --summary all
+          nix develop "path:." -c zig build s3-allocations s3-examples -Ds3=true --summary all
+          nix develop "path:." -c sh scripts/test_minio.sh
+
+      - name: Validate live Prometheus, OpenMetrics and JSON access logs
+        run: |
+          nix develop "path:." -c zig build observability-example -Dtrace=true
+          nix develop "path:.#observability" -c python3 -B scripts/check_observability.py zig-out/bin/observability
+
+      - name: Check Linux rolling restarts and signal-driven drain
+        run: |
+          nix develop "path:." -c zig build rolling-example
+          python3 -B scripts/check_rolling_restart.py zig-out/bin/rolling_server
+
       - name: Verify gRPC loopback interoperability
         run: |
           nix develop "path:." -c zig build grpc-httparena -Dgrpc=true --summary all
@@ -78,7 +114,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:strict_string_checks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe --summary all
+        run: nix develop "path:." -c zig build test -Dsanitize=true -Doptimize=safe -Dsessions=true -Djwt=true -Dtrace=true -Ds3=true --summary all
 
   msan:
     name: MemorySanitizer
@@ -156,6 +192,22 @@ jobs:
       - name: Verify optional protocol feature gates
         run: nix develop "path:." -c sh scripts/check_protocol_feature_gates.sh
 
+      - name: Verify optional authentication feature gates
+        run: nix develop "path:." -c sh scripts/check_auth_feature_gates.sh
+
+      - name: Verify metrics, tracing and exporter feature gates
+        run: nix develop "path:." -c sh scripts/check_observability_feature_gates.sh
+
+      - name: Verify S3 feature gates
+        run: |
+          nix develop "path:." -c sh scripts/check_s3_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Ds3=true
+
+      - name: Verify jobs feature gates and packaged migrations
+        run: |
+          nix develop "path:." -c sh scripts/check_jobs_feature_gates.sh
+          nix develop "path:." -c sh scripts/check_package_paths.sh -Dsql=true -Djobs=true -Dsqlite=true
+
       - name: Compile a clean standalone Protobuf consumer
         run: nix develop "path:." -c sh scripts/check_package_paths.sh -Dproto=true
 
@@ -181,6 +233,15 @@ jobs:
 
       - name: Fuzz bounded protocol parsers
         run: nix develop "path:." -c zig build fuzz --fuzz=100K -Doptimize=safe
+
+      - name: Fuzz JWT and session envelope parsers
+        run: nix develop "path:." -c zig build auth-fuzz --fuzz=100K -Doptimize=safe -j1
+
+      - name: Fuzz S3 canonical paths, queries and XML
+        run: nix develop "path:." -c zig build s3-fuzz --fuzz=100K -Doptimize=safe -j1
+
+      - name: Fuzz trace context, span attributes and OTLP responses
+        run: nix develop "path:." -c zig build observability-fuzz -Dtrace=true --fuzz=100K -Doptimize=safe -j1
 
       - name: Fuzz UDP ancillary metadata and GRO boundaries
         run: nix develop "path:." -c zig build udp-fuzz --fuzz=100K -Doptimize=safe
@@ -221,6 +282,7 @@ jobs:
   checks:
     name: Checks & Tests
     needs:
+      - macos
       - debug
       - asan-ubsan
       - msan
@@ -239,7 +301,10 @@ jobs:
         run: |
           set -euo pipefail
           results='${{ join(needs.*.result, ',') }}'
+          if [[ '${{ github.event_name }}' == pull_request && '${{ needs.macos.result }}' == skipped ]]; then
+            results=${results/skipped/}
+          fi
           case ",$results," in
-            *,failure,*|*,cancelled,*) printf 'failed jobs: %s\n' "$results" >&2; exit 1 ;;
+            *,failure,*|*,cancelled,*|*,skipped,*) printf 'incomplete verification: %s\n' "$results" >&2; exit 1 ;;
           esac
           printf 'all verification jobs succeeded: %s\n' "$results"

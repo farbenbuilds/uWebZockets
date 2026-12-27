@@ -660,6 +660,13 @@ test "router: failed metrics install leaves no listener resources" {
     defer server.deinit();
 
     _ = try server.get("/metrics", dummy_handler);
+    if (!@import("module_options").metrics) {
+        try server.listen("127.0.0.1", 0);
+        try std.testing.expect(!server.metrics_installed);
+        try std.testing.expect(server.metrics() == null);
+        try std.testing.expectEqual(1, server.listener_count);
+        return;
+    }
     const before = open_fd_count() orelse return error.SkipZigTest;
     for (0..16) |_| {
         try std.testing.expectError(
@@ -697,9 +704,10 @@ test "router: cluster workers install the observability route" {
     try group.listen("127.0.0.1", 0);
     for (0..2) |index| {
         const worker = group.worker(index) orelse return error.TestUnexpectedResult;
-        try std.testing.expect(worker.metrics() != null);
-        try std.testing.expect(worker.metrics_installed);
-        try std.testing.expect(worker.router.match("/metrics", .get) != null);
+        const enabled = @import("module_options").metrics;
+        try std.testing.expectEqual(enabled, worker.metrics() != null);
+        try std.testing.expectEqual(enabled, worker.metrics_installed);
+        try std.testing.expectEqual(enabled, worker.router.match("/metrics", .get) != null);
     }
 }
 

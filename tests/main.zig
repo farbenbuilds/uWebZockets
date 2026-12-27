@@ -1,11 +1,43 @@
 comptime {
+    const module_options = @import("module_options");
+    _ = @import("jobs-test/feature_tests.zig");
+    if (module_options.jobs) {
+        _ = @import("jobs-test/types_tests.zig");
+        _ = @import("jobs-test/policy_tests.zig");
+        _ = @import("jobs-test/execution_tests.zig");
+        _ = @import("jobs-test/metrics_tests.zig");
+        _ = @import("jobs-test/config_tests.zig");
+        _ = @import("jobs-test/postgres_tests.zig");
+        _ = @import("jobs-test/postgres_worker_tests.zig");
+        if (module_options.sqlite) {
+            _ = @import("jobs-test/sqlite_tests.zig");
+            _ = @import("jobs-test/service_tests.zig");
+        }
+    }
+    _ = @import("s3-test/feature_tests.zig");
+    if (module_options.s3) {
+        _ = @import("s3-test/endpoint_tests.zig");
+        _ = @import("s3-test/policy_tests.zig");
+        _ = @import("s3-test/signing_tests.zig");
+        _ = @import("s3-test/xml_tests.zig");
+        _ = @import("s3-test/request_tests.zig");
+        _ = @import("s3-test/response_tests.zig");
+        _ = @import("s3-test/service_tests.zig");
+        _ = @import("s3-test/minio_tests.zig");
+    }
+    if (module_options.jwt) _ = @import("app-test/jwt_tests.zig");
+    if (module_options.sessions) _ = @import("app-test/sessions_tests.zig");
+    if (module_options.sessions and module_options.jwt) _ = @import("app-test/auth_routes_tests.zig");
     _ = @import("sql-test/sql_migrate_tests.zig");
     _ = @import("sql-test/sql_metrics_tests.zig");
     _ = @import("sql-test/sql_fuzz_tests.zig");
     _ = @import("app-test/module_service_tests.zig");
     _ = @import("sql-test/sql_service_failure_tests.zig");
     _ = @import("sql-test/sql_wire_tests.zig");
-    if (@import("module_options").sql) {
+    if (module_options.sql) {
+        if (module_options.trace) _ = @import("sql-test/sql_trace_tests.zig");
+        if (module_options.trace) _ = @import("observability-test/chain_tests.zig");
+        if (module_options.sessions) _ = @import("sql-test/session_postgres_tests.zig");
         _ = @import("sql-test/sql_runtime_tests.zig");
         if (@import("builtin").os.tag == .windows) _ = @import("sql-test/sql_iocp_tests.zig");
         _ = @import("sql-test/sql_allocation_ownership_tests.zig");
@@ -17,7 +49,7 @@ comptime {
         _ = @import("sql-test/sql_httparena_tests.zig");
         _ = @import("sql-test/sql_postgres_tests.zig");
     }
-    if (@import("module_options").sqlite) {
+    if (module_options.sqlite) {
         _ = @import("sql-test/sqlite_tests.zig");
         _ = @import("sql-test/sqlite_fuzz_tests.zig");
         _ = @import("sql-test/sql_migration_backend_tests.zig");
@@ -30,7 +62,21 @@ comptime {
     _ = @import("app-test/config_tests.zig");
     _ = @import("core-test/datagram_ring_tests.zig");
     _ = @import("observability-test/dev_log_tests.zig");
+    _ = @import("observability-test/feature_tests.zig");
+    if (module_options.metrics or module_options.trace) _ = @import("observability-test/operation_tests.zig");
+    _ = @import("observability-test/scrape_tests.zig");
+    _ = @import("observability-test/logging_tests.zig");
+    _ = @import("observability-test/metrics_tests.zig");
+    _ = @import("observability-test/exchange_tests.zig");
+    _ = @import("observability-test/http1_tests.zig");
+    _ = @import("observability-test/client_trace_tests.zig");
+    if (module_options.trace) {
+        _ = @import("observability-test/trace_tests.zig");
+        _ = @import("observability-test/otlp_tests.zig");
+    }
+    _ = @import("core-test/activation_tests.zig");
     _ = @import("core-test/core_tests.zig");
+    _ = @import("core-test/drain_tests.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("core-test/iocp_tests.zig");
     _ = @import("core-test/connection_parking_tests.zig");
     _ = @import("fuzz-test/fuzz_main.zig");
@@ -40,6 +86,8 @@ comptime {
     _ = @import("quic-test/file_stream_http3_tests.zig");
     _ = @import("http-test/static_files_tests.zig");
     _ = @import("http-test/static_sidecar_tests.zig");
+    _ = @import("http-test/sse_state_tests.zig");
+    _ = @import("http-test/sse_integration_tests.zig");
     _ = @import("http-test/streaming_request_tests.zig");
     _ = @import("http-test/request_body_tests.zig");
     _ = @import("http-test/request_body_response_tests.zig");
@@ -52,6 +100,7 @@ comptime {
     _ = @import("http2-test/http2_tests.zig");
     _ = @import("http2-test/http2_hpack_tests.zig");
     _ = @import("http2-test/http2_server_tests.zig");
+    _ = @import("http2-test/observability_tests.zig");
     _ = @import("core-test/kernel_tests.zig");
     _ = @import("http-test/middleware_tests.zig");
     _ = @import("http-test/negotiate_tests.zig");

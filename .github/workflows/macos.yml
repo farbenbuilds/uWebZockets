@@ -18,7 +18,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 120
 
-    steps:
+    steps: &runtime_steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,3 +35,15 @@ jobs:
 
       - name: Run macOS test suite
         run: zig build test --summary all
+
+      - name: Run S3 tests on kqueue
+        run: zig build test-unit -Ds3=true -Dtrace=true -Dtest-filter=s3 --summary all --test-timeout 120s
+
+      - name: Run SQLite jobs on kqueue
+        run: zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dtrace=true -Dtest-filter=jobs --summary all --test-timeout 120s
+
+  intel_runtime_tests:
+    name: macOS Intel runtime
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps: *runtime_steps

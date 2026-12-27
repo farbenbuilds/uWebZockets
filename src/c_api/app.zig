@@ -93,7 +93,7 @@ pub export fn uwz_app_shutdown(app_pointer: ?*anyopaque) c_int {
 pub export fn uwz_app_destroy(app_pointer: ?*?*anyopaque) c_int {
     const handle = app_pointer orelse return invalid_argument;
     const app = cast_app(handle.*) orelse return invalid_argument;
-    app_module.deinit_checked(App, &app.app) catch |err| return errors.map_error(err);
+    app.app.deinit_checked() catch |err| return errors.map_error(err);
     app.threaded.deinit();
     std.heap.page_allocator.destroy(app);
     handle.* = null;

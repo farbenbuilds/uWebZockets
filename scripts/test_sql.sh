@@ -87,3 +87,29 @@ export UWZ_SQL_TEST_CJK_PASSWORD
 printf '%s\n' "SQL integration image: $sql_image"
 docker exec "$sql_container" psql -U uwz_test -d uwz_test -Atc 'SHOW server_version'
 "$sql_zig" build test -Dsql=true -Dsqlite=true "$@"
+
+# Give the example an empty migration history, then check the durable
+# acknowledgement from a fresh connection after the worker exits.
+for option in "$@"; do
+    case "$option" in
+        -Djobs|-Djobs=true) ;;
+        *) continue ;;
+    esac
+    docker exec "$sql_container" psql -U uwz_test -d uwz_test -v ON_ERROR_STOP=1 \
+        -c 'CREATE DATABASE uwz_jobs_example' >/dev/null
+    PGHOST=127.0.0.1 PGPORT="$UWZ_SQL_TEST_PORT" PGUSER=uwz_test \
+        PGPASSWORD="$UWZ_SQL_TEST_PASSWORD" PGDATABASE=uwz_jobs_example \
+        PGSSLSERVERNAME=localhost PGSSLROOTCERT="$UWZ_SQL_TEST_CA_PATH" \
+        UWZ_SQL_ALLOW_PLAINTEXT=0 \
+        "$sql_zig" build jobs_postgres -Dsql=true -Dsqlite=true "$@"
+    completed=$(docker exec "$sql_container" psql -U uwz_test -d uwz_jobs_example \
+        -v ON_ERROR_STOP=1 -Atc "SELECT count(*) FROM public.uwz_jobs
+          WHERE kind = 'catalog_revision' AND state = 'completed' AND attempts = 1
+            AND lease_owner IS NULL AND leased_until IS NULL")
+    if [ "$completed" != 1 ]; then
+        printf '%s\n' 'The PostgreSQL example did not acknowledge its job' >&2
+        exit 1
+    fi
+    printf '%s\n' 'PostgreSQL jobs example verified over TLS'
+    break
+done

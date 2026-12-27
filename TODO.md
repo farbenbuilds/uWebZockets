@@ -2,8 +2,8 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> The tagged 2.5.0 release is tracked in Section 11. The next planned
-> patch is 2.5.5 (Section 11.1).
+> Section 17.6 tracks the 2.11.0 implementation. See Section 19 for the
+> release checklist and Section 16 for the next reliability program.
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
 > target, to decide what is open.
@@ -235,8 +235,8 @@ timeline
         v2.7.0 : uz.sessions, uz.jwt, Cookies, Rate Limiting and Auth
         v2.8.0 : uz.metrics, uz.trace, Diagnostics and OTLP
         v2.9.0 : Zero-Downtime Hot Reload, Graceful Drain and Multi-OS CI
-        v2.10.0 : uz.s3 Object Storage (provisional slot)
-        v2.11.0 : uz.jobs Durable Queue and Scheduler (provisional slot)
+        v2.10.0 : uz.s3 Object Storage
+        v2.11.0 : uz.jobs Durable Queue and Scheduler
         v2.12.0 : uz.memory_cache In-Process Cache (provisional slot)
         v2.13.0 : Module Integration, Recipes and Docs
         v2.14.0 : MCP Server Integration over Streamable HTTP (provisional)
@@ -268,8 +268,8 @@ timeline
 | **v2.7.0** | **Sessions, JWT, and Security** | `uz.sessions` sealed-cookie sessions, `uz.jwt` HS/RS/ES/EdDSA and JWKS, cookies, rate limiter, CORS | Session tamper/replay and JWT algorithm-confusion suites pass; HttpArena `production-stack` auth ready |
 | **v2.8.0** | **Metrics and Tracing** | Expanded `uz.metrics`, lock-free counters/histograms, `/metrics`, `uz.trace`, W3C context, OTLP/HTTP export | Zero overhead on request hot paths; OTLP golden tests pass |
 | **v2.9.0** | **Reliability & Multi-OS** | Graceful drain, socket takeover, multi-OS CI | Clean multi-OS test matrix, zero-downtime reload |
-| **v2.10.0** | **Object Storage** (provisional) | `uz.s3`: SigV4, presigned URLs, streaming GET/PUT, multipart, bounded retries | Mock S3 vector suite and optional MinIO gate pass |
-| **v2.11.0** | **Durable Jobs** (provisional) | `uz.jobs`: SQL-backed queue, enqueue-in-transaction, leases, retries, schedules | At-least-once claim, retry, and shutdown tests pass |
+| **v2.10.0** | **Object Storage** | `uz.s3` with SigV4, presigned URLs, streaming GET/PUT, multipart and bounded retries | Mock S3, optional MinIO and the TLS allocation decision |
+| **v2.11.0** | **Durable Jobs** | `uz.jobs` with transactional enqueue, leases, retries and interval schedules | PostgreSQL and SQLite claim, retry, recovery and shutdown tests |
 | **v2.12.0** | **In-Process Cache** (provisional) | `uz.memory_cache`: fixed-capacity typed keyspace, TTL, eviction, stats | No allocation after init; hit/miss/eviction tests pass |
 | **v2.13.0** | **Module Integration** | Service lifecycle, feature flags, recipes, docs, C ABI boundary statement | Every module has a runnable example and a gate |
 | **v2.14.0** | **MCP Server** (provisional) | `uz.mcp`: tool metadata from OpenAPI, `tools/list`, `tools/call`, Streamable HTTP, SSE, sessions, auth, tracing | MCP Inspector/tools-only conformance passes; no tool-call secret leakage |
@@ -1818,7 +1818,7 @@ library dependencies and without coupling protobuf to the server core.
 
 The 2.5.0 release provides `uz.proto` as the shared, bounded wire codec for
 gRPC and application messages. An OTLP trace request golden payload exercises
-the same codec. The production OTLP/HTTP exporter will reuse it in 2.8.0.
+the same codec as the [OTLP/HTTP exporter](src/trace/codec.zig).
 Applications declare schemas in Zig and build without `protoc`.
 [Task O-7](#task-o-7-otlphttp-exporter) ·
 [ADR 0025](docs/adr/0025-standalone-protobuf-and-grpc.md)
@@ -2775,10 +2775,24 @@ the session and JWT layers on top of them.
 **Objective:** enterprise observability with no request-path allocation and no
 blocking export on a worker loop.
 
-**Current state:** `src/observability/metrics.zig` already provides a
-fixed-capacity counter registry and allocation-free Prometheus rendering;
-`App.log_metrics`, the hidden `/metrics` route, and eBPF latency histogram
-reading exist. Extend that module; do not create a second counter registry.
+**Implementation status**
+
+O-1 through O-8 are implemented in the 2.8.0 branch. The original
+`uz.metrics.Registry` now serves both formats. The route remains opt-in.
+Tracing is enabled with `-Dtrace=true`. See [ADR 0026](docs/adr/0026-observability.md),
+[metrics and access logs](docs/metrics.md), [tracing and export](docs/tracing.md)
+and the [runnable example](examples/observability.zig).
+
+The [chain test](tests/observability-test/chain_tests.zig) exercises real
+PostgreSQL, an HTTP PutObject fixture and an in-process job queue. The
+[operation adapters](src/observability/operations.zig) cover application-owned
+S3, job and cache operations. FS-2 through FS-4 retain ownership of the
+standalone modules and their automatic bindings.
+
+The [live parser check](scripts/check_observability.py) covers both
+representations, access logs and trace IDs. [Consumer checks](scripts/check_observability_feature_gates.sh)
+cover disabled and unused features. The [receiver tests](tests/observability-test/otlp_tests.zig)
+exercise TLS, partial success, throttling, retry limits and shutdown.
 
 ### Task O-1: Per-worker metric collector (`src/observability/metrics.zig`)
 
@@ -2866,37 +2880,48 @@ reading exist. Extend that module; do not create a second counter registry.
 
 **Objective:** zero-downtime restarts and robust cross-platform execution.
 
+The 2.9.0 branch implements the worker drain and Linux takeover contracts in
+[ADR 0027](docs/adr/0027-graceful-drain.md). The evidence below covers healthy
+overlap within the configured queue, connection and time limits.
+
 ### Task A-1: Windows accept lifecycle (carry-over from v1.9.0 M4)
 
-**Note:** the canonical plan moved to v1.9.0 M4. Keep this item only if M4 is
-re-declared open. Do not implement two different accept fixes.
-
-- Resolve `AcceptEx` completion context recycling so accepted sockets bind to
-  the worker IOCP port without handle leaks.
-- Run the full unit and integration suites natively on `windows-latest`.
+M4-1 closed `AcceptEx` context recycling in the
+[maintained libxev fork](docs/dependency_forks.md). The
+[native Windows suite and SQL IOCP job](https://github.com/farbenbuilds/uWebZockets/actions/runs/51973890683)
+passed on ancestor `b9d68d8`. The [Windows workflow](.github/workflows/windows.yml)
+uses `windows-2025` and remains the native gate for the 2.9.0 candidate.
 
 ### Task A-2: Windows queued-completion cancellation on close (carry-over from v1.9.0 M4)
 
-**Note:** the canonical plan moved to v1.9.0 M4-2.
-
-- Cancel and drain pending `WSARecv`/`WSASend` with `CancelIoEx`, and release
-  every slot whose callback will never fire, before closing the socket.
+M4-2 closed the queued completion lifecycle. The
+[IOCP regressions](tests/core-test/iocp_tests.zig) now also queue `WSARecv`
+and `WSASend` together, close before the loop runs and reacquire the slot
+only after the target and cancellation completions have retired.
 
 ### Task A-3: Graceful drain state machine (`src/core/drain.zig`)
 
-- On `SIGINT`/`SIGTERM`:
-  1. Close listener sockets so the kernel stops routing new connections.
-  2. Emit `Connection: close` on active HTTP/1.1 connections.
-  3. Emit HTTP/2 `GOAWAY` with the last processed stream ID.
-  4. Emit WebSocket close frames with code 1001 and await handshakes.
-  5. Enforce a configurable drain grace period (for example 5 s) before
-     abortive termination.
+- [x] Stop listeners on SIGINT, SIGTERM or a worker shutdown request.
+- [x] Finish active HTTP/1.1 responses with `Connection: close` where
+      headers remain mutable. [Worker tests](tests/core-test/drain_tests.zig)
+- [x] Emit HTTP/2 GOAWAY with the last admitted stream ID and drain earlier
+      streams. [Backpressure tests](tests/http2-test/drain_tests.zig)
+- [x] Send WebSocket Close 1001 and wait for the peer, including HTTP/2
+      tunnels. [Handshake tests](tests/ws-test/drain_tests.zig)
+- [x] Enforce one monotonic grace deadline per worker. The default is
+      five seconds and `with_drain_grace_ms(0)` requests immediate close.
 
 ### Task A-4: `SO_REUSEPORT` and `systemd` socket activation takeover
 
-- Support Linux socket takeover and `LISTEN_FDS` so a new binary binds before
-  the old instance drains.
-- Verify zero dropped connections during rolling deployment.
+- [x] `listen_rolling` selects the replacement in a dedicated Linux pair.
+      `listen_systemd` adopts the validated manager-owned listener set.
+      [Activation tests](tests/core-test/activation_tests.zig)
+- [x] The [rolling process gate](scripts/check_rolling_restart.py) checks
+      64 requests during startup and 216 handoff requests across 12 clients
+      per mode, eight preconnected clients, 24 uploads, two HTTP/2 streams
+      and 16 WebSockets without retries.
+      Both modes passed on Linux io_uring and epoll. The gate also checks
+      a third generation, TLS, graceful Close and an unresponsive peer.
 
 ---
 
@@ -3045,8 +3070,8 @@ Owners use the repository specialist names.
 | SB-56 | `uz.s3`: SigV4 canonicalization, SSRF, redirects, credential redaction | Fix | v3.7.0 | crypto_tls, http_protocol | Golden vectors and mock-S3 security suite |
 | SB-57 | `uz.jobs`: lease, at-least-once semantics, payload bounds, shutdown | Fix | v3.6.0 | dx_router, verification | Claim/retry/lease/duplicate-delivery tests |
 | SB-58 | `uz.memory_cache`: secrecy, TTL, eviction, capacity, per-worker isolation | Fix | v3.6.0 | dx_router, verification | No-allocation and secret-lifetime tests |
-| SB-59 | `uz.sessions`: AEAD, key rotation, fixation, replay, CSRF | Fix | v3.5.0 | crypto_tls, dx_router | Tamper/replay/rotation matrix |
-| SB-60 | `uz.jwt`: algorithm confusion, JWKS trust, claim validation, key zeroization | Fix | v3.5.0 | crypto_tls, verification | Vectors and algorithm-confusion suite |
+| SB-59 | `uz.sessions`: AEAD, key rotation, fixation, replay, CSRF | Implemented | v2.7.0 | crypto_tls, dx_router | [Sealed-cookie cases](tests/app-test/sessions_tests.zig), [shared revocation](tests/sql-test/session_postgres_tests.zig) |
+| SB-60 | `uz.jwt`: algorithm confusion, JWKS trust, claim validation, key zeroization | Implemented | v2.7.0 | crypto_tls, verification | [Signature and claim vectors](tests/app-test/jwt_tests.zig), [TLS issuer rotation and expiry](tests/transport-test/client_tests.zig) |
 | SB-61 | `uz.proto`: recursion, length, unknown-field, and allocation bounds | Fix | v3.2.0 | http_protocol, verification | Canonical vectors and fuzz corpus |
 | SB-62 | `uz.metrics`: cardinality, label injection, secret leakage | Fix | v3.8.0 | verification, dx_router | Label and redaction tests |
 | SB-63 | `uz.trace`: redaction, sampling, export blocking, queue bounds | Fix | v3.8.0 | verification, transport_io | Golden OTLP and shutdown-flush tests |
@@ -3839,7 +3864,7 @@ that does not use them.
 
 **Relationship to the v2.x sections:** sections 9, 11, 13, and 14 already carry
 the detailed SQL, proto/gRPC, sessions/JWT, and metrics/tracing tasks. This
-section is the integration contract, the missing S3/jobs/cache work, and the
+section is the integration contract, the S3/jobs/cache work, and the
 release mapping. When the two disagree, the more specific task in sections 9,
 11, 13, or 14 wins for its module; this section wins for lifecycle, naming,
 feature gates, and release sequencing.
@@ -3874,28 +3899,29 @@ feature gates, and release sequencing.
 
 ### 17.2 Current module inventory and naming
 
-This inventory reflects the 2.5.0 candidate. Extend the existing module where
+This inventory reflects the 2.11.0 implementation. Extend the existing module where
 it already owns the behavior.
 
 | Capability | Current state | Public name today | New module or change |
 | --- | --- | --- | --- |
+| Graceful shutdown and Linux takeover | Worker deadline and inherited or rolling TCP listeners | `App.listen_rolling`, `App.listen_systemd` | Keep the worker lifecycle in `App` |
 | HTTP conditional GET / ETag | Implemented in `src/http/cache.zig` | `uz.cache` | Keep; do not reuse the name for the new cache |
 | Cookies | RFC 6265 parsing and HMAC signing in `src/http/cookie.zig` | `uz.cookie` | Build `uz.sessions` on top |
 | Auth middleware | Basic/Bearer, CORS, security headers, rate limit in `src/http/middleware.zig` | `uz.middleware` | Extract only when it reduces complexity |
-| Metrics | Fixed counters and Prometheus in `src/observability/metrics.zig` | `uz.metrics` | Expand in place |
+| Metrics | Worker counters, gauges and bounded histograms | `uz.metrics` (default on) | Bind future modules through `uz.diagnostics` |
 | JSON-RPC | `src/rpc/json_rpc.zig` | `uz.json_rpc` | Keep |
 | OpenAPI | `src/http/openapi.zig` | `uz.openapi` | Keep |
-| HTTP client | Bounded HTTP/1.1 in `src/client/` | `uz.client` | Reuse for S3, JWKS, and the OTLP exporter |
+| HTTP client | HTTP/1.1 with bounded producers, sinks and deadlines | `uz.client` | Shared by S3, JWKS and the OTLP exporter |
 | Web Crypto subset | AES-GCM/HMAC/SHA in `src/crypto/subtle.zig` | `uz.crypto_subtle` | Sessions/JWT use it |
 | SQL | Worker-local PostgreSQL and SQLite in `src/sql/` | `uz.sql` (`-Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
-| S3 | Not present | none | `uz.s3` |
-| Jobs | Not present | none | `uz.jobs` |
+| S3 | [Worker-local HTTPS storage](docs/s3.md) | `uz.s3` (`-Ds3=true`) | One connection per attempt until client pooling |
+| Jobs | [Durable SQL queue and interval schedules](docs/jobs.md) | `uz.jobs` (`-Djobs=true -Dsql=true`) | Enable SQLite separately with `-Dsqlite=true` |
 | In-process cache | Not present | none | `uz.memory_cache` |
-| Sessions | Not present as a module | none | `uz.sessions` |
-| JWT | Not present; planned in section 13 | none | `uz.jwt` |
-| Protobuf | Standalone `src/proto/` codec | `uz.proto` (`-Dproto=true`) | Reuse for OTLP |
+| Sessions | Sealed cookies and CSRF | `uz.sessions` (`-Dsessions=true`) | See section 13 |
+| JWT | Claims, signatures and JWKS | `uz.jwt` (`-Djwt=true`) | JWKS call and error metrics |
+| Protobuf | Standalone `src/proto/` codec | `uz.proto` (`-Dproto=true`) | Shared by gRPC and OTLP |
 | gRPC | Optional HTTP/2 profile in `src/grpc/` | `uz.grpc` (`-Dgrpc=true`) | See section 11 interop gates |
-| Tracing | Not present | none | `uz.trace` |
+| Tracing | W3C propagation and OTLP/HTTP | `uz.trace` and `uz.otlp` (`-Dtrace=true`) | Bind future modules through `uz.diagnostics` |
 
 **Naming decision:** `uz.cache` is already the HTTP ETag/conditional-GET helper.
 Do not silently change it. Export the new cache as `uz.memory_cache` and state
@@ -3973,8 +3999,8 @@ integration contract only.
 - [ ] Bound statement, parameter, row, field, and response bytes.
 - [ ] SQLite amalgamation pinned under `vendor/sqlite/`, compiled by `zig cc`.
 - [ ] Migrations with checksums and an advisory/exclusive lock.
-- [ ] SQL pool metrics added to `uz.metrics`.
-- [ ] Trace child spans with statement name, not parameter values.
+- [x] SQL pool metrics added to `uz.metrics`.
+- [x] PostgreSQL and SQLite child spans carry only a statement name or slot ID.
 - [ ] Integration tests: SQLite in CI; PostgreSQL service container with a
       written skip reason when unavailable.
 - [ ] Update [sql](https://github.com/farbenbuilds/uWebZockets/wiki/sql), `README.md`, and [roadmap](https://github.com/farbenbuilds/uWebZockets/wiki/roadmap).
@@ -3983,42 +4009,43 @@ integration contract only.
 
 ### 17.5 FS-2: S3 (`uz.s3`)
 
-**Release:** provisional v2.10.0, or after the client pooling boundary
-(v3.7) if the maintainer requires pooled connections for production S3.
+The 2.10.0 candidate implements [`uz.s3`](docs/s3.md). The
+[S3 gates](CI_CD_PIPELINE.md#s3-gates) cover the verified TLS peer,
+SigV4, XML, retries, consumer symbols and disposable MinIO. Both examples
+ran against MinIO over HTTPS. Each attempt opens a new TLS connection.
 
-**Problem:** object storage is the most common external service after SQL.
-Nilo ships `nilo_s3`; Dusty recommends an external client. µWebZockets has the
-HTTP client, BoringSSL, and bounded buffers, but no SigV4, multipart, or
-presigned URL surface.
+The codec object has no allocator references. BoringSSL can still allocate
+per connection. Release acceptance of this exception remains open in
+[ADR 0020](docs/adr/0020-s3-worker-storage.md).
 
 **Tasks:**
 
-- [ ] Define `src/s3/` with `S3` service config, per-worker client, operation
+- [x] Define `src/s3/` with `S3` service config, per-worker client, operation
       errors, and bounded request/response buffers.
-- [ ] SigV4:
+- [x] SigV4:
       - Canonical request, canonical headers, signed headers, payload hash.
       - HMAC-SHA256 signing key derivation with the existing crypto module.
       - Constant-time comparison for any MAC verification.
       - Clock skew handling and `RequestTimeTooSkewed` mapping.
       - `UNSIGNED-PAYLOAD` policy only over verified TLS, documented.
-- [ ] Operations:
+- [x] Operations:
       - `headObject`, `getObject`, `putObject`, `deleteObject`, `copyObject`.
       - `listObjectsV2` with bounded keys, continuation token, and page size.
       - Multipart create/upload part/complete/abort with bounded part counts
         and part size.
       - Presigned GET/PUT URL generation as a pure function with an expiry.
-- [ ] Streaming:
+- [x] Streaming:
       - GET streams into a caller-owned buffer or sink; never buffers the
         whole object.
       - PUT accepts a bounded body or a producer callback; no unbounded
         retry of a non-rewindable body.
       - Multipart part bodies are bounded and can be retried individually.
-- [ ] Retries:
+- [x] Retries:
       - Idempotent operations only; bounded attempts, exponential backoff with
         jitter, and a deadline.
       - Honor `Retry-After` and `SlowDown` within the bound.
       - Do not retry a partially consumed stream unless it is rewindable.
-- [ ] Security:
+- [x] Security:
       - TLS verification is required; no `verify = false` shortcut.
       - Endpoint validation and an optional allowlist; handle region redirects
         only to the configured endpoint/region.
@@ -4026,81 +4053,78 @@ presigned URL surface.
         except the intended presigned URL.
       - SSRF controls for a caller-supplied endpoint; do not fetch arbitrary
         redirects.
-- [ ] Errors: map HTTP status and S3 error codes to a stable error set;
+- [x] Errors: map HTTP status and S3 error codes to a stable error set;
       include the request id for support without leaking credentials.
-- [ ] Add a bounded XML reader for the S3 error and ListObjectsV2 shapes. Do
+- [x] Add a bounded XML reader for the S3 error and ListObjectsV2 shapes. Do
       not add a general XML dependency; parse only the documented elements and
       reject unexpected nesting or oversized text.
-- [ ] Metrics/tracing: operation, status, bytes, retries, and latency; span
+- [x] Metrics/tracing: operation, status, bytes, retries, and latency; span
       attributes exclude bucket secrets and object bodies.
-- [ ] Tests:
+- [x] Tests:
       - SigV4 golden vectors and presigned URL vectors.
       - Mock S3 loopback server for success, 403, 404, 409, 429, 500, slow
         body, truncated body, and redirect.
       - Multipart complete/abort and part retry.
       - Optional MinIO integration gate with a documented skip reason.
       - Fuzz the canonicalization and XML error parser.
-- [ ] Docs: `docs/s3.md`, a local MinIO example, a presigned-upload example,
+- [x] Docs: `docs/s3.md`, a local MinIO example, a presigned-upload example,
       and an explicit "not an AWS SDK" boundary.
 
-**Depends on:** FS-0, `uz.client`, BoringSSL, `uz.proto` (optional for XML?
-No, S3 uses XML; proto not required), metrics/trace optional.
+Depends on FS-0, `uz.client` and BoringSSL. Metrics and tracing are
+optional. The XML codec has no Protobuf dependency.
 
 ### 17.6 FS-3: Jobs (`uz.jobs`)
 
-**Release:** provisional v2.11.0, after `uz.sql`.
+Implemented in the 2.11.0 candidate. [The jobs guide](docs/jobs.md) and
+[ADR 0021](docs/adr/0021-durable-jobs.md) describe the worker lifecycle,
+SQL migrations and at-least-once delivery. The [jobs gates](CI_CD_PIPELINE.md#jobs-gates)
+exercise both stores, the examples and downstream package consumers.
 
-**Problem:** background work is a core framework capability. Nilo's jobs are a
-database-backed queue with retries and schedules. µWebZockets needs the same
-without adding a broker or a hidden global thread.
-
-**Tasks:**
-
-- [ ] Define `src/jobs/` with `Jobs`, `JobContext`, `JobHandler`, `Enqueue`,
+- [x] Define `src/jobs/` with `Jobs`, `JobContext`, `JobHandler`, `Enqueue`,
       `Schedule`, and `RetryPolicy`.
-- [ ] Storage schema:
+- [x] Storage schema:
       - `id`, `kind`, `payload`, `state`, `attempts`, `max_attempts`,
         `run_at`, `leased_until`, `lease_owner`, `last_error`,
         `created_at`, `updated_at`, `idempotency_key` (optional).
       - Indexes for claim order and lease expiry.
       - Migration owned by `uz.sql` migrations.
-- [ ] Enqueue:
-      - `enqueue(tx, job)` commits with the caller's transaction.
-      - `enqueueDetached` is explicit and documented; no hidden transaction.
+- [x] Enqueue:
+      - `enqueue` commits with the caller's transaction.
+      - `enqueue_detached` explicitly submits outside that transaction.
       - Payload size and kind length are bounded.
-- [ ] Claim:
+- [x] Claim:
       - PostgreSQL: `SELECT ... FOR UPDATE SKIP LOCKED` with a bounded batch.
       - SQLite: single-writer `BEGIN IMMEDIATE` or documented single worker.
       - Lease duration, heartbeat, and expired-lease recovery.
       - At-least-once delivery is the contract; idempotency is the caller's
         responsibility and is documented.
-- [ ] Execution:
-      - Per-worker worker pool with a fixed concurrency.
+- [x] Execution:
+      - Fixed concurrency per worker.
       - `JobContext` exposes `io`, attempt, deadline, and cancellation.
       - Retry with backoff, max attempts, and dead-letter state.
-      - A handler error is recorded with a bounded message; no secret leakage.
-- [ ] Schedules:
-      - Cron or interval schedules with an explicit overlap policy
+      - Handler failures use a bounded reason code without user data.
+- [x] Schedules:
+      - Interval schedules with an explicit overlap policy
         (`skip`, `queue`, `replace`) and missed-tick policy.
       - Use the timing wheel or a bounded poll; no per-job thread.
       - A schedule must declare its policy at compile time or startup; no
         silent default.
-- [ ] Shutdown:
+- [x] Shutdown:
       - Stop claiming, let in-flight jobs finish within a deadline, release
         leases, and stop before the SQL service.
-- [ ] Metrics/tracing: enqueued, claimed, completed, failed, retried, dead,
+- [x] Metrics/tracing: enqueued, claimed, completed, failed, retried, dead,
       queue depth, oldest age, lease expiry; a span per job execution.
-- [ ] Tests:
+- [x] Tests:
       - Enqueue in a committed and rolled-back transaction.
       - Exactly one claim under concurrent workers (where the backend supports
         it); at-least-once semantics under lease expiry.
       - Retry/backoff, max attempts, dead letter, schedule overlap, missed
         tick, shutdown drain, SQLite behavior.
       - No unbounded payload or result storage.
-- [ ] Docs: `docs/jobs.md`, a Postgres example, a SQLite example, a scheduled
+- [x] Docs: `docs/jobs.md`, a Postgres example, a SQLite example, a scheduled
       job example, and the at-least-once/idempotency contract.
 
-**Depends on:** FS-0, FS-1 SQL, timing wheel, metrics/trace optional.
+Depends on FS-0, FS-1 SQL and the timing wheel. Metrics and tracing are optional.
 
 ### 17.7 FS-4: In-process cache (`uz.memory_cache`)
 
@@ -4153,14 +4177,17 @@ rate-limit metadata, rendered fragments, and idempotency data. The existing
 
 **Canonical tasks:** Section 13, M-1 and M-5. Summary:
 
-- [ ] Sealed-cookie sessions with AES-256-GCM and a keyring.
-- [ ] Bounded payload/cookie size; no request-path allocation.
-- [ ] `HttpOnly`, `Secure`, `SameSite`, `Path`, `Max-Age`, expiry.
-- [ ] Session fixation prevention and rotation on privilege change.
-- [ ] Optional store-backed sessions for revocation; stateless default.
-- [ ] CSRF token helper and constant-time comparison.
-- [ ] Tests for tamper, replay, expiry, rotation, size, and concurrent use.
-- [ ] Docs and login/logout examples.
+- [x] Sealed-cookie sessions with AES-256-GCM and a keyring.
+- [x] Bounded payload and cookie buffers with no request-path heap allocation.
+      [JSON field and byte limits](src/sessions/json.zig).
+- [x] `HttpOnly`, `Secure`, `SameSite`, `Path`, `Max-Age`, expiry.
+- [x] Session fixation prevention and rotation on privilege change.
+- [x] Optional [PostgreSQL revocation and idle refresh](tests/sql-test/session_postgres_tests.zig)
+      with stateless sessions by default.
+- [x] CSRF token helper and constant-time comparison.
+- [x] Tests for tamper, replay, expiry, rotation, size, and concurrent use.
+- [x] [Session decisions](docs/adr/0023-sealed-sessions.md) and
+      [login and logout routes](examples/auth_routes.zig).
 
 **Depends on:** FS-0, `uz.cookie`, `uz.crypto_subtle`.
 
@@ -4170,15 +4197,18 @@ rate-limit metadata, rendered fragments, and idempotency data. The existing
 
 **Canonical tasks:** Section 13, M-4 and M-5. Summary:
 
-- [ ] Strict compact JWT parsing; reject `none` and non-canonical base64url.
-- [ ] HS256, RS256, ES256, EdDSA; algorithm allowlist mandatory.
-- [ ] `exp`, `nbf`, `iat`, `iss`, `aud`, `sub`, `jti`; configurable skew.
-- [ ] Bounded token/header/claim sizes; borrowed claims for request lifetime.
-- [ ] Optional JWKS cache with TTL, unknown-`kid` refresh, and SSRF controls.
-- [ ] Constant-time comparison; zeroize secrets; no token logging.
-- [ ] Tests: vectors, alg confusion, expiry, audience/issuer, malformed,
-      oversized, rotation, missing key.
-- [ ] Docs and protected-route examples.
+- [x] Strict compact JWT parsing rejects `none` and non-canonical base64url.
+- [x] HS256, RS256/384/512, ES256/384 and EdDSA with a mandatory allowlist.
+- [x] `exp`, `nbf`, `iat`, `iss`, `aud`, `sub`, `jti` with configurable skew.
+- [x] Bounded tokens, headers and claims. Views borrow caller-owned storage.
+      `Claims.keep` copies registered claims for deferred work.
+- [x] Optional JWKS cache with TTL, unknown-`kid` refresh, and SSRF controls.
+- [x] Constant-time MAC comparison, key clearing and no token logging.
+- [x] [Verification tests](tests/app-test/jwt_tests.zig) cover vectors, algorithm
+      confusion, expiry, audience, issuer, malformed and oversized input.
+      [HTTPS tests](tests/transport-test/client_tests.zig) cover rotation and key misses.
+- [x] [Verification decisions](docs/adr/0024-jwt-verification.md) and
+      [protected routes](examples/auth_routes.zig).
 
 **Depends on:** FS-0, `uz.crypto_subtle`/BoringSSL, optional `uz.client` for
 JWKS.
@@ -4195,9 +4225,7 @@ JWKS.
 - [x] Zero allocation: decode borrows input; encode writes caller storage.
 - [x] Canonical protobuf vectors and round-trip tests.
 - [x] gRPC 5-byte framing, HTTP/2 trailers, cancellation, and status mapping.
-- [ ] OTLP tracing uses `uz.proto` for its payload.
-      The OTLP golden payload already passes through this codec. The exporter
-      remains part of O-7.
+- [x] OTLP tracing uses `uz.proto` for the exporter and golden payloads.
 - [x] No core import of `uz.proto` or `uz.grpc`; disabled builds, and consumers
       enabling only the codec, link without the unused module.
 - [x] gRPC is claimed only after HTTP/2 trailers and `grpcurl` interop pass;
@@ -4215,32 +4243,32 @@ JWKS.
 
 **Canonical tasks:** Section 14, O-1 through O-4 and O-8. Summary:
 
-- [ ] Expand the existing counter registry with gauges and bounded histograms.
-- [ ] Per-worker state; scrape aggregates without a request-path lock.
-- [ ] Prometheus/OpenMetrics rendering with no allocation.
-- [ ] HTTP, WebSocket, HTTP/2, QUIC, SQL, S3, jobs, cache, JWKS, and trace
-      metrics.
-- [ ] Slab saturation, queue depth, pool occupancy, and error counters.
-- [ ] Cardinality bounds; no request-derived labels.
-- [ ] Docs and `/metrics` examples.
+- [x] Expand the existing counter registry with gauges and bounded histograms.
+- [x] Aggregate worker snapshots without a request-path lock.
+- [x] Prometheus/OpenMetrics rendering with no allocation.
+- [x] HTTP, WebSocket, HTTP/2, QUIC, SQL, JWKS and trace metrics plus
+      explicit adapters for S3, jobs and cache outcomes.
+- [x] Slab saturation, queue depth, pool occupancy, and error counters.
+- [x] Fixed labels and bounded cardinality.
+- [x] [Metrics contract and scrape examples](docs/metrics.md).
 
 **Depends on:** FS-0; modules add their own counters when they land.
 
 ### 17.12 FS-9: Tracing (`uz.trace`)
 
-**Release:** v2.8.0 or v2.8.1.
+**Release:** v2.8.0.
 
 **Canonical tasks:** Section 14, O-5 through O-8. Summary:
 
-- [ ] W3C `traceparent`/`tracestate` parse and emit.
-- [ ] Trace/span IDs from injected entropy; sampling decision.
-- [ ] Bounded span, attribute, event, and queue sizes; per-worker buffers.
-- [ ] Server span per request; child spans for SQL, S3, jobs, cache, and
-      outbound client.
-- [ ] OTLP/HTTP protobuf exporter with TLS, batch, retry, and shutdown flush.
-- [ ] Redaction of credentials, cookies, tokens, and raw query parameters.
-- [ ] Golden OTLP tests and a local receiver/mock.
-- [ ] Docs: `docs/tracing.md`, a full request -> SQL -> S3 -> job trace.
+- [x] W3C `traceparent`/`tracestate` parse and emit.
+- [x] Trace/span IDs from injected entropy and parent-based ratio sampling.
+- [x] Bounded spans, attributes, events and per-worker queues.
+- [x] Server spans and SQL, client, S3, job and cache child spans through
+      the bindings described in Section 14.
+- [x] OTLP/HTTP protobuf exporter with TLS, batch, retry, and shutdown flush.
+- [x] Redaction of credentials, cookies, tokens, and raw query parameters.
+- [x] Golden OTLP tests and a local receiver.
+- [x] [Tracing contract](docs/tracing.md) and request-to-job chain.
 
 **Depends on:** FS-0, FS-7 proto, `uz.client`, metrics optional.
 
@@ -4280,16 +4308,15 @@ modules are green.
 | v2.5.0 | `uz.proto`, gRPC | FS-0, HTTP/2 | Proto vectors + gRPC interop |
 | v2.7.0 | `uz.sessions`, `uz.jwt` | FS-0, cookie, crypto, client (JWKS) | Tamper/replay + alg confusion |
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
-| v2.10.0 (prov.) | `uz.s3` | FS-0, client, BoringSSL | SigV4 vectors + mock S3 |
-| v2.11.0 (prov.) | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
+| v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
+| v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
 | v2.14.0 (prov.) | MCP server tools-only | JSON-RPC, OpenAPI, SSE, auth/sessions, trace | MCP conformance + security |
 
 Provisional means the maintainer may move the release slot after the
-dependency and security evidence is known. Do not start S3 before the client
-TLS verification boundary is understood; S3 may use the current one-request
-client, but production guidance must state the pooling limitation.
+dependency and security evidence is known. [S3 production limits](docs/s3.md#configuration-and-trust)
+cover verification, peer pinning and the lack of client pooling.
 
 ### 17.15 Module test matrix and gates
 
@@ -4345,16 +4372,16 @@ change that lands the module.
 
 - [ ] FS-0 lifecycle and feature gates are green.
 - [ ] `uz.sql` supports PostgreSQL and SQLite with typed rows and migrations.
-- [ ] `uz.s3` supports SigV4, get/put/head/delete/list, multipart, and
+- [x] `uz.s3` supports SigV4, get/put/head/delete/list, multipart, and
       presigned URLs with mock/live gates.
-- [ ] `uz.jobs` supports enqueue-in-transaction, leases, retries, and
+- [x] `uz.jobs` supports enqueue-in-transaction, leases, retries, and
       schedules with at-least-once documentation.
 - [ ] `uz.memory_cache` is fixed-capacity, evicting, TTL-aware, and
       allocation-free after init.
-- [ ] `uz.sessions` and `uz.jwt` pass tamper, replay, and algorithm-confusion
+- [x] `uz.sessions` and `uz.jwt` pass tamper, replay, and algorithm-confusion
       suites.
-- [ ] `uz.proto` passes canonical vectors and backs gRPC and OTLP.
-- [ ] `uz.metrics` and `uz.trace` are integrated, redacted, bounded, and
+- [x] `uz.proto` passes canonical vectors and backs gRPC and OTLP.
+- [x] `uz.metrics` and `uz.trace` are integrated, redacted, bounded, and
       exportable.
 - [ ] Every module has a feature gate, docs, a runnable recipe, and a test
       matrix entry.
@@ -4631,7 +4658,7 @@ Not in scope for the first release:
   <https://github.com/modelcontextprotocol/inspector>
 - Existing local modules: `src/rpc/json_rpc.zig`, `src/http/openapi.zig`,
   `src/http/response.zig` (`ServerSentEvents`), `src/http/middleware.zig`,
-  `src/observability/trace.zig` (planned), `src/sessions/` (planned).
+  `src/observability/trace.zig`, `src/sessions/`.
 
 ---
 
@@ -6210,15 +6237,15 @@ rename the HTTP helper to `uz.http_cache` and give `uz.cache` to the store.
 
 | Module | Public name | Current state | New work |
 | --- | --- | --- | --- |
-| SQL | `uz.sql` | none | PostgreSQL wire + pool + typed rows + migrations; SQLite optional |
+| SQL | `uz.sql` | Worker-local PostgreSQL and optional SQLite | Pool metrics and statement spans |
 | S3 | `uz.s3` | none | SigV4, CRUD, list, multipart, presigned URLs |
-| Jobs | `uz.jobs` | none | SQL-backed queue, leases, retries, schedules |
+| Jobs | `uz.jobs` | SQL-backed queue, leases, retries and interval schedules | See Section 17.6 |
 | Cache | `uz.memory_cache` | `uz.cache` is HTTP ETag | Fixed-capacity typed cache |
-| Sessions | `uz.sessions` | cookie parser + HMAC signing exist | Sealed-cookie sessions, keyring, CSRF |
-| JWT | `uz.jwt` | none | HS/RS/ES/EdDSA, claims, JWKS |
-| Proto | `uz.proto` | none | Shared protobuf codec for gRPC and OTLP |
-| Metrics | `uz.metrics` | counters + Prometheus exist | Gauges, histograms, module metrics |
-| Tracing | `uz.trace` | none | W3C context, spans, OTLP/HTTP |
+| Sessions | `uz.sessions` | Sealed cookies, keyring and CSRF | See Section 13 |
+| JWT | `uz.jwt` | Signature verification, claims and JWKS | JWKS call and error metrics |
+| Proto | `uz.proto` | Shared protobuf codec | gRPC and OTLP |
+| Metrics | `uz.metrics` | Worker snapshots, Prometheus and OpenMetrics | See [metrics](docs/metrics.md) |
+| Tracing | `uz.trace` | W3C context, spans and OTLP/HTTP | See [tracing](docs/tracing.md) |
 
 ### P15.5 FS-0: Module foundation and lifecycle
 
@@ -6309,13 +6336,13 @@ lands.
 
 ### P15.8 FS-3: Jobs (`uz.jobs`)
 
-Design summary:
+Section 17.6 tracks the implementation. See [the jobs guide](docs/jobs.md)
+for transaction ownership, recovery and scheduling policies.
 
 - SQL-backed queue using the database the application already has.
 - Schema: id, kind, payload, state, attempts/max, run_at, leased_until,
   lease_owner, last_error, timestamps, optional idempotency key.
-- `enqueue(tx, job)` commits with the caller's transaction; detached enqueue is
-  explicit.
+- `enqueue` commits with the caller's transaction. `enqueue_detached` is explicit.
 - Claim: PostgreSQL `FOR UPDATE SKIP LOCKED`; SQLite single-writer path or
   documented single worker. Bounded batch, lease, heartbeat, expired-lease
   recovery.
@@ -6384,8 +6411,8 @@ Design summary:
   choose the verifier from the token header alone.
 - Claims: exp, nbf, iat, iss, aud, sub, jti; configurable skew and required
   claims; duplicate keys rejected.
-- Bounded token/header/claim sizes; claims borrow the token for request
-  lifetime; `.keep()` for deferred use.
+- Bounded token, header and claim sizes. Views borrow verification scratch.
+  `Claims.keep` copies registered fields for deferred use.
 - Optional JWKS service: bounded cache, `kid` lookup, unknown-key refresh with
   rate limit, TTL, TLS verification, SSRF controls.
 - Constant-time comparisons; zeroize secrets; never log a token or key.
@@ -6464,8 +6491,8 @@ Design summary:
 | v2.5.0 | `uz.proto`, gRPC | FS-0, HTTP/2 | Proto vectors + gRPC interop |
 | v2.7.0 | `uz.sessions`, `uz.jwt` | FS-0, cookie, crypto, client (JWKS) | Tamper/replay + alg confusion |
 | v2.8.0 | `uz.metrics`, `uz.trace` | FS-0, proto, client | Prometheus parse + OTLP golden |
-| v2.10.0 (prov.) | `uz.s3` | FS-0, client, BoringSSL | SigV4 vectors + mock S3 |
-| v2.11.0 (prov.) | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
+| v2.10.0 | `uz.s3` | FS-0, client, BoringSSL | SigV4, mock S3, MinIO and ADR 0020 |
+| v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 (prov.) | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 (prov.) | Integration, recipes, docs | all enabled modules | Full matrix + docs |
 
@@ -6984,13 +7011,13 @@ Create these as decisions land. Keep them short and link the evidence.
 | 0017 | Windows support claim and release evidence | WS-6 |
 | 0018 | Optional module lifecycle, feature gates, and C ABI boundary | WS-11 / FS-0 |
 | 0019 | SQL module: PostgreSQL wire, SQLite, pools, migrations, typed rows | FS-1 |
-| 0020 | S3 module: SigV4, streaming, multipart, presigned URLs, SSRF policy | FS-2 |
-| 0021 | Jobs module: SQL queue, leases, retries, schedules, at-least-once | FS-3 |
+| [0020](docs/adr/0020-s3-worker-storage.md) | S3 ownership, SigV4, streaming, multipart, presigned URLs and endpoint policy | FS-2 |
+| [0021](docs/adr/0021-durable-jobs.md) | Durable SQL jobs, leases, retries, interval schedules and at-least-once delivery | FS-3 |
 | 0022 | In-process cache: fixed capacity, eviction, TTL, per-worker isolation | FS-4 |
-| 0023 | Sessions: sealed cookies, key rotation, fixation, revocation | FS-5 |
-| 0024 | JWT: algorithm allowlist, claims, JWKS, key zeroization | FS-6 |
+| [0023](docs/adr/0023-sealed-sessions.md) | Sealed cookies, key rotation, fixation and revocation | FS-5 |
+| [0024](docs/adr/0024-jwt-verification.md) | JWT algorithm allowlist, claims, JWKS and key zeroization | FS-6 |
 | 0025 | Proto: shared wire codec, gRPC, OTLP, unknown fields | FS-7 |
-| 0026 | Metrics and tracing: cardinality, redaction, OTLP export | FS-8, FS-9 |
+| [0026](docs/adr/0026-observability.md) | Worker-local observability and bounded export | FS-8, FS-9 |
 | 0027 | Module integration, recipes, and release surface | FS-10 |
 
 Numbering may collide with existing ADRs; assign the next free numbers when
@@ -7055,13 +7082,14 @@ graphify update .
 
 ```sh
 # A minimal core build with all optional modules disabled.
-zig build -Dsql=false -Ds3=false -Djobs=false -Dcache=false \
-  -Dsessions=false -Djwt=false -Dproto=false -Dtrace=false
+zig build lib -Dsql=false -Dsqlite=false -Dsessions=false -Djwt=false \
+  -Dproto=false -Dgrpc=false -Dmetrics=false -Dtrace=false
 
 # The module test matrix for one module.
 zig build test -Dsql=true -Dsqlite=true
 zig build test -Dsql=false
-zig build -Dminimal=true
+zig build test -Dtrace=true
+sh scripts/check_observability_feature_gates.sh
 ```
 
 The exact option names must match the build graph once FS-0 lands. These
@@ -7130,8 +7158,8 @@ These are not blockers; record answers as decisions.
     rename the HTTP `uz.cache` to `uz.http_cache` first?
 15. Do sessions need a store-backed revocation mode in the first release, or is
     the sealed-cookie default sufficient?
-16. Does tracing export OTLP/protobuf only, or also OTLP/JSON for easier local
-    debugging?
+16. Resolved for 2.8.0. Tracing exports OTLP/HTTP protobuf and supports a
+    development log sink for local debugging.
 17. Does the C ABI ever expose modules, or is it permanently core-only?
 
 ---
@@ -7407,56 +7435,74 @@ migrated Autobahn verification while preserving the 517-case baseline.
 
 ### v2.7.0 checklist (`uz.sessions`, `uz.jwt`, and Security)
 
-- [ ] Existing cookie parser and middleware are reused, not duplicated.
-- [ ] Sessions (M-1) seal, rotate, expire, and reject tamper/replay.
-- [ ] Rate limiter (M-2) keeps exact-oldest eviction and bounded work.
-- [ ] CORS and security headers (M-3) emit expected policies.
-- [ ] JWT (M-4) verifies HS256/RS256/ES256/EdDSA with an algorithm allowlist.
-- [ ] JWKS cache (M-4) is bounded, TLS-verified, and refresh-limited.
-- [ ] Session/JWT integration (M-5) has login/logout and protected-route
-      examples.
-- [ ] Secrets are zeroized and never logged, traced, or labeled.
+- [x] Sessions reuse the existing cookie parser and formatter. The HTTP
+      middleware retains its public entry points.
+- [x] Sessions (M-1) seal, rotate, expire, and reject tampering. PostgreSQL
+      rejects revoked copies across workers and after restart, and refresh
+      checks expiry again after SQL admission. The stateless
+      fixture retains valid copies through the documented replay window.
+      [Sealed cookies](tests/app-test/sessions_tests.zig) and
+      [PostgreSQL routes](tests/sql-test/session_postgres_tests.zig).
+- [x] Rate limiter (M-2) keeps exact-oldest eviction and bounded work.
+      CORS and security headers (M-3) emit the configured policies.
+      [Middleware tests](tests/http-test/middleware_tests.zig).
+- [x] JWT (M-4) verifies HS256, RS256/384/512, ES256/384 and EdDSA with an algorithm
+      allowlist. The bounded JWKS cache verifies TLS, limits refresh, and
+      expires keys after failed refresh. [JWT tests](tests/app-test/jwt_tests.zig)
+      and [client tests](tests/transport-test/client_tests.zig).
+- [x] Session/JWT integration (M-5) covers login, logout, session-bound CSRF,
+      and local and JWKS-backed bearer routes.
+      [Example](examples/auth_routes.zig) and
+      [production-stack auth fixture](tests/app-test/auth_routes_tests.zig).
+- [x] Authentication clears owned key material and verification scratch on
+      failure. Callers clear successful views after use. The HTTPS example
+      checks credential redaction. Six downstream configurations include
+      both features enabled but unused.
+      [Package gate](scripts/check_auth_feature_gates.sh).
 
 ### v2.8.0 checklist (`uz.metrics` and `uz.trace`)
 
-- [ ] Counters, gauges, and histograms (O-1) track without request contention.
-- [ ] `/metrics` (O-2) outputs valid Prometheus/OpenMetrics text.
-- [ ] Structured logger (O-3) is bounded, redacted, and non-blocking.
-- [ ] Slab and module diagnostics (O-4) warn above 85 percent.
-- [ ] `uz.trace` (O-5, O-6) parses/emits W3C context and creates bounded spans.
-- [ ] OTLP exporter (O-7) batches, retries, redacts, and flushes on shutdown.
-- [ ] A request -> SQL -> S3 -> job trace is visible end to end.
-- [ ] No request-path allocation and no blocking export.
+- [x] Counters, gauges, and histograms (O-1) track without request contention.
+- [x] `/metrics` (O-2) outputs valid Prometheus/OpenMetrics text.
+- [x] Structured logger (O-3) is bounded, redacted, and non-blocking.
+- [x] Slab and module diagnostics (O-4) warn above 85 percent.
+- [x] `uz.trace` (O-5, O-6) parses/emits W3C context and creates bounded spans.
+- [x] OTLP exporter (O-7) batches, retries, redacts, and flushes on shutdown.
+- [x] [Request -> PostgreSQL -> PutObject fixture -> queued job](tests/observability-test/chain_tests.zig)
+      is visible in one seven-span trace (O-8).
+- [x] Observability performs no request-path allocation or blocking export.
 
 ### v2.9.0 checklist (High Availability and Multi-OS)
 
-- [ ] Windows carry-over tasks (A-1, A-2) are closed or confirmed already
+- [x] Windows carry-over tasks (A-1, A-2) are closed or confirmed already
       closed by v1.9.0 M4.
-- [ ] Graceful drain (A-3) emits `GOAWAY` and WebSocket 1001 cleanly under
+- [x] Graceful drain (A-3) emits `GOAWAY` and WebSocket 1001 cleanly under
       load.
-- [ ] Zero-downtime socket handoff (A-4) verified with `SO_REUSEPORT` and
-      `systemd` socket activation.
+- [x] Socket handoff (A-4) completes the [rolling test](scripts/check_rolling_restart.py)
+      without dropped connections using `SO_REUSEPORT` and `systemd` activation.
 
-### v2.10.0 provisional checklist (`uz.s3`)
+### v2.10.0 checklist (`uz.s3`)
 
-- [ ] SigV4 canonicalization and presigned URLs pass golden vectors.
-- [ ] get/put/head/delete/list are bounded and tested against a mock S3.
-- [ ] A bounded XML error/ListObjectsV2 reader rejects unexpected shapes.
-- [ ] Multipart upload completes and aborts correctly.
-- [ ] TLS verification, endpoint allowlist, and credential redaction pass.
-- [ ] Retries are idempotent-only and bounded.
-- [ ] Optional MinIO gate passes or skips with a written reason.
-- [ ] `docs/s3.md` and examples compile.
+- [x] SigV4 canonicalization and presigned URLs pass golden vectors.
+- [x] get/put/head/delete/list are bounded and tested against a mock S3.
+- [x] A bounded XML error/ListObjectsV2 reader rejects unexpected shapes.
+- [x] Multipart upload completes and aborts correctly.
+- [x] TLS verification, endpoint allowlist, and credential redaction pass.
+- [x] Retries are idempotent-only and bounded.
+- [x] Optional MinIO gate passes or skips with a written reason.
+- [x] [S3 documentation](docs/s3.md) links resolve and both examples compile.
+- [ ] Maintainer decision on the BoringSSL allocation exception in
+      [ADR 0020](docs/adr/0020-s3-worker-storage.md).
 
-### v2.11.0 provisional checklist (`uz.jobs`)
+### v2.11.0 checklist (`uz.jobs`)
 
-- [ ] Enqueue-in-transaction commits and rolls back with the caller.
-- [ ] Claim uses `FOR UPDATE SKIP LOCKED` or the documented SQLite path.
-- [ ] Lease expiry, heartbeat, retry, max attempts, and dead letter pass.
-- [ ] Schedules declare overlap and missed-tick policy.
-- [ ] Shutdown drains in-flight jobs and releases leases.
-- [ ] At-least-once semantics and idempotency are documented.
-- [ ] `docs/jobs.md` and examples compile.
+- [x] Enqueue-in-transaction commits and rolls back with the caller.
+- [x] Claim uses `FOR UPDATE SKIP LOCKED` or the documented SQLite path.
+- [x] Lease expiry, heartbeat, retry, max attempts, and dead letter pass.
+- [x] Schedules declare overlap and missed-tick policy.
+- [x] Shutdown drains in-flight jobs and releases leases.
+- [x] At-least-once semantics and idempotency are documented.
+- [x] `docs/jobs.md` and examples compile.
 
 ### v2.12.0 provisional checklist (`uz.memory_cache`)
 

@@ -117,6 +117,9 @@ pub fn cluster(
             for (workers, 0..) |*app_worker, index| {
                 app_worker.* = try WorkerApp.init_configured(io, allocator, config);
                 app_worker.worker_index = index;
+                if (comptime @import("module_options").metrics and config.observability) {
+                    app_worker.metrics_workers = workers;
+                }
                 initialized += 1;
                 try app_worker.attach_cluster_inbox(&inboxes[index]);
             }

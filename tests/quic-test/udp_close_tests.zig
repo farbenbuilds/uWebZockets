@@ -9,7 +9,7 @@ const RawLoop = @FieldType(@FieldType(App, "loop"), "xev_loop");
 const Router = @FieldType(App, "router");
 const Transport = uwz.udp.quic_transport(Engine);
 const StartError = error{ TransportAlreadyStarted, TransportShuttingDown };
-const Shutdown = enum { queued, armed, processing };
+const Shutdown = enum { queued, armed, ready, processing };
 
 const Engine = struct {
     starts: usize = 0,
@@ -49,6 +49,34 @@ fn fd_status(fd: std.posix.fd_t) linux.E {
     return linux.errno(linux.fcntl(fd, linux.F.GETFD, 0));
 }
 
+fn cancel_ready(
+    transport: ?*Transport,
+    _: *RawLoop,
+    _: *xev.Completion,
+    result: xev.Timer.RunError!void,
+) xev.CallbackAction {
+    result catch @panic("datagram shutdown timer failed");
+    transport.?.shutdown();
+    return .disarm;
+}
+
+fn shutdown_with_datagram(loop: *RawLoop, transport: *Transport) !void {
+    const c = @import("c");
+    try loop.run(.no_wait);
+    const sender = c.socket(c.AF_INET, c.SOCK_DGRAM, 0);
+    if (sender < 0) return error.SocketFailed;
+    defer _ = linux.close(sender);
+    var address = @import("test_support").quic_api.Sockaddr.init(transport.local_address);
+    try std.testing.expectEqual(1, c.sendto(sender, "x", 1, 0, @ptrCast(&address.storage), address.length));
+    // The timer queues a cancellation before epoll dispatches this datagram.
+    var timer = try xev.Timer.init();
+    defer timer.deinit();
+    var tick: xev.Completion = .{};
+    timer.run(loop, &tick, 0, Transport, transport, cancel_ready);
+    try loop.run(.no_wait);
+    try std.testing.expect(transport.shutting_down);
+}
+
 fn exercise_close(pool: ?*xev.ThreadPool, phase: Shutdown) !void {
     var loop = try RawLoop.init(.{ .entries = 256, .thread_pool = pool });
     defer loop.deinit();
@@ -60,7 +88,9 @@ fn exercise_close(pool: ?*xev.ThreadPool, phase: Shutdown) !void {
     try result;
 
     if (phase == .armed) try loop.run(.no_wait);
-    if (phase != .processing) {
+    if (phase == .ready) {
+        try shutdown_with_datagram(&loop, &transport);
+    } else if (phase != .processing) {
         transport.shutdown();
         transport.shutdown();
     }

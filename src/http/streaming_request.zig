@@ -1,5 +1,7 @@
 const std = @import("std");
 const request_module = @import("request.zig");
+const tracing = @import("module_options").trace;
+const trace = @import("../observability/trace.zig");
 const fetch = @import("fetch.zig");
 const query_module = @import("query.zig");
 const multipart_module = @import("multipart.zig");
@@ -38,6 +40,13 @@ pub const StreamingRequest = struct {
     query: []const u8,
     headers: fetch.HeadersView,
     params: RouteParamsView,
+    span: if (tracing) ?trace.Handle else void = if (tracing) null else {},
+
+    /// Only a live streaming request borrows the worker span.
+    pub fn trace_span(self: *const StreamingRequest) if (tracing) ?trace.Handle else void {
+        if (!tracing) @compileError("StreamingRequest.trace_span requires -Dtrace=true");
+        return self.span;
+    }
 
     /// Projects pinned metadata without copying arrays or retaining Request.
     pub fn from_request(request: *const request_module.Request) StreamingRequest {
@@ -52,6 +61,7 @@ pub const StreamingRequest = struct {
             .protocol = request.protocol,
             .query = request.query,
             .headers = request.headers(),
+            .span = request.observation.span,
             .params = .{
                 .names = request.route_param_names[0..count],
                 .values = request.route_param_values[0..count],
