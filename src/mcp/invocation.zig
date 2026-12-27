@@ -101,7 +101,7 @@ pub const Call = struct {
         self.tool = tool;
         self.worker = outer.observation.worker;
         self.child = observation.begin(outer, tool.name());
-        observation.record(self.worker, .call);
+        observation.record(&outer.observation, .call);
         self.id.set(msg.id.?);
         self.canonical.set(msg.request_id.?);
         self.progress_token.set(msg.progress_token orelse "");
@@ -370,9 +370,10 @@ pub const Call = struct {
         self.wake = null;
         self.last_progress = null;
         self.total = null;
-        if (status != .ok) observation.record(self.worker, .failed);
-        if (status == .cancelled or status == .timeout) observation.record(self.worker, .cancelled);
-        if (status == .dropped) observation.record(self.worker, .dropped);
+        const exchange = observer.Exchange{ .worker = self.worker, .span = self.child.span };
+        if (status != .ok) observation.record(&exchange, .failed);
+        if (status == .cancelled or status == .timeout) observation.record(&exchange, .cancelled);
+        if (status == .dropped) observation.record(&exchange, .dropped);
         // The audit callback can synchronously clear the session during shutdown.
         const principal = self.owner.table.slots[self.key.index].principal;
         const audit = Audit{

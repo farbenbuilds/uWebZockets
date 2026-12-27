@@ -8,12 +8,31 @@ const trace = @import("../observability/trace.zig");
 
 pub const Event = metrics.McpEvent;
 
-/// The worker owns both the registry and the active trace slots.
-pub inline fn record(worker: ?*const http.Worker, event: Event) void {
-    if (!options.metrics) return;
-    const owner = worker orelse return;
-    const registry = owner.registry orelse return;
-    metrics.add_mcp(registry, event, 1);
+/// Expiry and slow subscribers use the worker after their request has ended.
+pub fn record(exchange: *const http.Exchange, event: Event) void {
+    const owner = exchange.worker orelse return;
+    if (options.metrics) {
+        if (owner.registry) |registry| metrics.add_mcp(registry, event, 1);
+    }
+    if (!options.trace) return;
+    const tracer = owner.tracer orelse return;
+    const name: []const u8 = switch (event) {
+        .session_opened => "mcp.session.open",
+        .session_closed => "mcp.session.close",
+        .rate_limited => "mcp.rate_limit",
+        .dropped => "mcp.drop",
+        // The invocation span already records its duration and outcome.
+        .call, .failed, .cancelled => return,
+    };
+    const parent = if (exchange.span) |span| blk: {
+        if (tracer != span.worker) return;
+        break :blk trace.parent(span);
+    } else null;
+    const now = clock.unix_ns(owner.io);
+    const span = trace.start(tracer, .{ .name = name, .start_ns = now, .parent = parent }) catch return;
+    const failed = event == .dropped or event == .rate_limited;
+    trace.set_status(span, if (failed) .failed else .ok);
+    trace.end(span, now);
 }
 
 /// Retain only until completion on the same worker. The HTTP span stays transport-owned.

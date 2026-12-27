@@ -17,6 +17,8 @@ from prometheus_client.parser import text_string_to_metric_families as prometheu
 TRACE = "11111111111111111111111111111111"
 HIT_TRACE = "33333333333333333333333333333333"
 MISS_TRACE = "44444444444444444444444444444444"
+OPEN_TRACE = "55555555555555555555555555555555"
+CLOSE_TRACE = "66666666666666666666666666666666"
 SECRET = "never-expose-this-marker"
 HOST = "127.0.0.1"
 CLASSES = {"1xx", "2xx", "3xx", "4xx", "5xx", "other"}
@@ -161,7 +163,7 @@ def exercise_mcp(port, token):
     fields["Authorization"] = f"Bearer {SECRET}"
     send("initialize", 1, hello, status=401)
     fields["Authorization"] = f"Bearer {token}"
-    headers, result = send("initialize", 1, hello)
+    headers, result = send("initialize", 1, hello, trace=OPEN_TRACE)
     require(result["protocolVersion"] == version, "wrong MCP protocol version")
     require(result["capabilities"] == {"tools": {"listChanged": True}}, "wrong MCP capabilities")
     session = headers["Mcp-Session-Id"]
@@ -181,7 +183,7 @@ def exercise_mcp(port, token):
                    trace=MISS_TRACE)
     require(miss["isError"] is True and miss["structuredContent"] == {"error": "Not found"},
             "MCP cache miss was not a tool error")
-    send(None, status=204)
+    send(None, status=204, trace=CLOSE_TRACE)
     return expected, (token, session)
 
 
@@ -189,16 +191,21 @@ def check_mcp_spans(logs, trace, server_id):
     # The development sink exports IDs and completion order, but omits parent IDs.
     spans = re.findall(rf'trace_id={trace} span_id=([0-9a-f]{{16}}) name="([^"]+)" status=(\w+)',
                        logs)
-    hit = trace == HIT_TRACE
-    expected = [("cache.hit" if hit else "cache.miss", "ok"),
-                ("mcp.tools.call", "ok" if hit else "failed"), ("POST", "ok")]
+    if trace == OPEN_TRACE:
+        expected = [("mcp.session.open", "ok"), ("POST", "ok")]
+    elif trace == CLOSE_TRACE:
+        expected = [("mcp.session.close", "ok"), ("DELETE", "ok")]
+    else:
+        hit = trace == HIT_TRACE
+        expected = [("cache.hit" if hit else "cache.miss", "ok"),
+                    ("mcp.tools.call", "ok" if hit else "failed"), ("POST", "ok")]
     actual = [(name, status) for _, name, status in spans]
     require(actual == expected, f"wrong MCP trace chain {actual}")
-    require(len({span[0] for span in spans}) == 3 and spans[-1][0] == server_id,
+    require(len({span[0] for span in spans}) == len(expected) and spans[-1][0] == server_id,
             "MCP trace did not end with the correlated HTTP span")
 
 
-def check_dashboard(port, requests, hits, misses, tools=0):
+def check_dashboard(port, requests, hits, misses, mcp_spans=0):
     status, headers, page = request(port, f"/dashboard?secret={SECRET}", "text/html")
     require(status == 200, f"dashboard returned {status}")
     require(headers.get_content_type() == "text/html" and headers.get_content_charset() == "utf-8",
@@ -214,7 +221,7 @@ def check_dashboard(port, requests, hits, misses, tools=0):
     require(values["cache-hits"] == hits and values["cache-misses"] == misses, "dashboard cache")
     require(values["dropped"] == 0, "dashboard trace loss")
     # The current request is active. Each item lookup adds a completed child span.
-    completed = requests - 1 + hits + misses + tools
+    completed = requests - 1 + hits + misses + mcp_spans
     require(values["delivered"] + values["pending"] <= completed, "extra dashboard spans")
     return values["delivered"], values["pending"]
 
@@ -247,11 +254,12 @@ def exercise(server, port, s3, token):
     require(request(port, "/metrics", "application/json")[0] == 406, "unsupported scrape format")
     # A batch in transit appears in neither counter until the sink accepts it.
     requests = 6 + len(mcp_records)
-    tools = 2 if token else 0
+    # Initialization, two calls and explicit session termination.
+    mcp_spans = 4 if token else 0
     lookups = 2 if token else 1
-    initial = requests + tools + 2 * lookups
+    initial = requests + mcp_spans + 2 * lookups
     for attempt in range(8):
-        delivered, pending = check_dashboard(port, requests + 1 + attempt, lookups, lookups, tools)
+        delivered, pending = check_dashboard(port, requests + 1 + attempt, lookups, lookups, mcp_spans)
         if delivery_complete(delivered, pending, initial + attempt, initial):
             print(f"Dashboard validated {delivered} delivered and {pending} pending spans")
             status, headers, body = request(port, f"/ready?secret={SECRET}")
@@ -320,7 +328,7 @@ def main():
         require(record["timestamp"] > 0 and record["latency_us"] >= 0, "timing")
         trace = record["trace_id"]
         require(f"trace_id={trace} span_id={record['span_id']} " in logs, "missing server span")
-        if trace in (HIT_TRACE, MISS_TRACE):
+        if trace in (HIT_TRACE, MISS_TRACE, OPEN_TRACE, CLOSE_TRACE):
             check_mcp_spans(logs, trace, record["span_id"])
     require('name="cache.hit"' in logs and 'name="cache.miss"' in logs, "missing cache spans")
     print("JSON access logs and exported spans agree after graceful shutdown")

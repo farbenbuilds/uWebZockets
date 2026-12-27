@@ -33,16 +33,18 @@ test "MCP observation merges worker totals without changing HTTP accounting" {
     var second: metrics.Registry = .{};
     const a: http.Worker = .{ .io = testing.io, .registry = &first };
     const b: http.Worker = .{ .io = testing.io, .registry = &second };
-    observation.record(null, .call);
-    observation.record(&.{ .io = testing.io }, .call);
-    observation.record(&a, .session_opened);
-    observation.record(&a, .session_closed);
-    observation.record(&a, .call);
-    observation.record(&a, .failed);
-    observation.record(&b, .call);
-    observation.record(&b, .cancelled);
-    observation.record(&b, .dropped);
-    observation.record(&b, .rate_limited);
+    const left: http.Exchange = .{ .worker = &a };
+    const right: http.Exchange = .{ .worker = &b };
+    observation.record(&.{}, .call);
+    observation.record(&.{ .worker = &.{ .io = testing.io } }, .call);
+    observation.record(&left, .session_opened);
+    observation.record(&left, .session_closed);
+    observation.record(&left, .call);
+    observation.record(&left, .failed);
+    observation.record(&right, .call);
+    observation.record(&right, .cancelled);
+    observation.record(&right, .dropped);
+    observation.record(&right, .rate_limited);
     var snapshot: metrics.Registry = .{};
     metrics.merge(&snapshot, &first);
     metrics.merge(&snapshot, &second);
@@ -80,6 +82,47 @@ fn entropy(context: ?*anyopaque, bytes: []u8) error{EntropyFailed}!void {
     const next: *u8 = @ptrCast(context orelse return error.EntropyFailed);
     @memset(bytes, next.*);
     next.* += 1;
+}
+
+test "MCP observation traces session and pressure events without a metrics registry" {
+    if (!options.mcp or !options.trace) return;
+    var slots: [2]trace.Slot = @splat(.{});
+    var completed: [1]trace.Span = undefined;
+    var next: u8 = 1;
+    var tracer: trace.Worker = .{
+        .slots = &slots,
+        .queue = .{ .storage = &completed },
+        .entropy = .{ .context = &next, .fill = entropy },
+    };
+    const worker: http.Worker = .{ .io = testing.io, .tracer = &tracer };
+    var request: support.Request = .{ .method = "POST", .path = "/mcp", .body = "secret-value" };
+    try request.add_header("Mcp-Session-Id", "secret-session");
+    http.begin(&worker, &request, .http1);
+    const parent = request.trace_span().?;
+    var span: trace.Span = undefined;
+    const events = [_]observation.Event{ .session_opened, .session_closed, .rate_limited, .dropped };
+    const names = [_][]const u8{ "mcp.session.open", "mcp.session.close", "mcp.rate_limit", "mcp.drop" };
+    for (events, names) |event, name| {
+        observation.record(&request.observation, event);
+        try testing.expect(trace.pop(&tracer.queue, &span));
+        try testing.expectEqualStrings(name, span.name[0..span.name_len]);
+        try testing.expectEqual(parent.context.trace_id, span.context.trace_id);
+        try testing.expectEqual(parent.context.span_id, span.parent_span_id.?);
+        const failed = event == .rate_limited or event == .dropped;
+        try testing.expectEqual(if (failed) trace.Status.failed else .ok, span.status);
+        try testing.expectEqual(0, span.attribute_count);
+        try testing.expect(std.mem.find(u8, std.mem.asBytes(&span), "secret-") == null);
+    }
+    http.finish(&request, 200, "");
+    try testing.expect(trace.pop(&tracer.queue, &span));
+    // Expiry and subscriber overflow can happen without a live HTTP parent.
+    for ([_]observation.Event{ .session_closed, .dropped }) |event| {
+        observation.record(&.{ .worker = &worker }, event);
+        try testing.expect(trace.pop(&tracer.queue, &span));
+        try testing.expect(span.parent_span_id == null);
+        try testing.expectEqual(0, span.attribute_count);
+    }
+    try testing.expectEqual(0, trace.dropped(&tracer));
 }
 
 test "MCP observation inherits HTTP context and copies only a registered tool name" {

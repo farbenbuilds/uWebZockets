@@ -151,7 +151,7 @@ pub const Server = struct {
         _ = scheduler.cancel(&self.alarm);
         for (&self.table.slots, 0..) |*slot, index| {
             if (!slot.active or slot.retiring) continue;
-            self.retire(.{ .index = index, .generation = slot.generation }, .shutdown);
+            self.retire(.{ .index = index, .generation = slot.generation }, .shutdown, null);
         }
     }
 
@@ -163,21 +163,26 @@ pub const Server = struct {
         std.crypto.secureZero(u8, std.mem.asBytes(&self.random));
     }
 
-    fn retire(self: *Server, session: sessions.Handle, reason: @import("../http/abort.zig").AbortReason) void {
+    fn retire(
+        self: *Server,
+        session: sessions.Handle,
+        reason: @import("../http/abort.zig").AbortReason,
+        exchange: ?*const observer.Exchange,
+    ) void {
         const channel = &self.channels[session.index];
         self.table.slots[session.index].retiring = true;
         const listener = channel.listener;
         channel.listener = null;
         channel.pending.cancel(reason);
         if (listener) |stream| stream.close();
-        observation.record(channel.worker, .session_closed);
+        observation.record(exchange orelse &.{ .worker = channel.worker }, .session_closed);
         channel.worker = null;
         const removed = sessions.remove(&self.table, session);
         std.debug.assert(removed);
     }
 
     fn reap(self: *Server, now: u64) void {
-        while (sessions.expired(&self.table, now)) |session| self.retire(session, .timeout);
+        while (sessions.expired(&self.table, now)) |session| self.retire(session, .timeout, null);
     }
 
     fn tick(ctx: *anyopaque) void {
@@ -221,7 +226,7 @@ pub const Server = struct {
         for (&self.channels) |*channel| {
             const listener = channel.listener orelse continue;
             if (reply.send(listener, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}")) continue;
-            observation.record(channel.worker, .dropped);
+            observation.record(&.{ .worker = channel.worker }, .dropped);
             channel.listener = null;
             listener.close();
         }
@@ -267,7 +272,7 @@ pub const Server = struct {
             if (!sessions.consume_session(&self.table, rates, key, now)) return limited(req, res);
         }
         if (std.mem.eql(u8, req.method, "DELETE")) {
-            self.retire(session orelse return bad_request(res), .caller);
+            self.retire(session orelse return bad_request(res), .caller, &req.observation);
             return reply.empty(res, "204 No Content");
         }
         if (std.mem.eql(u8, req.method, "GET")) return self.listen(req, res, session orelse return bad_request(res));
@@ -292,9 +297,9 @@ pub const Server = struct {
         const key = sessions.create(&self.table, entropy, identity.principal, version, now, self.config.ttl_ms) catch
             return reply.empty(res, "503 Service Unavailable");
         self.channels[key.index].worker = req.observation.worker;
-        observation.record(req.observation.worker, .session_opened);
+        observation.record(&req.observation, .session_opened);
         reply.initialized(res, &self.table.slots[key.index].id, body) catch {
-            self.retire(key, .connection_closed);
+            self.retire(key, .connection_closed, &req.observation);
             if (!res.is_started()) reply.empty(res, "503 Service Unavailable");
         };
     }
@@ -311,7 +316,7 @@ pub const Server = struct {
         const listener = reply.stream(req, res, self.config.limits) orelse return;
         const status = listener.send_comment("connected") catch .disconnected;
         if (status != .queued) {
-            observation.record(req.observation.worker, .dropped);
+            observation.record(&req.observation, .dropped);
             return listener.close();
         }
         channel.listener = listener;
@@ -402,7 +407,7 @@ pub const Server = struct {
 };
 
 fn limited(req: *const Request, res: *Response) void {
-    observation.record(req.observation.worker, .rate_limited);
+    observation.record(&req.observation, .rate_limited);
     reply.empty(res, "429 Too Many Requests");
 }
 
