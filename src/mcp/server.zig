@@ -271,7 +271,7 @@ pub const Server = struct {
         const version = wire.negotiated_version(msg.version) orelse
             return reply.failure(res, msg.id, -32602, "Unsupported protocol version");
         var bytes: [512]u8 = undefined;
-        const body = results.initialize(&bytes, msg.id.?, version, "uWebZockets", release.string) catch
+        const body = results.initialize(&bytes, msg.id.?, version, "uWebZockets", release.string, reply.supports_events(res)) catch
             return reply.failure(res, msg.id, -32603, "Internal error");
         var entropy: [16]u8 = undefined;
         defer std.crypto.secureZero(u8, &entropy);
@@ -288,6 +288,9 @@ pub const Server = struct {
 
     fn listen(self: *Server, req: *Request, res: *Response, key: sessions.Handle) void {
         if (!self.table.slots[key.index].initialized) return bad_request(res);
+        if (!reply.supports_events(res)) {
+            return res.end_with_headers_best_effort("405 Method Not Allowed", "Allow: POST, DELETE\r\nCache-Control: no-store\r\n", "");
+        }
         const channel = &self.channels[key.index];
         if (channel.listener) |listener| {
             if (listener.is_active()) return reply.empty(res, "409 Conflict");

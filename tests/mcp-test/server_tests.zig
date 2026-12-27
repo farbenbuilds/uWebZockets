@@ -174,7 +174,7 @@ const Fixture = struct {
         @memcpy(&self.sid, fields[at..][0..self.sid.len]);
         self.active = true;
         try expect(contains(u8, fields, "Cache-Control: no-store") != null);
-        try expect(contains(u8, self.reply.body(), "\"capabilities\":{\"tools\":{\"listChanged\":true}") != null);
+        try expect(contains(u8, self.reply.body(), "\"capabilities\":{\"tools\":{\"listChanged\":false}") != null);
         try expect(contains(u8, self.reply.body(), "\"id\":\"start\"") != null);
     }
 
@@ -493,4 +493,17 @@ test "MCP server unwraps positional arrays for a pinned procedure" {
         \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"answer","arguments":{"input":[1,2]}}}
     );
     try expect(contains(u8, f.reply.body(), "\"structuredContent\":{\"sum\":3}") != null);
+}
+
+test "MCP server advertises GET notifications only on transports supporting SSE" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    try f.start();
+    try f.open();
+    try expect(contains(u8, f.reply.body(), "\"listChanged\":true") == null);
+    try f.send(.post, init_done);
+    try f.send(.get, "");
+    try strings("405 Method Not Allowed", f.reply.status);
+    try expect(contains(u8, f.reply.fields[0..f.reply.fields_len], "Allow: POST, DELETE") != null);
 }

@@ -174,7 +174,7 @@ test "MCP wire encodes tools-only initialization and bounded JSON-RPC replies" {
         "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-06-18\"," ++
             "\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"a\\\"b\"," ++
             "\"version\":\"1\"}},\"id\":2}",
-        try results.initialize(&bytes, "2", "2025-06-18", "a\"b", "1"),
+        try results.initialize(&bytes, "2", "2025-06-18", "a\"b", "1", true),
     );
     const response = try results.ping(&bytes, "\"\\u0061\"");
     try expect_equal("{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":\"\\u0061\"}", response);
@@ -256,7 +256,7 @@ test "MCP wire keeps multiline structured results on one SSE data line" {
     try expect(std.mem.indexOf(u8, reply, "[\"\\r\\n\", true]") != null);
     try expect_error(error.InvalidResult, results.failure(&bytes, "1 \n", -1, "public"));
     try expect_error(error.InvalidResult, results.failure(&bytes, null, -1, "\xff"));
-    try expect_error(error.InvalidResult, results.initialize(&bytes, "1", "fake", "a", "b"));
+    try expect_error(error.InvalidResult, results.initialize(&bytes, "1", "fake", "a", "b", false));
 }
 
 test "MCP wire rejects oversized unescaped keys and fields without exhausting scratch" {

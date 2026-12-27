@@ -151,6 +151,7 @@ pub fn main(init: std.process.Init) !void {
 
     var app = try App.init_configured(init.io, init.gpa, .{
         .max_connections = 8,
+        .max_sse_sessions = if (mcp_enabled) 4 else 0,
         .observability = true,
         .enable_dev_log = false,
     });

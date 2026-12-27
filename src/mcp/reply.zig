@@ -33,6 +33,16 @@ pub fn failure(res: *Response, id: ?[]const u8, code: i32, message: []const u8) 
     json(res, data);
 }
 
+pub fn supports_events(res: *const Response) bool {
+    const pool = res.sse_pool orelse return false;
+    if (pool.slots.len == 0) return false;
+    return switch (res.target) {
+        .tcp => true,
+        .http2 => |target| target.sse_connection != null,
+        .http3 => false,
+    };
+}
+
 pub fn stream(req: *const Request, res: *Response, limits: Limits) ?sse.Session {
     // Event IDs are deliberately absent. There is no per-session replay buffer.
     if (req.has_header("last-event-id")) {

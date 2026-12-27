@@ -29,12 +29,15 @@ pub fn initialize(
     version: []const u8,
     server_name: []const u8,
     server_version: []const u8,
+    list_changed: bool,
 ) WriteError![]const u8 {
     if (wire.negotiated_version(version) == null) return error.InvalidResult;
     var writer = Writer.fixed(output);
     try writer.writeAll(result_prefix ++ "{\"protocolVersion\":");
     try write_string(&writer, version);
-    try writer.writeAll(",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":");
+    try writer.writeAll(",\"capabilities\":{\"tools\":{\"listChanged\":");
+    try writer.writeAll(if (list_changed) "true" else "false");
+    try writer.writeAll("}},\"serverInfo\":{\"name\":");
     try write_string(&writer, server_name);
     try writer.writeAll(",\"version\":");
     try write_string(&writer, server_version);
