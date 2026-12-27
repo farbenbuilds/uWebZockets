@@ -180,6 +180,18 @@ test "sqlite: VM execution budget interrupts work and resets connection" {
     try std.testing.expectEqual(@as(i64, 1), try (try rows.next()).?.get(i64, 0));
 }
 
+test "sqlite: VM execution budget is per query across prepared statement reuse" {
+    var statements: [2]sqlite.Prepared = @splat(.{});
+    var lookaside: [8192]u8 align(8) = undefined;
+    var db = try sqlite.Db.init(.{ .max_vm_steps = 1000 }, &statements, &lookaside);
+    defer db.deinit();
+    try db.prepare(0, "SELECT 1");
+    try db.prepare(1, "WITH RECURSIVE n(v) AS (VALUES(0) UNION ALL SELECT v+1 FROM n WHERE v<500) SELECT v FROM n");
+    db.seal();
+    for (0..512) |_| try db.exec(0, &.{});
+    try std.testing.expectError(error.QueryTimeout, db.exec(1, &.{}));
+}
+
 test "sqlite: requested WAL fails when the database cannot enable it" {
     var statements: [1]sqlite.Prepared = @splat(.{});
     var lookaside: [8192]u8 align(8) = undefined;

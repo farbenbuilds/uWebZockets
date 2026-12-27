@@ -186,6 +186,9 @@ pub const Db = struct {
         self.active_index = index;
         if (features.trace) self.child = child;
         self.generation +%= 1;
+        // SQLite schedules progress using this cumulative counter, even
+        // after reset. Share a fresh budget across all rows of this query.
+        _ = c.sqlite3_stmt_status(handle, c.SQLITE_STMTSTATUS_VM_STEP, 1);
         self.begin_bounded_work();
         return .{ .db = self, .handle = handle, .generation = self.generation };
     }
