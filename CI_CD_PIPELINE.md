@@ -197,7 +197,8 @@ sh scripts/check_package_paths.sh -Dsql=true -Dsqlite=true -Djobs=true
 ```
 
 The package gate checks the disabled, unused, SQL-only, PostgreSQL and
-SQLite variants, including rejection of jobs without SQL. The Windows and
+SQLite variants, including rejection of jobs without SQL. It also compiles
+the Zig snippets from the jobs guide against the public package. The Windows and
 macOS runtime workflows exercise SQLite on IOCP and kqueue. Their live
 PostgreSQL tests skip with a named reason outside the Docker fixture.
 

@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
     const sql_enabled = b.option(bool, "sql", "Compile the optional SQL consumer") orelse false;
     const sqlite_enabled = b.option(bool, "sqlite", "Compile the optional SQLite consumer") orelse false;
     const jobs_enabled = b.option(bool, "jobs", "Compile the optional jobs consumer") orelse false;
+    const jobs_guide = b.option(std.Build.LazyPath, "jobs-guide", "Compile the extracted jobs guide snippets");
     const exercise_jobs = b.option(bool, "exercise-jobs", "Exercise the jobs API") orelse true;
     const sessions_enabled = b.option(bool, "sessions", "Compile the optional sealed-session consumer") orelse false;
     const jwt_enabled = b.option(bool, "jwt", "Compile the optional JWT consumer") orelse false;
@@ -37,7 +38,7 @@ pub fn build(b: *std.Build) void {
     const executable = b.addExecutable(.{
         .name = "package_consumer",
         .root_module = b.createModule(.{
-            .root_source_file = b.path(if (proto_only) "proto_only.zig" else "main.zig"),
+            .root_source_file = jobs_guide orelse b.path(if (proto_only) "proto_only.zig" else "main.zig"),
             .target = target,
             .optimize = optimize,
         }),

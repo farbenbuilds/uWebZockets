@@ -73,3 +73,35 @@ probe unused false false false "$@" -Dsql=true -Djobs=true -Dsqlite=true \
     -Dexercise-sql=false -Dexercise-jobs=false
 probe postgres true true false "$@" -Dsql=true -Djobs=true -Dexercise-sql=false
 probe sqlite true true true "$@" -Dsql=true -Djobs=true -Dsqlite=true -Dexercise-sql=false
+
+# Compile the guide's Zig blocks with the borrowed inputs described in the text.
+guide=$output/jobs_guide.zig
+cat >"$guide" <<'ZIG'
+const std = @import("std");
+const uz = @import("uWebZockets");
+const App = uz.ConfiguredAppWithTimeout(1, 1024, 4096, 0);
+
+pub fn main() void {
+    std.mem.doNotOptimizeAway(&check);
+}
+
+fn check(
+    app: *App,
+    database: *uz.sql.Sql,
+    handlers: [1]uz.jobs.Handler,
+    transaction: uz.sql.Tx,
+    context: *anyopaque,
+    on_insert: uz.jobs.EnqueueCallback,
+) !void {
+    var operation: uz.jobs.EnqueueOperation = .{};
+    var tx = transaction;
+ZIG
+awk '
+    /^```zig$/ { block = 1; count++; next }
+    /^```$/ { block = 0; next }
+    block { print }
+    END { if (block || count != 3) exit 1 }
+' "$repo_root/docs/jobs.md" >>"$guide"
+printf '%s\n' 'try refresh.validate();' '}' >>"$guide"
+zig build check "$@" -Dsql=true -Djobs=true -Djobs-guide="$guide"
+printf '%s\n' 'Jobs guide snippets compile against the package'
