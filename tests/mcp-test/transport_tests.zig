@@ -102,3 +102,15 @@ test "MCP transport development policy checks the bound listeners before any wor
         try std.testing.expectEqual(expected, probe.loopback);
     }
 }
+
+test "MCP transport canonicalizes JSON integer captures and preserves string spelling" {
+    var storage: http.Synthetic = undefined;
+    for ([_][]const u8{ "3e0", "3e+0", "3.0", "0.03e2", "30e-1" }) |value| {
+        var buf: [64]u8 = undefined;
+        const raw = try std.fmt.bufPrint(&buf, "{{\"id\":{s}}}", .{value});
+        const req = try storage.prepare(&.{}, .get, "/p/:id", raw, raw);
+        try expect_string("/p/3", req.target);
+    }
+    const req = try storage.prepare(&.{}, .get, "/p/:id", "{\"id\":\"3.0\"}", "");
+    try expect_string("/p/3.0", req.target);
+}

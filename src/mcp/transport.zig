@@ -159,7 +159,12 @@ fn parameter(writer: *std.Io.Writer, args: []const u8, key: []const u8) !void {
         if (found) return error.InvalidArguments;
         found = true;
         const value = switch (try scanner.nextAllocMax(scratch.allocator(), .alloc_if_needed, max_path_bytes)) {
-            .string, .allocated_string, .number, .allocated_number => |value| value,
+            .string, .allocated_string => |text| text,
+            .number, .allocated_number => |raw| number: {
+                const integer = @import("schema.zig").integer_value(raw) catch break :number raw;
+                try writer.print("{d}", .{integer});
+                continue;
+            },
             else => return error.InvalidArguments,
         };
         if (value.len == 0 or std.mem.eql(u8, value, ".") or std.mem.eql(u8, value, "..")) return error.InvalidArguments;

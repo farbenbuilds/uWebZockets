@@ -298,9 +298,9 @@ fn read_number(scanner: *std.json.Scanner) ValueError![]const u8 {
     };
 }
 
-// JSON Schema integers include 4.2e1. Normalize the scanner's validated
-// decimal token exactly so a fractional tail cannot round to an integer.
-fn integer_value(raw: []const u8) ValueError!i64 {
+/// Normalize a scanner-validated JSON number for schema bounds and path
+/// captures. Convert 4.2e1 exactly without rounding fractional tails.
+pub fn integer_value(raw: []const u8) ValueError!i64 {
     if (std.mem.indexOfAny(u8, raw, ".eE") == null) {
         return std.fmt.parseInt(i64, raw, 10) catch error.InvalidValue;
     }
