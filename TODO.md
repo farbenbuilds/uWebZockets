@@ -2,7 +2,7 @@
 
 > Target Audience: the maintainer, systems engineers, and autonomous coding
 > agents.
-> Section 17.13 tracks the 2.13.0 implementation. See Section 19 for the
+> Section 18 tracks the 2.14.0 implementation. See Section 19 for the
 > release checklist and Section 16 for the next reliability program.
 > Historical note: the v1.9.0 and v2.0 sections are closure context; use the
 > current repository state and milestone checkboxes, not the old release
@@ -239,7 +239,7 @@ timeline
         v2.11.0 : uz.jobs Durable Queue and Scheduler
         v2.12.0 : uz.memory_cache In-Process Cache
         v2.13.0 : Module Integration, Recipes and Docs
-        v2.14.0 : MCP Server Integration over Streamable HTTP (provisional)
+        v2.14.0 : MCP tools over Streamable HTTP
     section Security Boundary Closure
         v3.0.0 : Boundary Register, Threat Model and Evidence Baseline
         v3.1.0 : Event Loop, Completion and Windows Boundary Closure
@@ -272,7 +272,7 @@ timeline
 | **v2.11.0** | **Durable Jobs** | `uz.jobs` with transactional enqueue, leases, retries and interval schedules | PostgreSQL and SQLite claim, retry, recovery and shutdown tests |
 | **v2.12.0** | **In-Process Cache** | `uz.memory_cache` with typed values, copied bytes, TTL and CLOCK eviction | Bounded memory, worker isolation, diagnostics and consumer tests |
 | **v2.13.0** | **Module Integration** | [Module matrix](docs/modules.md), lifecycle, runnable examples and release checks | [Combined consumer, recipe and C export checks](scripts/check_module_matrix.sh) |
-| **v2.14.0** | **MCP Server** (provisional) | `uz.mcp`: tool metadata from OpenAPI, `tools/list`, `tools/call`, Streamable HTTP, SSE, sessions, auth, tracing | MCP Inspector/tools-only conformance passes; no tool-call secret leakage |
+| **v2.14.0** | **MCP Server** | [`uz.mcp` tools](docs/mcp.md) over Streamable HTTP with bounded sessions, cancellation and tracing | [Conformance, approval and redaction checks](scripts/check_mcp.py) |
 | **v3.0.0** | **Boundary Register & Baseline** | Boundary IDs, threat model, evidence contract, supply-chain and disclosure baseline | Every `SECURITY.md` claim classified, owned, and linked to evidence |
 | **v3.1.0** | **Event Loop & Platform** | Completion lifecycle, IOCP, UDP GRO, signals, backend policy, runtime sanitizers | No stale completion, Windows runtime green, all backends soak-tested |
 | **v3.2.0** | **HTTP/1.1 & HTTP/2** | Smuggling matrix, header/body limits, HPACK and flow control, RFC 8441 tunnels | h1spec and centralized HTTP/2 gates green with no exclusions |
@@ -3075,7 +3075,7 @@ Owners use the repository specialist names.
 | SB-61 | `uz.proto`: recursion, length, unknown-field, and allocation bounds | Fix | v3.2.0 | http_protocol, verification | [Codec limits and wire vectors](tests/protocol-test/proto_tests.zig), [gRPC framing](tests/protocol-test/grpc_tests.zig) |
 | SB-62 | `uz.metrics`: cardinality, label injection, secret leakage | Fix | v3.8.0 | verification, dx_router | [Registry bounds](tests/observability-test/metrics_tests.zig), [live labels and dashboard redaction](scripts/check_observability.py) |
 | SB-63 | `uz.trace`: redaction, sampling, export blocking, queue bounds | Fix | v3.8.0 | verification, transport_io | [Span lifecycle](tests/observability-test/trace_tests.zig), [OTLP receiver and shutdown](tests/observability-test/otlp_tests.zig) |
-| SB-64 | `uz.mcp`: tool authorization, session, argument/result redaction, SSRF | Fix | v3.8.0 | dx_router, crypto_tls, verification | MCP auth/redaction/conformance suite |
+| SB-64 | [`uz.mcp`](SECURITY.md#mcp-tools-sb-64) tool authorization, session ownership, argument and result redaction, SSRF | Fix | v3.8.0 | dx_router, crypto_tls, verification | [Auth and lifecycle tests](tests/mcp-test), [client suite](scripts/check_mcp.py), [application policy](docs/mcp.md#authorization-and-trust) |
 
 ### 16.3 Release gates and evidence contract
 
@@ -4292,10 +4292,9 @@ repository and require publication there.
 | v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 | Integration, recipes, docs | all enabled modules | [Combined and isolated checks](CI_CD_PIPELINE.md#module-matrix) |
-| v2.14.0 (prov.) | MCP server tools-only | JSON-RPC, OpenAPI, SSE, auth/sessions, trace | MCP conformance + security |
+| v2.14.0 | [MCP tools](docs/mcp.md) | JSON-RPC, OpenAPI, SSE, authentication and worker sessions | [MCP gates](CI_CD_PIPELINE.md#mcp-gates) |
 
-Provisional means the maintainer may move the release slot after the
-dependency and security evidence is known. [S3 production limits](docs/s3.md#configuration-and-trust)
+[S3 production limits](docs/s3.md#configuration-and-trust)
 cover verification, peer pinning and the lack of client pooling.
 
 ### 17.15 Module test matrix and gates
@@ -4394,21 +4393,22 @@ change that lands the module.
 
 ## 18. MCP Server Integration (MCP-1 to MCP-7)
 
-**Status:** proposed. Depends on the JSON-RPC, OpenAPI, SSE, auth/session, and
-tracing work. This is the Zig-native equivalent of exposing typed procedures as
-Model Context Protocol tools, inspired by
-<https://orpc.dev/docs/integrations/mcp>. It is not a port of the TypeScript
-`@orpc/mcp` package and it does not add a Node/TypeScript build step.
+Version 2.14.0 implements the [tools-only profile](docs/mcp.md) from
+[ADR 0029](docs/adr/0029-mcp-tools.md). The native `-Dmcp=true` build
+supports the 2025-11-25 and 2025-06-18 session protocols. Resources, prompts
+and stdio remain optional follow-up work. No Node runtime is required.
 
-**Objective:** let an application expose selected routes or JSON-RPC procedures
-as MCP tools over Streamable HTTP, reusing the same handler, middleware,
-authentication, schemas, error mapping, and observability as the HTTP surface.
+Applications expose selected routes or JSON-RPC procedures as MCP tools
+over Streamable HTTP. They reuse the same handler, middleware,
+authentication, schemas, error mapping and observability as HTTP.
 
-**Why it fits this project:** MCP is JSON-RPC 2.0 over a bounded transport.
-µWebZockets already has a strict JSON-RPC registry, an OpenAPI route registry,
-SSE streaming, auth middleware, sessions, tracing, and bounded request/response
-buffers. The missing pieces are MCP metadata, a tool dispatcher, the Streamable
-HTTP transport, and a security policy for agent-facing tools.
+The [server example](examples/mcp_server.zig) exposes three tools. The
+[client suite](scripts/check_mcp.py), [Zig tests](tests/mcp-test),
+[observability fixture](scripts/check_observability.py) and
+[package checks](scripts/check_mcp_feature_gates.sh) cover the
+[release gates](CI_CD_PIPELINE.md#mcp-gates). An independent run with
+`@modelcontextprotocol/sdk` 1.32.2 exercised discovery, structured results,
+application errors, approval denial, progress, ping and session termination.
 
 ### 18.1 Scope and non-goals
 
@@ -4438,17 +4438,16 @@ Not in scope for the first release:
   error model where it is compatible; do not create a second JSON parser.
 - Endpoint default: `POST /mcp`, with optional `GET /mcp` for server-to-client
   SSE and `DELETE /mcp` for session termination.
-- Require `Accept` to include both `application/json` and
-  `text/event-stream` for Streamable HTTP requests. Return `406` when the
-  client cannot accept the required representation.
+- Require both `application/json` and `text/event-stream` in the POST
+  `Accept` header. GET requires `text/event-stream`. A missing representation
+  returns `406`. DELETE returns an empty response and needs no `Accept` header.
 - `Mcp-Session-Id` is an opaque, bounded, unpredictable identifier. A session
   table is fixed-capacity and per-worker; expired sessions are reaped by the
   timing wheel. No unbounded session map.
 - `initialize` negotiates a supported protocol version and declares
   capabilities. An unsupported version returns a JSON-RPC error, not a silent
   downgrade.
-- Batch requests are allowed only if the configured maximum batch is non-zero;
-  otherwise reject them explicitly.
+- This profile accepts a single message per POST and rejects batches.
 - Every request, response, header, session id, and SSE event has a configured
   byte limit.
 - Cancellation maps `notifications/cancelled` to the existing async response
@@ -4506,18 +4505,20 @@ Not in scope for the first release:
   - binary/image/audio => embedded resource content with MIME type
   - stream => SSE progress/events; the final event is the result
 - Errors:
-  - Defined application errors => `isError: true` with bounded structured
-    JSON the model can read.
-  - Unexpected errors => generic internal error; log the detail, never return
-    a secret or stack trace.
+  - Defined application errors return `isError: true` with a bounded public
+    reason. When a tool declares a success schema, only successes include
+    `structuredContent`. This lets clients validate every structured result.
+  - Unexpected errors return a generic internal error. Record a bounded
+    diagnostic in `Audit.failure` and omit secrets and stack traces.
 - Tool handlers must not block the worker loop. Use the handler I/O model in
   WS-9/Part II P13 and the bounded blocking pool for external calls.
 
 ### 18.5 Security policy
 
-- The MCP endpoint is privileged. Authentication is required by default:
-  Bearer token, session cookie, or mTLS, using the existing auth/session
-  middleware.
+- The MCP endpoint requires authentication by default. The application
+  verifies a bearer token, session cookie or mTLS identity on every request.
+  Without a verifier the server returns `401`. Protect direct HTTP routes
+  independently.
 - A loopback-only development mode may explicitly disable authentication; it
   must be named in config and logged at startup.
 - Require an `Origin` check for browser-originated requests; reject an
@@ -4526,8 +4527,9 @@ Not in scope for the first release:
   session id as CSRF protection.
 - Bound rate limits per principal, session, and tool. A destructive tool should
   be rate-limited more tightly.
-- Tool annotations are hints, not enforcement. The application owns confirmation
-  policy for destructive tools; the protocol cannot prove a human confirmed.
+- The server hides destructive tools unless the application supplies a
+  confirmation policy. Annotations cannot waive that policy. Approval must
+  come from outside the model's input.
 - Do not expose secrets, internal URLs, stack traces, or raw SQL in tool
   descriptions, schemas, errors, or logs.
 - Log tool name, principal, status, duration, and request id. Do not log raw
@@ -4542,40 +4544,40 @@ Not in scope for the first release:
 
 #### MCP-1: Metadata and registry
 
-- [ ] Extend the OpenAPI route metadata with operation id, summary, description,
+- [x] Extend the OpenAPI route metadata with operation id, summary, description,
       tags, deprecated, input schema, output schema, and MCP overrides.
-- [ ] Add bounded storage for tool metadata to the router/app startup slab.
-- [ ] Add duplicate-name, oversized-description, invalid-icon, and
+- [x] Add bounded storage for tool metadata to the router/app startup slab.
+- [x] Add duplicate-name, oversized-description, invalid-icon, and
       non-object-input rejection tests.
-- [ ] Add a filter that excludes internal/deprecated routes.
-- [ ] Document metadata authoring in `docs/mcp.md`.
+- [x] Add a filter that excludes internal/deprecated routes.
+- [x] Document metadata authoring in `docs/mcp.md`.
 
 #### MCP-2: Tools/list and tools/call
 
-- [ ] Implement JSON-RPC dispatch for `initialize`, `ping`, `tools/list`, and
+- [x] Implement JSON-RPC dispatch for `initialize`, `ping`, `tools/list`, and
       `tools/call`.
-- [ ] Validate arguments against the advertised schema.
-- [ ] Dispatch through the same route handler and middleware as HTTP.
-- [ ] Map text/JSON/binary/stream results and defined errors.
-- [ ] Add bounded request, response, argument, and result limits.
-- [ ] Add golden JSON-RPC tests for discovery, calls, and errors.
+- [x] Validate arguments against the advertised schema.
+- [x] Dispatch through the same route handler and middleware as HTTP.
+- [x] Map text/JSON/binary/stream results and defined errors.
+- [x] Add bounded request, response, argument, and result limits.
+- [x] Add golden JSON-RPC tests for discovery, calls, and errors.
 
 #### MCP-3: Streamable HTTP and SSE
 
-- [ ] Register `POST`, `GET`, and `DELETE` handlers for the MCP endpoint.
-- [ ] Implement session creation, `Mcp-Session-Id`, expiry, and termination.
-- [ ] Implement SSE for progress and server-to-client messages.
-- [ ] Implement cancellation and shutdown drain.
-- [ ] Test JSON and SSE negotiation, session expiry, cancellation, and a slow
+- [x] Register `POST`, `GET`, and `DELETE` handlers for the MCP endpoint.
+- [x] Implement session creation, `Mcp-Session-Id`, expiry, and termination.
+- [x] Implement SSE for progress and server-to-client messages.
+- [x] Implement cancellation and shutdown drain.
+- [x] Test JSON and SSE negotiation, session expiry, cancellation, and a slow
       client.
 
 #### MCP-4: Auth, security, and observability
 
-- [ ] Require authentication by default; add explicit loopback development mode.
-- [ ] Add origin checks, CSRF for cookie auth, rate limits, and tool allowlists.
-- [ ] Add metrics and trace spans for tool calls, sessions, errors, and drops.
-- [ ] Add secret-redaction tests for descriptions, arguments, results, and logs.
-- [ ] Document the destructive-tool confirmation policy.
+- [x] Require authentication by default; add explicit loopback development mode.
+- [x] Add origin checks, CSRF for cookie auth, rate limits, and tool allowlists.
+- [x] Add metrics and trace spans for tool calls, sessions, errors, and drops.
+- [x] Add secret-redaction tests for descriptions, arguments, results, and logs.
+- [x] Document the destructive-tool confirmation policy.
 
 #### MCP-5: Resources and prompts (optional)
 
@@ -4596,49 +4598,50 @@ Not in scope for the first release:
 
 #### MCP-7: Conformance, docs, and example
 
-- [ ] Add a conformance suite covering initialize, capability negotiation,
+- [x] Add a conformance suite covering initialize, capability negotiation,
       tools/list, tools/call, errors, cancellation, sessions, and SSE.
-- [ ] Test with the official MCP Inspector or an equivalent client.
-- [ ] Add `examples/mcp_server.zig` exposing two read-only tools and one
+- [x] Test with the official MCP Inspector or an equivalent client.
+- [x] Add `examples/mcp_server.zig` exposing two read-only tools and one
       destructive tool with a confirmation policy.
-- [ ] Add `docs/mcp.md` with security guidance, schema authoring, and the
+- [x] Add `docs/mcp.md` with security guidance, schema authoring, and the
       difference between MCP tools and HTTP routes.
-- [ ] Add MCP to the metrics/tracing example and to the v3 security register
+- [x] Add MCP to the metrics/tracing example and to the v3 security register
       (SB-64: tool authorization, session, argument/result redaction, SSRF).
 
 ### 18.7 Release mapping
 
-- Suggested slot: v2.14.0 provisional, after v2.13.0 module integration.
-- Dependencies: JSON-RPC, OpenAPI metadata, SSE, auth/sessions, tracing,
-  bounded JSON, and the module lifecycle (FS-0).
-- Do not ship MCP before the auth and session boundaries are green.
-- MCP is Zig-only; no C ABI in the first release.
-- If resources/prompts or stdio are not ready, ship tools-only and state the
-  boundary explicitly.
+- Version 2.14.0 delivers MCP-1 through MCP-4 and MCP-7 as a native Zig
+  module. The C ABI stays at 1.0.
+- The worker lifecycle, JSON-RPC parser, OpenAPI metadata, SSE and
+  authentication policy are shared. Session cookies, JWT, tracing and
+  metrics remain independent build choices.
+- The [SB-64 baseline](SECURITY.md#mcp-tools-sb-64) covers the tool server.
+  Keep the v3.8.0 review open.
 
 ### 18.8 Acceptance criteria
 
-- [ ] An MCP client can initialize, list tools, call a read-only tool, and get
+- [x] An MCP client can initialize, list tools, call a read-only tool, and get
       structured content.
-- [ ] Tool calls use the same auth, middleware, and tracing as the HTTP route.
-- [ ] A destructive tool is filtered or requires the documented policy.
-- [ ] Invalid arguments, unknown tools, and unexpected errors return bounded
+- [x] Tool calls use the same auth, middleware, and tracing as the HTTP route.
+- [x] A destructive tool is filtered or requires the documented policy.
+- [x] Invalid arguments, unknown tools, and unexpected errors return bounded
       MCP errors without secrets.
-- [ ] Sessions expire; cancellation and shutdown drain.
-- [ ] No request-path allocation; no unbounded session or output storage.
-- [ ] Metrics and traces record tool calls without raw argument leakage.
-- [ ] `docs/mcp.md` and the example compile and pass the conformance suite.
+- [x] Sessions expire; cancellation and shutdown drain.
+- [x] No request-path allocation; no unbounded session or output storage.
+- [x] Metrics and traces record tool calls without raw argument leakage.
+- [x] `docs/mcp.md` and the example compile and pass the conformance suite.
 
 ### 18.9 References
 
 - orpc MCP integration:
   <https://orpc.dev/docs/integrations/mcp>
-- Model Context Protocol specification:
-  <https://modelcontextprotocol.io/specification/latest>
+- Model Context Protocol session revisions:
+  <https://modelcontextprotocol.io/specification/2025-11-25> and
+  <https://modelcontextprotocol.io/specification/2025-06-18>
 - MCP tools:
-  <https://modelcontextprotocol.io/specification/latest/server/tools>
+  <https://modelcontextprotocol.io/specification/2025-11-25/server/tools>
 - MCP Streamable HTTP transport:
-  <https://modelcontextprotocol.io/specification/latest/basic/transports>
+  <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
 - MCP Inspector:
   <https://github.com/modelcontextprotocol/inspector>
 - Existing local modules: `src/rpc/json_rpc.zig`, `src/http/openapi.zig`,
@@ -6486,6 +6489,7 @@ The 2.13.0 candidate implements this contract. See Section 17.13, the
 | v2.11.0 | `uz.jobs` | FS-0, `uz.sql`, timing wheel | Claim/retry/lease/shutdown |
 | v2.12.0 | `uz.memory_cache` | FS-0 | Eviction/TTL/allocation |
 | v2.13.0 | Integration, recipes, docs | all enabled modules | [Combined and isolated checks](CI_CD_PIPELINE.md#module-matrix) |
+| v2.14.0 | [MCP tools](docs/mcp.md) | JSON-RPC, OpenAPI, SSE, authentication and worker sessions | [MCP gates](CI_CD_PIPELINE.md#mcp-gates) |
 
 The [S3 client](docs/s3.md) opens a new verified connection on every
 attempt. Client pooling remains separate work under WS-8 C2.
@@ -7516,20 +7520,20 @@ migrated Autobahn verification while preserving the 517-case baseline.
 - [ ] No module weakens zero-allocation, shared-nothing, or the C ABI.
       Existing TLS allocation decisions remain open under Section 17.17.
 
-### v2.14.0 provisional checklist (MCP Server)
+### v2.14.0 checklist (MCP Server)
 
-- [ ] OpenAPI metadata carries operation id, summary, description, schemas,
+- [x] OpenAPI metadata carries operation id, summary, description, schemas,
       and MCP overrides.
-- [ ] `initialize`, `ping`, `tools/list`, and `tools/call` pass golden tests.
-- [ ] Tool calls use the same route, middleware, auth, and trace path as HTTP.
-- [ ] Streamable HTTP, SSE progress, sessions, cancellation, and shutdown drain
+- [x] `initialize`, `ping`, `tools/list`, and `tools/call` pass golden tests.
+- [x] Tool calls use the same route, middleware, auth, and trace path as HTTP.
+- [x] Streamable HTTP, SSE progress, sessions, cancellation, and shutdown drain
       pass.
-- [ ] Auth, origin, CSRF, rate limits, tool allowlist, and destructive-tool
+- [x] Auth, origin, CSRF, rate limits, tool allowlist, and destructive-tool
       policy are documented and tested.
-- [ ] No raw arguments, results, secrets, or stack traces leak into logs or
+- [x] No raw arguments, results, secrets, or stack traces leak into logs or
       traces.
-- [ ] MCP Inspector/tools-only conformance and `examples/mcp_server.zig` pass.
-- [ ] SB-64 is added to the security register and linked.
+- [x] Tools-only conformance passes with the official MCP SDK and `examples/mcp_server.zig`.
+- [x] SB-64 is added to the security register and linked.
 
 ### v3.0.0 checklist (Security Boundary Baseline)
 
