@@ -12,9 +12,9 @@ for example `.sql = true, .sqlite = true`. Enable only the features you use.
 | `uz.modules`, `App.provide` | Core | Inline registry per worker, caller owns contexts | [Service order and failures](../tests/app-test/module_service_tests.zig), `observability` |
 | `uz.sql` | `-Dsql=true` | Worker PostgreSQL pool, bounded queries and leases | [Order and receipt](../examples/jobs_postgres_transaction.zig) with jobs |
 | `uz.sql.sqlite` | `-Dsqlite=true` | Requires SQL. One connection, prepared statements and lookaside per owner | [SQLite CRUD](../examples/sql_sqlite.zig) |
-| [`uz.jobs`](jobs.md) | `-Djobs=true` | Requires SQL. One queue per worker with PostgreSQL or optional SQLite storage | [Intervals](../examples/jobs_scheduled.zig), [transactions](../examples/jobs_sqlite.zig) |
+| [`uz.jobs`](jobs.md) | `-Djobs=true` | Requires `-Dsql=true`. One queue per worker | [Detached](../examples/jobs_postgres.zig) and [transactional](../examples/jobs_postgres_transaction.zig) PostgreSQL jobs. Add `-Dsqlite=true` for [intervals](../examples/jobs_scheduled.zig) and [SQLite jobs](../examples/jobs_sqlite.zig) |
 | [`uz.s3`](s3.md) | `-Ds3=true` | One active operation per service, one TLS connection per attempt | [Presigned PUT](../examples/s3_presigned_upload.zig), [download](../examples/s3_minio.zig) |
-| [`uz.memory_cache`](cache.md) | `-Dcache=true` | Worker-owned records or byte blocks. Core `uz.cache` still handles HTTP validators | [Fragments](../examples/cache_fragments.zig), [preferences](../examples/cache_sessions.zig), [retries](../examples/cache_idempotency.zig) |
+| [`uz.memory_cache`](cache.md) | `-Dcache=true` | Worker-owned records or byte blocks. Core `uz.cache` still handles HTTP validators | [Fragments](../examples/cache_fragments.zig). Add `-Dsessions=true` for [preferences](../examples/cache_sessions.zig) or `-Dsql=true -Dsqlite=true` for [retries](../examples/cache_idempotency.zig) |
 | [`uz.sessions`](adr/0023-sealed-sessions.md) | `-Dsessions=true` | Worker keys, caller-owned nonce source. Shared revocation needs SQL | [Login and CSRF](../examples/auth_routes.zig) with JWT |
 | [`uz.jwt`](adr/0024-jwt-verification.md) | `-Djwt=true` | Caller's verification scratch, optional HTTPS JWKS cache per worker | [Local and remote bearer routes](../examples/auth_routes.zig) with sessions |
 | [`"uz.proto"`](proto.md) | `-Dproto=true` | Standalone codec, caller supplies buffers and limits | [GetSum codec](../examples/grpc_codec_bench.zig) |
@@ -81,6 +81,9 @@ zig-out/bin/grpc_codec_bench 1000
   include persistent nonce provisioning and optional JWKS configuration.
   `zig build test-unit -Djwt=true -Dsessions=true -Dtest-filter=JWKS`
   exercises a local TLS issuer and the cached bearer route.
+- `sql_postgres`, `sql_transactions` and `sql_httparena` are HTTP servers.
+  Use the [World routes setup](https://github.com/farbenbuilds/uWebZockets/wiki/sql#world-routes)
+  to configure the PostgreSQL database, schema, credentials and TLS trust.
 - `sh scripts/test_sql.sh -Djobs=true -Dtrace=true` runs PostgreSQL in Docker
   with verified TLS. Separate databases isolate the detached worker and
   the order transaction. The latter rolls back an order and its job on a
