@@ -434,6 +434,28 @@ fn rpc_result(rpc: *support.json_rpc.Call) support.json_rpc.HandlerError!void {
     try rpc.result(.{ .number = 42 });
 }
 
+fn rpc_failure(_: *support.json_rpc.Call) support.json_rpc.HandlerError!void {
+    return error.InternalError;
+}
+
+test "MCP server audits a well-formed internal RPC error without exposing the diagnostic" {
+    var f: Fixture = .{};
+    var service = support.json_rpc.Service{};
+    try service.register("answer", rpc_failure);
+    try f.init();
+    defer f.deinit();
+    _ = try f.app.rpc("/answer", &service);
+    _ = try f.app.describe(.post, "/answer", &.{ .mcp = .{ .procedure = "answer" } });
+    f.server.config.confirm = allow_rpc;
+    f.server.config.context = &f;
+    f.server.config.audit = Fixture.audit;
+    try f.ready();
+    try f.send(.post, invoke("answer"));
+    try expect(contains(u8, f.reply.body(), "\"isError\":true") != null);
+    try expect(contains(u8, f.reply.body(), "RpcFailure") == null);
+    try equal(@as(?mcp.Failure, error.RpcFailure), f.failure);
+}
+
 test "MCP server handles bounded chunked, text, binary and pinned RPC results" {
     var f: Fixture = .{};
     var service = support.json_rpc.Service{};

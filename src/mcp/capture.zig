@@ -15,7 +15,7 @@ pub const Failure = error{
     HandlerStatus,
     InvalidHeaders,
     ResultTooLarge,
-    InvalidRpcResponse,
+    RpcFailure,
     InvalidOutput,
     UnsupportedMediaType,
     InvalidPayload,
@@ -137,7 +137,7 @@ fn classify(tool: *const Tool, code: u16, mime: []const u8, data: []const u8) Fa
         const value = if (rpc) wire.rpc_response(data) catch |err| switch (err) {
             error.ApplicationError => return .{ .defined_error = "Application error" },
             error.InvalidParams => return .{ .defined_error = "Invalid arguments" },
-            error.InternalError => return error.InvalidRpcResponse,
+            error.InternalError => return error.RpcFailure,
         } else data;
         try tool.validate_output(value);
         return .{ .json = value };
