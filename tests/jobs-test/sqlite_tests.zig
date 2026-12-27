@@ -14,7 +14,8 @@ const remove = 4;
 const make_due = 5;
 const states = 6;
 const reject_tick = 7;
-const first_slot = 8;
+const make_retry_later = 8;
+const first_slot = 9;
 
 /// SQLite borrows this fixture's prepared cache and lookaside until deinit.
 const Fixture = struct {
@@ -36,6 +37,9 @@ const Fixture = struct {
         try self.db.prepare(remove, "DELETE FROM uwz_jobs");
         try self.db.prepare(make_due,
             \\UPDATE uwz_jobs SET run_at=1 WHERE state='queued' AND attempts>0
+        );
+        try self.db.prepare(make_retry_later,
+            \\UPDATE uwz_jobs SET run_at=1000 WHERE id=1 AND state='queued' AND attempts>0
         );
         try self.db.prepare(states, "SELECT state,last_error FROM uwz_jobs ORDER BY id");
         try self.db.prepare(reject_tick,
@@ -473,6 +477,40 @@ test "jobs: sqlite queued ticks wait through older leases and delayed retries" {
     }));
     try testing.expect(try fixture.claim(2, &job));
     try testing.expect(job.lease.id > oldest.id);
+}
+
+test "jobs: sqlite a delayed schedule head cannot starve unrelated work or its own retry" {
+    var fixture = Fixture{};
+    try fixture.open(.{});
+    defer fixture.db.deinit();
+    for (1..514) |at| {
+        const cursor: ?i64 = if (at == 1) null else @intCast(at);
+        const action = jobs.Action{ .schedule = tick("mail", .queue, cursor) };
+        try testing.expectEqual(.enqueued, (try fixture.submit(action)).scheduled);
+    }
+    var job: jobs.Job = undefined;
+    try testing.expect(try fixture.claim(1, &job));
+    const first = job.lease;
+    try testing.expectEqual(.retry, try fixture.finish(.{
+        .lease = first,
+        .disposition = .retry,
+        .reason = .handler,
+        .delay_ms = 60_000,
+    }));
+    const unrelated = jobs.Enqueue{ .kind = "independent", .run_at_ms = 999 };
+    try testing.expect((try fixture.submit(.{ .enqueue_detached = unrelated })).enqueued);
+    fixture.db.max_vm_steps = 1000;
+    try testing.expect(try fixture.claim(2, &job));
+    try testing.expectEqualStrings("independent", job.kind());
+    try testing.expect(!try fixture.claim(2, &job));
+    // Move the retried head behind all other due ticks in claim order.
+    try fixture.db.exec(make_retry_later, &.{});
+    try testing.expect(try fixture.claim(2, &job));
+    try testing.expectEqual(first.id, job.lease.id);
+    try testing.expectEqual(2, job.lease.attempt);
+    try testing.expectEqual(.completed, try fixture.finish(.{ .lease = job.lease, .disposition = .completed }));
+    try testing.expect(try fixture.claim(3, &job));
+    try testing.expectEqual(first.id + 1, job.lease.id);
 }
 
 test "jobs: sqlite failed replacement rolls back cursor and previous lease together" {

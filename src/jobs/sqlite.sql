@@ -29,7 +29,8 @@ CREATE TABLE uwz_jobs (
     CHECK (state <> 'queued' OR attempts < max_attempts)
 ) STRICT;
 
-CREATE INDEX uwz_jobs_claim ON uwz_jobs(run_at, id) WHERE state = 'queued';
+CREATE INDEX uwz_jobs_claim ON uwz_jobs(run_at, id)
+    WHERE state = 'queued' AND schedule_name IS NULL;
 CREATE INDEX uwz_jobs_expiry ON uwz_jobs(leased_until, id) WHERE state = 'leased';
 CREATE INDEX uwz_jobs_active_ticks ON uwz_jobs(schedule_name, scheduled_at)
     WHERE state IN ('queued','leased');
