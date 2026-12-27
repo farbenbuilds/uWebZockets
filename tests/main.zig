@@ -2,6 +2,7 @@ comptime {
     const module_options = @import("module_options");
     _ = @import("mcp-test/feature_tests.zig");
     if (module_options.mcp) _ = @import("mcp-test/transport_tests.zig");
+    if (module_options.mcp) _ = @import("mcp-test/wire_tests.zig");
     _ = @import("cache-test/feature_tests.zig");
     if (module_options.cache) {
         _ = @import("cache-test/values_tests.zig");

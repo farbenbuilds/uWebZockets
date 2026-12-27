@@ -103,7 +103,8 @@ const HandlerKind = enum(u8) {
     contextual,
 };
 
-const ParsedRequest = struct {
+/// Parameters and IDs borrow the input. Decoded methods may borrow scanner scratch.
+pub const ParsedRequest = struct {
     method: []const u8 = "",
     params: ?[]const u8 = null,
     id: ?[]const u8 = null,
@@ -492,7 +493,7 @@ fn dispatch_document(
     switch (document_type) {
         .object_begin => {
             _ = try scanner.next();
-            const request = try parse_request(&scanner, scratch.allocator(), input);
+            const request = try parse_request(&scanner, scratch.allocator(), input, false);
             try expect_document_end(&scanner);
             _ = try dispatch_request(service, request, writer, signal);
         },
@@ -544,7 +545,7 @@ fn dispatch_batch(
         }
 
         _ = try scanner.next();
-        const request = try parse_request(scanner, allocator, input);
+        const request = try parse_request(scanner, allocator, input, false);
         if (!request.wants_response()) {
             _ = try dispatch_request(service, request, writer, signal);
             continue;
@@ -637,10 +638,30 @@ fn dispatch_request(
     return true;
 }
 
+/// For transports that accept one request or notification with no envelope
+/// extensions. The caller must retain the input and fixed scratch allocator.
+pub fn parse_single(input: []const u8, scratch: *std.heap.FixedBufferAllocator) !ParsedRequest {
+    var scanner = std.json.Scanner.initCompleteInput(scratch.allocator(), input);
+    defer scanner.deinit();
+    const kind = try scanner.peekNextTokenType();
+    if (kind != .object_begin) {
+        try scanner.skipValue();
+        try expect_document_end(&scanner);
+        if (kind == .array_begin) return error.BatchNotAllowed;
+        return error.InvalidRequest;
+    }
+    _ = try scanner.next();
+    const request = try parse_request(&scanner, scratch.allocator(), input, true);
+    try expect_document_end(&scanner);
+    if (!request.valid) return error.InvalidRequest;
+    return request;
+}
+
 fn parse_request(
     scanner: *std.json.Scanner,
     allocator: std.mem.Allocator,
     input: []const u8,
+    comptime reject_extensions: bool,
 ) !ParsedRequest {
     var request = ParsedRequest{};
 
@@ -705,6 +726,7 @@ fn parse_request(
             continue;
         }
 
+        if (reject_extensions) request.valid = false;
         try scanner.skipValue();
     }
     _ = try scanner.next();
@@ -730,7 +752,8 @@ fn expect_document_end(scanner: *std.json.Scanner) !void {
     }
 }
 
-fn write_error(
+/// Emits an error with an already validated JSON-RPC ID from the request.
+pub fn write_error(
     writer: *std.Io.Writer,
     code: i32,
     message: []const u8,

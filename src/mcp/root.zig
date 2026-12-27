@@ -2,3 +2,5 @@
 pub const protocol_version = "2025-11-25";
 pub const transport = @import("transport.zig");
 pub const McpContext = @import("context.zig").McpContext;
+pub const wire = @import("wire.zig");
+pub const results = @import("results.zig");
