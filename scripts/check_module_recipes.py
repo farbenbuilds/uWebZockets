@@ -3,6 +3,7 @@ import base64
 import contextlib
 import hmac
 import http.client
+from http.cookies import SimpleCookie
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import tempfile
 import time
 
 HOST = "127.0.0.1"
+SESSION_NAME = "__Host-uwz-session"
 
 
 def require(condition, message):
@@ -104,6 +106,23 @@ def sign_token(key, subject):
     return data + b"." + encode(hmac.digest(key, data, "sha256"))
 
 
+def session_value(headers, *, cleared=False):
+    fields = headers.get_all("Set-Cookie", [])
+    require(len(fields) == 1, "expected exactly one session cookie")
+    cookies = SimpleCookie(fields[0])
+    require(list(cookies) == [SESSION_NAME], "unexpected session cookie name")
+    cookie = cookies[SESSION_NAME]
+    require(cookie["secure"] and cookie["httponly"] and cookie["samesite"] == "Lax",
+            "missing session cookie protections")
+    require(cookie["path"] == "/" and not cookie["domain"], "incorrect cookie scope")
+    if cleared:
+        require(not cookie.value and cookie["max-age"] == "0", "logout did not clear the cookie")
+    else:
+        age = cookie["max-age"]
+        require(cookie.value and age.isdigit() and int(age) > 0, "missing or expired session")
+    return cookie.value
+
+
 def login(binary, env, directory):
     cert = directory / "cert.pem"
     key = directory / "key.pem"
@@ -124,20 +143,21 @@ def login(binary, env, directory):
     with server(binary, env, tls) as (connect, output):
         request(connect(), "GET", "/session", 401)
         response, _ = request(connect(), "POST", "/login", 204, {"Authorization": b"Bearer " + token})
-        issued = response.get("Set-Cookie", "")
-        require("Secure" in issued and "HttpOnly" in issued, "missing sealed session")
-        cookie = issued.split(";", 1)[0].encode()
-        headers = {"Cookie": cookie}
-        _, csrf = request(connect(), "GET", "/session", 200, headers)
+        issued = session_value(response)
+        response, csrf = request(connect(), "GET", "/session", 200,
+                                 {"Cookie": f"{SESSION_NAME}={issued}".encode()})
+        refreshed = session_value(response)
+        require(refreshed != issued, "session refresh reused the sealed cookie")
         require(csrf, "missing CSRF token")
+        headers = {"Cookie": f"{SESSION_NAME}={refreshed}".encode()}
         request(connect(), "POST", "/logout", 401, headers)
         cleared, _ = request(connect(), "POST", "/logout", 204, {**headers, "X-CSRF-Token": csrf})
-        require("Max-Age=0" in cleared.get("Set-Cookie", ""), "logout did not clear the cookie")
+        session_value(cleared, cleared=True)
     logs = provision.stdout + provision.stderr + output
-    for private in (token, subject.encode(), cookie.split(b"=", 1)[1], csrf, env["UWZ_SESSION_KEY_HEX"].encode(),
-                    env["UWZ_JWT_KEY_HEX"].encode()):
+    for private in (token, subject.encode(), issued.encode(), refreshed.encode(), csrf,
+                    env["UWZ_SESSION_KEY_HEX"].encode(), env["UWZ_JWT_KEY_HEX"].encode()):
         require(private not in logs, "authentication example exposed request or key data")
-    print("HTTPS JWT login, session, CSRF protection and logout passed")
+    print("HTTPS JWT login, session refresh, CSRF protection and logout passed")
 
 
 def main():
