@@ -21,6 +21,13 @@ probe()
     nm -a "$binary" >"$symbols"
     # Confirm the symbol table is usable even in the two negative cases.
     grep -Eq 'router\.app\..*\.run$' "$symbols"
+    if grep -Eq 'observability\.(metrics|trace)\.' "$symbols"; then
+        printf '%s\n' "Disabled diagnostics linked into $cohort S3 consumer" >&2
+        exit 1
+    elif [ "$?" -ne 1 ]; then
+        printf '%s\n' "Cannot inspect diagnostics in $cohort" >&2
+        exit 1
+    fi
     for unit in service signing canonical request xml; do
         if grep -Eq "s3\\.$unit\\." "$symbols"; then
             actual=true

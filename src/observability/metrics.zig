@@ -4,11 +4,10 @@
 
 const std = @import("std");
 const options = @import("module_options");
-const s3_enabled = options.metrics and options.s3;
 
 pub const cache_line = 64;
 /// Covers full-width integers, every enabled module and 64 finite packet buckets.
-pub const render_capacity = if (s3_enabled) 16 * 1024 else 12 * 1024;
+pub const render_capacity = if (S3Storage == void) 12 * 1024 else 16 * 1024;
 
 /// Counter declarations differ between the two text protocols.
 pub const Format = enum { prometheus, openmetrics };
@@ -134,6 +133,9 @@ pub const S3Stats = struct {
     retries: u8,
 };
 
+// A type-only switch keeps the disabled registry free of data symbols in debug builds.
+const S3Storage = if (options.metrics and options.s3) S3Series else void;
+
 /// Independent labels avoid multiplying the operation and status dimensions.
 const S3Series = struct {
     operations: [std.meta.tags(S3Operation).len]u64 = @splat(0),
@@ -151,7 +153,7 @@ pub const Registry = struct {
     values: [std.meta.tags(Metric).len]u64 = @splat(0),
     responses: ResponseCounts = @splat(0),
     latency: Histogram = .{},
-    s3: if (s3_enabled) S3Series else void = if (s3_enabled) .{} else {},
+    s3: S3Storage = if (S3Storage == void) {} else .{},
     pools: [std.meta.tags(Pool).len]Occupancy = @splat(.{}),
 
     pub fn add(self: *Registry, comptime which: Slot, delta: u64) void {
@@ -237,7 +239,7 @@ pub fn observe_http(registry: *Registry, status: u16, latency_us: u64, now_us: u
 
 /// A retry is part of one completion. Leave the server's idle clock untouched.
 pub fn observe_s3(registry: *Registry, operation: S3Operation, stats: S3Stats) void {
-    if (!s3_enabled) return;
+    if (S3Storage == void) return;
     const s3 = &registry.s3;
     increment(&s3.operations[@backingInt(operation)], 1);
     increment(&s3.bytes_sent, stats.bytes_sent);
@@ -318,7 +320,7 @@ pub fn merge(target: *Registry, worker: *const Registry) void {
     }
     merge_counts(&target.responses, &worker.responses);
     merge_histogram(&target.latency, &worker.latency);
-    if (s3_enabled) {
+    if (S3Storage != void) {
         merge_counts(&target.s3.operations, &worker.s3.operations);
         merge_counts(&target.s3.responses, &worker.s3.responses);
         merge_histogram(&target.s3.latency, &worker.s3.latency);
@@ -387,7 +389,7 @@ pub fn render(
         &registry.latency,
         &latency_bounds_us,
     ) catch return error.NoSpaceLeft;
-    if (s3_enabled) write_s3(&writer, format, &registry.s3) catch return error.NoSpaceLeft;
+    if (S3Storage != void) write_s3(&writer, format, &registry.s3) catch return error.NoSpaceLeft;
     write_pools(&writer, registry) catch return error.NoSpaceLeft;
     if (histogram_buckets) |buckets| {
         writer.writeAll("# TYPE uwz_latency_packets histogram\n") catch return error.NoSpaceLeft;
