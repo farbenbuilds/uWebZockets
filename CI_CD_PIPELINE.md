@@ -109,13 +109,14 @@ same downstream fixture from the fetched package. The path dependency above
 exercises the module; the clean-package check also proves the manifest carries
 every file the build reads.
 
-The optional SQL workflow runs `scripts/test_sql.sh` with `-Dsql=true` and
-`-Dsqlite=true`. The harness creates its own digest-pinned PostgreSQL container,
+The optional SQL workflow runs `scripts/test_sql.sh` with `-Dsql=true`,
+`-Dsqlite=true` and `-Djobs=true`. The harness creates its own digest-pinned PostgreSQL container,
 random credentials, trusted/untrusted test CAs, and Unicode password roles,
 then removes those resources. Its safe and ASan/UBSan jobs require live
 database tests; missing-service skips in the ordinary suite are not integration
-evidence. The runnable SQL examples compile only in the non-sanitized leg because
-their command does not enable sanitizers; the job budget is 45 minutes. SQLite C
+evidence. Both legs run the PostgreSQL jobs example against a fresh database.
+The non-sanitized leg also builds the standalone SQL examples. Each leg has a
+45-minute budget. SQLite C
 allocation exception SQL-ALLOC-001 is documented in
 [ADR 0013](docs/adr/0013-worker-local-sql.md); Zig allocation checks and SQLite
 result/VM bounds remain strict. The separate
@@ -175,6 +176,30 @@ nix develop "path:.#observability" -c python3 -B scripts/check_observability.py 
 
 The extra development shell supplies the independent Python parser.
 The native build and consumer packages require only the Zig toolchain.
+
+### Jobs gates
+
+The SQL workflow runs [durable jobs](docs/jobs.md) on PostgreSQL and
+SQLite in safe mode with and without ASan/UBSan. With `-Djobs=true`
+the disposable fixture also runs the PostgreSQL example over TLS. It
+uses a separate database and checks the completed row from another
+connection. The worker test rejects further allocations through the
+supplied SQL allocator and confirms shutdown releases a pending lease.
+Live fixtures bypass the test result cache so offline skips cannot
+stand in for a database run.
+
+```sh
+sh scripts/test_sql.sh -Djobs=true -Dtrace=true -Dtest-filter=jobs --summary all
+zig build test-unit -Dsql=true -Dsqlite=true -Djobs=true -Dmetrics=false -Dtest-filter=jobs
+zig build jobs-examples jobs_sqlite jobs_scheduled -Dsql=true -Dsqlite=true -Djobs=true
+sh scripts/check_jobs_feature_gates.sh
+sh scripts/check_package_paths.sh -Dsql=true -Dsqlite=true -Djobs=true
+```
+
+The package gate checks the disabled, unused, SQL-only, PostgreSQL and
+SQLite variants, including rejection of jobs without SQL. The Windows and
+macOS runtime workflows exercise SQLite on IOCP and kqueue. Their live
+PostgreSQL tests skip with a named reason outside the Docker fixture.
 
 ### S3 gates
 

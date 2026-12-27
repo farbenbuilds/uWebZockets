@@ -19,6 +19,9 @@ checkouts need:
 - [S3](s3.md) defines endpoint trust, streaming, signatures, retries and
   callback ownership. [ADR 0020](adr/0020-s3-worker-storage.md) records
   connection storage and the proposed TLS allocation exception.
+- [Durable jobs](jobs.md) defines delivery, lease, schedule and handler
+  lifetimes for PostgreSQL and SQLite. [ADR 0021](adr/0021-durable-jobs.md)
+  records the transaction and shutdown decisions.
 
 Narrative guides, protocol descriptions, deployment instructions, and
 operational runbooks live in the GitHub wiki:

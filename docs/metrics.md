@@ -91,6 +91,8 @@ names. No route, address, SQL text, object key or trace ID becomes a label.
 | `client_calls_total`, `jwks_calls_total` | Attempts and corresponding `*_errors_total` series. |
 | `s3_calls_total`, `s3_errors_total` | Logical operations started and failed, counting each operation once across retries. |
 | `jobs_enqueued_total`, `jobs_completed_total`, `jobs_failed_total` | Successful admissions, successful executions and failed operations. |
+| `jobs_claimed_total`, `jobs_retried_total`, `jobs_dead_total`, `jobs_lease_expired_total` | Successful claims, scheduled retries, dead letters and expired rows recovered by this worker. |
+| `jobs_queue_depth`, `jobs_oldest_age_ms` | Queued rows including delayed jobs, and age since the oldest queued row was created. |
 | `cache_hits_total`, `cache_misses_total`, `cache_evictions_total` | Application-reported cache outcomes. |
 | `trace_export_drops_total`, `access_log_drops_total` | Lost spans and access records. |
 
@@ -103,6 +105,15 @@ another query before admission.
 object stores, job queues and caches. The registry accepts explicit
 `set_pool` readings for `.sql`, `.s3` and `.jobs`. Set capacity to zero to
 disable a module's pool series.
+
+[`uz.jobs`](jobs.md) updates execution counters and pool occupancy through
+`Config.diagnostics.metrics`. Duplicate insertions leave the enqueue counter
+unchanged. A successful insert counts even if the caller later rolls back.
+An attempt that fails and is retried increments both the failed and retry
+counters. The four additional counters and two gauges compile only with
+jobs and metrics enabled. Workers see the same database queue, so aggregation
+takes the maximum of each sampled gauge independently. An empty queue
+clears the local oldest age.
 
 Each pool exports active usage, capacity, `*_saturation_percent` and
 `*_warning`. Warn when the gauge is 1. The comparison uses the exact

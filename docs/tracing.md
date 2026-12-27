@@ -123,6 +123,12 @@ creation of a span. HTTP processing continues.
   `.job_execute`. Pass the returned `activity.span` to nested calls and
   call `finish(&activity, .ok, end_ns)` or use `.failed`. `cache` accepts
   `.hit`, `.miss` and `.eviction`. Omit disabled bindings.
+- With [`uz.jobs`](jobs.md), set `Config.diagnostics.tracer` to the
+  worker's tracer. Explicit enqueues emit `job.enqueue` producer spans.
+  Each dispatched attempt emits a `job.execute` consumer span. A pending
+  handler retains the span until settlement or cancellation. Use
+  `JobContext.span` for nested operations. The queue never persists trace
+  context or adds the job kind, payload or key to a span.
 
 Keep private data out of resource fields, names, event labels and custom
 values. The built-in instrumentation excludes raw request targets, SQL
@@ -195,8 +201,10 @@ The [chain test](../tests/observability-test/chain_tests.zig) runs an
 HTTP request through a real TLS PostgreSQL query, an HTTP PutObject
 fixture and a one-slot job queue. It decodes seven spans and checks each
 parent, the shared trace ID, outcomes and absence of private fixture
-values. The fixture exercises the application adapters. The S3 SDK and
-job scheduler are later roadmap items. The [export tests](../tests/observability-test/otlp_tests.zig)
+values. The fixture exercises the application adapters. The
+[jobs worker tests](../tests/jobs-test/service_tests.zig) check the
+durable queue's span count, kinds, retry outcomes and redaction.
+The [export tests](../tests/observability-test/otlp_tests.zig)
 use a local HTTPS receiver and independently decoded golden payloads.
 
 [ADR 0026](adr/0026-observability.md) · [W3C Trace Context](https://www.w3.org/TR/trace-context/) · [OTLP](https://opentelemetry.io/docs/specs/otlp/)
