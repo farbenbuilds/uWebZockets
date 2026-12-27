@@ -124,7 +124,8 @@ creation of a span. HTTP processing continues.
   call `finish(&activity, .ok, end_ns)` or use `.failed`. `cache` accepts
   `.hit`, `.miss` and `.eviction`. Omit disabled bindings.
 - With [`uz.memory_cache`](cache.md), set `Config.diagnostics.tracer` and
-  `Config.trace_io`. The worker records zero-duration `cache.hit`,
+  `Config.trace_io`. Leave `Config.diagnostics.parent` null because the
+  worker outlives request spans. The worker records zero-duration `cache.hit`,
   `cache.miss` and `cache.eviction` spans at the time of each outcome.
   The spans contain no keys or payloads. The caller's monotonic expiry
   clock stays separate from trace timestamps.

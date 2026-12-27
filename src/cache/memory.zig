@@ -36,6 +36,7 @@ pub const Config = struct {
     service_name: []const u8 = "memory_cache",
     default_ttl_ms: ?u64 = null,
     hash_seed: u64 = 0,
+    /// Worker bindings cannot retain a parent borrowed from one request.
     diagnostics: operations.Binding = .{},
     /// Required with a tracer. Unix times label outcomes, never drive TTL.
     trace_io: if (features.trace) ?std.Io else void = if (features.trace) null else {},
@@ -67,7 +68,15 @@ pub const Ttl = union(enum) {
     }
 };
 
-pub const Error = error{ InvalidTtl, MissingTraceClock, KeyTooLarge, ValueTooLarge, BufferTooSmall, Stopped };
+pub const Error = error{
+    InvalidTtl,
+    MissingTraceClock,
+    UnexpectedTraceParent,
+    KeyTooLarge,
+    ValueTooLarge,
+    BufferTooSmall,
+    Stopped,
+};
 
 /// Lifetime counters and a snapshot of the unexpired payloads.
 pub const Stats = struct {
@@ -133,6 +142,7 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
 
         pub fn init(self: *Self, config: Config) Error!void {
             _ = try Ttl.resolve(.default, config.default_ttl_ms);
+            if (features.trace and config.diagnostics.parent != null) return error.UnexpectedTraceParent;
             if (features.trace and config.diagnostics.tracer != null and config.trace_io == null)
                 return error.MissingTraceClock;
             @memset(&self.slots, .{});

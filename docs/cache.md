@@ -139,6 +139,8 @@ removals and replacements of live keys count as neither.
 Pass `.diagnostics = .{ .metrics = registry }` to bind [worker metrics](metrics.md).
 With `-Dtrace=true`, bind a [worker tracer](tracing.md) in `diagnostics.tracer`
 and supply `.trace_io = io` or initialization returns `MissingTraceClock`.
+Leave `diagnostics.parent` null. The cache outlives individual requests
+and rejects a borrowed parent with `UnexpectedTraceParent`.
 Each hit, miss or eviction emits a zero-duration outcome span with a Unix
 timestamp. Only tracing needs a clock read. Keys and values are never logged
 or used as labels or span attributes.

@@ -62,6 +62,14 @@ test "memory cache: observations trace outcomes with no private attributes or ev
     };
     var local: Local = undefined;
     try testing.expectError(error.MissingTraceClock, local.init(.{ .diagnostics = .{ .tracer = &tracer } }));
+    const request = try trace.start(&tracer, .{ .name = "request", .start_ns = 1 });
+    try testing.expectError(error.UnexpectedTraceParent, local.init(.{
+        .diagnostics = .{ .tracer = &tracer, .parent = trace.parent(request) },
+        .trace_io = testing.io,
+    }));
+    trace.end(request, 2);
+    var discarded: trace.Span = undefined;
+    try testing.expect(trace.pop(&tracer.queue, &discarded));
     try local.init(.{ .diagnostics = .{ .tracer = &tracer }, .trace_io = testing.io });
     defer local.deinit();
     try exercise(&local);
@@ -71,6 +79,7 @@ test "memory cache: observations trace outcomes with no private attributes or ev
         try testing.expect(trace.pop(&tracer.queue, &span));
         try testing.expectEqualStrings(expected, span.name[0..span.name_len]);
         try testing.expectEqual(trace.Kind.internal, span.kind);
+        try testing.expectEqual(null, span.parent_span_id);
         try testing.expectEqual(trace.Status.ok, span.status);
         try testing.expect(span.start_ns > 0);
         try testing.expectEqual(span.start_ns, span.end_ns);
