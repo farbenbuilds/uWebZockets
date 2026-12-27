@@ -88,7 +88,7 @@ fn drain(live: *fixture.LiveDb) void {
     live.loop.xev_loop.run(.until_done) catch @panic("jobs SQL callbacks did not drain");
 }
 
-fn statement(live: *fixture.LiveDb, comptime text: []const u8) !fixture.QueryCapture {
+pub fn statement(live: *fixture.LiveDb, comptime text: []const u8) !fixture.QueryCapture {
     var capture: fixture.QueryCapture = .{};
     var request = fixture.request(text, &capture);
     try live.db.query(&request);
