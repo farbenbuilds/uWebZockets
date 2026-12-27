@@ -38,6 +38,11 @@ const jobs_examples = [_]Example{
         .description = "Run a detached PostgreSQL job in a dedicated example database",
     },
     .{
+        .name = "jobs_postgres_transaction",
+        .source = "examples/jobs_postgres_transaction.zig",
+        .description = "Commit PostgreSQL changes and a durable job in one transaction",
+    },
+    .{
         .name = "jobs_sqlite",
         .source = "examples/jobs_sqlite.zig",
         .description = "Commit an order and its receipt job together in SQLite",

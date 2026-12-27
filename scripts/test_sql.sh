@@ -88,15 +88,16 @@ printf '%s\n' "SQL integration image: $sql_image"
 docker exec "$sql_container" psql -U uwz_test -d uwz_test -Atc 'SHOW server_version'
 "$sql_zig" build test -Dsql=true -Dsqlite=true "$@"
 
-# Give the example an empty migration history, then check the durable
-# acknowledgement from a fresh connection after the worker exits.
+# Each worker owns its migration history. Check durable results from a
+# separate connection after the worker exits.
 for option in "$@"; do
     case "$option" in
         -Djobs|-Djobs=true) ;;
         *) continue ;;
     esac
     docker exec "$sql_container" psql -U uwz_test -d uwz_test -v ON_ERROR_STOP=1 \
-        -c 'CREATE DATABASE uwz_jobs_example' >/dev/null
+        -c 'CREATE DATABASE uwz_jobs_example' \
+        -c 'CREATE DATABASE uwz_orders_example' >/dev/null
     PGHOST=127.0.0.1 PGPORT="$UWZ_SQL_TEST_PORT" PGUSER=uwz_test \
         PGPASSWORD="$UWZ_SQL_TEST_PASSWORD" PGDATABASE=uwz_jobs_example \
         PGSSLSERVERNAME=localhost PGSSLROOTCERT="$UWZ_SQL_TEST_CA_PATH" \
@@ -111,5 +112,26 @@ for option in "$@"; do
         exit 1
     fi
     printf '%s\n' 'PostgreSQL jobs example verified over TLS'
+
+    PGHOST=127.0.0.1 PGPORT="$UWZ_SQL_TEST_PORT" PGUSER=uwz_test \
+        PGPASSWORD="$UWZ_SQL_TEST_PASSWORD" PGDATABASE=uwz_orders_example \
+        PGSSLSERVERNAME=localhost PGSSLROOTCERT="$UWZ_SQL_TEST_CA_PATH" \
+        UWZ_SQL_ALLOW_PLAINTEXT=0 \
+        "$sql_zig" build jobs_postgres_transaction -Dsql=true -Dsqlite=true "$@"
+    # PostgreSQL identity values survive rollback. On this empty database,
+    # id > 1 proves a prior enqueue was attempted, yet only one job survived.
+    receipts=$(docker exec "$sql_container" psql -U uwz_test -d uwz_orders_example \
+        -v ON_ERROR_STOP=1 -Atc "SELECT count(*)
+          FROM public.orders o JOIN public.uwz_jobs j ON j.idempotency_key = o.id
+          WHERE o.id = 'order-7' AND o.quantity = 2 AND j.kind = 'receipt'
+            AND j.payload = convert_to(o.id, 'UTF8') AND j.state = 'completed'
+            AND j.attempts = 1 AND j.lease_owner IS NULL AND j.leased_until IS NULL
+            AND j.id > 1 AND (SELECT count(*) FROM public.uwz_jobs) = 1
+            AND (SELECT count(*) FROM public.orders) = 1")
+    if [ "$receipts" != 1 ]; then
+        printf '%s\n' 'Expected only the committed order and its completed receipt job' >&2
+        exit 1
+    fi
+    printf '%s\n' 'PostgreSQL order and receipt commit and rollback verified over TLS'
     break
 done
