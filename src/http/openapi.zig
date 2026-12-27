@@ -226,10 +226,15 @@ fn write_operation(writer: *std.Io.Writer, routes: []const Route, candidate: Rou
     }
     try write_json_string(writer, candidate.method);
     try writer.writeAll(":{\"responses\":{\"200\":{\"description\":\"Success\"");
+    var rpc_envelope = false;
     if (mcp_enabled and metadata != null) {
         const details = metadata.?;
         try details.validate();
-        if (details.output_schema) |output| try write_content(writer, output);
+        // A procedure's schemas describe params and result inside the HTTP envelopes.
+        rpc_envelope = details.mcp != null and details.mcp.?.procedure != null;
+        if (!rpc_envelope and !std.mem.eql(u8, candidate.method, "head")) {
+            if (details.output_schema) |output| try write_content(writer, output);
+        }
     }
     try writer.writeAll("}}");
     if (websocket) try writer.writeAll(",\"x-websocket\":true");
@@ -237,6 +242,9 @@ fn write_operation(writer: *std.Io.Writer, routes: []const Route, candidate: Rou
         const details = metadata.?;
         try write_parameters(writer, candidate.path, details.input_schema);
         try write_metadata(writer, details);
+        if (!rpc_envelope and has_json_body(candidate.method)) {
+            if (details.input_schema) |input| try write_body(writer, input);
+        }
     }
     try writer.writeByte('}');
 }
@@ -276,11 +284,19 @@ fn write_metadata(writer: *std.Io.Writer, metadata: *const Metadata) !void {
         try writer.print(",\"tags\":{f}", .{std.json.fmt(metadata.tags, .{})});
     }
     if (metadata.deprecated) try writer.writeAll(",\"deprecated\":true");
-    if (metadata.input_schema) |input| {
-        try writer.writeAll(",\"requestBody\":{\"required\":true");
-        try write_content(writer, input);
-        try writer.writeByte('}');
+}
+
+fn has_json_body(method: []const u8) bool {
+    for ([_][]const u8{ "post", "put", "patch", "query" }) |name| {
+        if (std.mem.eql(u8, method, name)) return true;
     }
+    return false;
+}
+
+fn write_body(writer: *std.Io.Writer, input: schema.Schema) !void {
+    try writer.writeAll(",\"requestBody\":{\"required\":true");
+    try write_content(writer, input);
+    try writer.writeByte('}');
 }
 
 fn write_content(writer: *std.Io.Writer, declaration: schema.Schema) !void {

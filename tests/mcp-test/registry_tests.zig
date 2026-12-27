@@ -46,7 +46,11 @@ test "MCP registry shares exact HTTP metadata with OpenAPI when a WebSocket come
     };
     try router.describe(.get, &path, &metadata);
     try std.testing.expectError(error.RouteAlreadyDescribed, router.describe(.get, &path, &.{}));
-    try router.describe(.post, &path, &.{ .deprecated = true, .mcp = .{} });
+    try router.describe(.post, &path, &.{
+        .deprecated = true,
+        .input_schema = .{ .object = &.{.{ .name = "label", .schema = .{ .string = .{} } }} },
+        .mcp = .{},
+    });
     @memset(&path, 'z');
 
     var tools = registry.Registry{};
@@ -80,9 +84,43 @@ test "MCP registry shares exact HTTP metadata with OpenAPI when a WebSocket come
     try std.testing.expect(contains(spec, "\"parameters\":[{\"name\":\"id\",\"in\":\"path\""));
     try std.testing.expect(contains(spec, "\"required\":true,\"schema\":{\"type\":\"integer\""));
     try std.testing.expect(contains(spec, "\"requestBody\""));
+    try std.testing.expectEqual(1, std.mem.count(u8, spec, "\"requestBody\""));
+    try std.testing.expect(contains(spec, "\"properties\":{\"label\""));
     try std.testing.expect(contains(spec, "\"minimum\":1,\"maximum\":42"));
     try std.testing.expect(contains(spec, "\"minLength\":1,\"maxLength\":20"));
     try std.testing.expect(!contains(spec, "\"mcp\""));
+}
+
+test "MCP registry captures and procedure parameters do not declare a raw HTTP request body" {
+    var storage = radix.DefaultBundle{};
+    var router = try radix.Router.init(storage.storage());
+    try router.get("/read/:id", handler);
+    try router.head("/check/:id", handler);
+    try router.delete("/erase/:id", handler);
+    try router.post("/rpc", handler);
+    const path_metadata = Metadata{ .input_schema = planet_input, .mcp = .{} };
+    try router.describe(.get, "/read/:id", &path_metadata);
+    try router.describe(.head, "/check/:id", &path_metadata);
+    try router.describe(.delete, "/erase/:id", &path_metadata);
+    try router.describe(.post, "/rpc", &.{
+        .operation_id = "find",
+        .input_schema = planet_input,
+        .output_schema = planet_output,
+        .mcp = .{ .procedure = "catalog.find" },
+    });
+    var bytes: [4096]u8 = undefined;
+    const spec = try router.write_openapi(&bytes, .{});
+    try std.testing.expect(try std.json.Scanner.validate(std.testing.allocator, spec));
+    try std.testing.expect(contains(spec, "\"operationId\":\"find\""));
+    try std.testing.expectEqual(3, std.mem.count(u8, spec, "\"in\":\"path\""));
+    try std.testing.expect(!contains(spec, "\"requestBody\""));
+    try std.testing.expect(!contains(spec, "\"application/json\""));
+    var catalog = registry.Registry{};
+    try catalog.build(&router);
+    var writer = std.Io.Writer.fixed(&bytes);
+    try catalog.get("find").?.write(&writer);
+    try std.testing.expect(contains(writer.buffered(), "\"inputSchema\""));
+    try std.testing.expect(contains(writer.buffered(), "\"outputSchema\""));
 }
 
 test "MCP registry filters private routes, derives names and honors public overrides" {
