@@ -58,6 +58,7 @@ const jobs_examples = [_]Example{
 
 /// Native examples that require one or more optional modules.
 pub const Features = struct {
+    mcp: bool,
     sessions: bool,
     jwt: bool,
     cache: bool,
@@ -90,6 +91,16 @@ pub fn inject(
             const executable = add_example(b, target, optimize, module, sanitizer, example);
             compile.dependOn(&b.addInstallArtifact(executable, .{}).step);
         }
+    }
+    if (features.mcp) {
+        const server = add_example(b, target, optimize, module, sanitizer, .{
+            .name = "mcp_server",
+            .source = "examples/mcp_server.zig",
+            .description = "Run the authenticated MCP tools example",
+        });
+        const compile = b.step("mcp-example", "Install the Streamable HTTP MCP server");
+        recipes.dependOn(compile);
+        compile.dependOn(&b.addInstallArtifact(server, .{}).step);
     }
     if (features.observability) {
         const server = add_example(b, target, optimize, module, sanitizer, .{

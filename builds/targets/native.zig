@@ -137,6 +137,7 @@ pub fn inject(
     if (has_path(b, "examples")) {
         const recipes = b.step("module-examples", "Install all enabled module recipes without starting servers");
         examples.inject(b, target, optimize, module, sanitizer, sql_config, xev, recipes, .{
+            .mcp = mcp_enabled,
             .sessions = sessions_enabled,
             .jwt = jwt_enabled,
             .cache = cache_enabled,
