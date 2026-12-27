@@ -52,7 +52,13 @@ const jobs_examples = [_]Example{
 };
 
 /// Native examples that require one or more optional modules.
-pub const Features = struct { auth: bool, observability: bool, s3: bool };
+pub const Features = struct {
+    sessions: bool,
+    jwt: bool,
+    cache: bool,
+    observability: bool,
+    s3: bool,
+};
 
 pub fn inject(
     b: *std.Build,
@@ -87,7 +93,24 @@ pub fn inject(
         const compile = b.step("observability-example", "Install the observability example without starting it");
         compile.dependOn(&b.addInstallArtifact(server, .{}).step);
     }
-    if (features.auth) {
+    if (features.cache) {
+        const compile = b.step("cache-examples", "Install the enabled worker cache examples");
+        const fragments = add_example(b, target, optimize, module, sanitizer, .{
+            .name = "cache_fragments",
+            .source = "examples/cache_fragments.zig",
+            .description = "Cache a rendered fragment and generate an HTTP ETag",
+        });
+        compile.dependOn(&b.addInstallArtifact(fragments, .{}).step);
+        if (features.sessions) {
+            const sessions = add_example(b, target, optimize, module, sanitizer, .{
+                .name = "cache_sessions",
+                .source = "examples/cache_sessions.zig",
+                .description = "Look up display preferences after verifying a session",
+            });
+            compile.dependOn(&b.addInstallArtifact(sessions, .{}).step);
+        }
+    }
+    if (features.sessions and features.jwt) {
         const auth = add_example(b, target, optimize, module, sanitizer, .{
             .name = "auth_routes",
             .source = "examples/auth_routes.zig",

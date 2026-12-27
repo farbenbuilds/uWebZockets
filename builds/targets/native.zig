@@ -134,7 +134,9 @@ pub fn inject(
 
     if (has_path(b, "examples")) {
         examples.inject(b, target, optimize, module, sanitizer, sql_config, xev, .{
-            .auth = sessions_enabled and jwt_enabled,
+            .sessions = sessions_enabled,
+            .jwt = jwt_enabled,
+            .cache = cache_enabled,
             .observability = metrics_enabled and trace_enabled,
             .s3 = s3_enabled,
         });
