@@ -1,6 +1,9 @@
 comptime {
     const module_options = @import("module_options");
     _ = @import("jobs-test/feature_tests.zig");
+    if (module_options.jobs) {
+        _ = @import("jobs-test/types_tests.zig");
+    }
     _ = @import("s3-test/feature_tests.zig");
     if (module_options.s3) {
         _ = @import("s3-test/endpoint_tests.zig");
