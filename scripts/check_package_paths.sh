@@ -66,6 +66,10 @@ if printf '%s\n' "$members" | grep -Eq "$forbidden_paths"; then
     printf '%s\n' "$members" | grep -E "$forbidden_paths" >&2
     fail "fetched package ships test sources"
 fi
+for schema in src/jobs/postgres.sql src/jobs/sqlite.sql; do
+    printf '%s\n' "$members" | grep -Fxq "$schema" ||
+        fail "fetched package has no $schema"
+done
 
 consumer_dir=$tmp_dir/consumer
 mkdir -p "$consumer_dir"

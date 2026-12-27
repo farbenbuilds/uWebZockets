@@ -37,4 +37,18 @@ if sh "$tmp/scripts/check_package_paths.sh" > "$tmp/log" 2>&1 ||
     cat "$tmp/log" >&2
     status=1
 fi
+cp build.zig.zon "$tmp/build.zig.zon"
+git -C "$tmp" add build.zig.zon
+mkdir -p "$tmp/src/jobs"
+for backend in postgres sqlite; do
+    schema="src/jobs/$backend.sql"
+    if sh "$tmp/scripts/check_package_paths.sh" > "$tmp/log" 2>&1 ||
+        ! grep -Fxq "fetched package has no $schema" "$tmp/log"; then
+        echo "missing archive rejection for absent $schema" >&2
+        cat "$tmp/log" >&2
+        status=1
+    fi
+    touch "$tmp/$schema"
+    git -C "$tmp" add "$schema"
+done
 exit "$status"
