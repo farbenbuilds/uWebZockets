@@ -17,6 +17,8 @@ pub const Param = types.Param;
 
 /// SQLite failures never include SQL text, values, paths, or engine messages.
 pub const Error = types.SqlError || error{ InvalidStatement, StaleRow };
+/// The smallest unit of the per-query SQLite VM budget.
+pub const progress_interval = 1000;
 /// Explicit SQLite connection policy and result bounds.
 pub const Options = struct {
     path: [:0]const u8 = ":memory:",
@@ -75,7 +77,7 @@ pub const Db = struct {
 
     /// Opens SQLite during startup. Storage and lookaside outlive the Db.
     pub fn init(options: Options, statements: []Prepared, lookaside: []align(8) u8) Error!Db {
-        if (statements.len == 0 or lookaside.len < 512 or options.max_vm_steps < 1000) return error.InvalidConfiguration;
+        if (statements.len == 0 or lookaside.len < 512 or options.max_vm_steps < progress_interval) return error.InvalidConfiguration;
         if (std.mem.indexOfScalar(u8, options.path, 0) != null) return error.InvalidConfiguration;
         try validate_limits(options.limits);
         var handle: ?*c.sqlite3 = null;
@@ -195,8 +197,8 @@ pub const Db = struct {
 
     /// Bounds SQLite VM work for a query or startup migration on this connection.
     pub fn begin_bounded_work(self: *Db) void {
-        self.progress_budget = self.max_vm_steps / 1000;
-        c.sqlite3_progress_handler(self.handle.?, 1000, on_progress, self);
+        self.progress_budget = self.max_vm_steps / progress_interval;
+        c.sqlite3_progress_handler(self.handle.?, progress_interval, on_progress, self);
     }
 
     /// Releases the borrowed callback before cleanup or rollback can run.

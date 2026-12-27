@@ -564,6 +564,62 @@ test "jobs: sqlite a delayed schedule head cannot starve unrelated work or its o
     try testing.expectEqual(first.id + 1, job.lease.id);
 }
 
+test "jobs: sqlite bounded claims ignore retired schedule history" {
+    var fixture = Fixture{};
+    try fixture.open(.{});
+    defer fixture.db.deinit();
+    var name: [24]u8 = undefined;
+    for (0..512) |i| {
+        const old = try std.fmt.bufPrint(&name, "old-{d}", .{i});
+        var skipped = tick(old, .skip, null);
+        skipped.tick_ms = null;
+        try testing.expectEqual(.skipped, (try fixture.submit(.{ .schedule = skipped })).scheduled);
+    }
+    const ordinary = jobs.Enqueue{ .kind = "ordinary", .run_at_ms = 2 };
+    try testing.expect((try fixture.submit(.{ .enqueue_detached = ordinary })).enqueued);
+    fixture.db.max_vm_steps = 1000;
+    try testing.expectEqual(.enqueued, (try fixture.submit(.{ .schedule = tick("current", .queue, null) })).scheduled);
+    var job: jobs.Job = undefined;
+    try testing.expect(try fixture.claim(1, &job));
+    try testing.expectEqualStrings("daily", job.kind());
+    try testing.expect(try fixture.claim(2, &job));
+    try testing.expectEqualStrings("ordinary", job.kind());
+    try testing.expect(!try fixture.claim(1, &job));
+    try testing.expectEqual(.enqueued, (try fixture.submit(.{ .schedule = tick("retiring", .queue, null) })).scheduled);
+    try fixture.db.exec(remove, &.{});
+    try testing.expect((try fixture.submit(.{ .enqueue_detached = ordinary })).enqueued);
+    try testing.expect(try fixture.claim(3, &job));
+    try testing.expectEqualStrings("ordinary", job.kind());
+}
+
+test "jobs: sqlite bounded recovery makes progress with eight expired leases" {
+    var fixture = Fixture{};
+    try fixture.open(.{});
+    defer fixture.db.deinit();
+    var job: jobs.Job = undefined;
+    var name: [24]u8 = undefined;
+    for (0..jobs.max_concurrency) |i| {
+        const scheduled = try std.fmt.bufPrint(&name, "retry-{d}", .{i});
+        try testing.expectEqual(.enqueued, (try fixture.submit(.{ .schedule = tick(scheduled, .queue, null) })).scheduled);
+        try testing.expect(try fixture.claim(1, &job));
+    }
+    try fixture.db.exec(expire, &.{});
+    fixture.db.max_vm_steps = 1000;
+    var remaining: u8 = jobs.max_concurrency;
+    while (remaining > 0) {
+        const batch = (try fixture.submit(.{ .recover = jobs.max_concurrency })).recovered;
+        try testing.expect(batch.expired > 0 and batch.expired <= remaining);
+        try testing.expectEqual(0, batch.dead);
+        remaining -= batch.expired;
+    }
+    try testing.expectEqual(jobs.max_concurrency, (try fixture.submit(.stats)).stats.depth);
+    for (0..jobs.max_concurrency) |_| {
+        try testing.expect(try fixture.claim(2, &job));
+        try testing.expectEqual(2, job.lease.attempt);
+    }
+    try testing.expect(!try fixture.claim(3, &job));
+}
+
 test "jobs: sqlite failed replacement rolls back cursor and previous lease together" {
     var fixture = Fixture{};
     try fixture.open(.{});

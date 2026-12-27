@@ -1,8 +1,11 @@
 CREATE TABLE uwz_job_schedules (
     name TEXT PRIMARY KEY CHECK (length(CAST(name AS BLOB)) BETWEEN 1 AND 64
                                  AND instr(CAST(name AS BLOB), X'00') = 0),
-    next_ms INTEGER NOT NULL CHECK (next_ms >= 0)
+    next_ms INTEGER NOT NULL CHECK (next_ms >= 0),
+    head_id INTEGER,
+    due_ms INTEGER
 ) STRICT;
+CREATE INDEX uwz_schedules_due ON uwz_job_schedules(due_ms, head_id) WHERE due_ms IS NOT NULL;
 
 CREATE TABLE uwz_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
@@ -38,6 +41,34 @@ CREATE INDEX uwz_jobs_expiry ON uwz_jobs(leased_until, id) WHERE state = 'leased
 CREATE INDEX uwz_jobs_active_ticks ON uwz_jobs(schedule_name, scheduled_at)
     WHERE state IN ('queued','leased');
 CREATE INDEX uwz_jobs_age ON uwz_jobs(created_at) WHERE state = 'queued';
+
+-- A leased head hides all later occurrences. Refresh only the affected
+-- schedule, so a claim never scans historical cursors or blocked jobs.
+CREATE VIEW uwz_active_ticks AS
+    SELECT schedule_name, scheduled_at, id, CASE WHEN state='queued' THEN run_at END AS due_ms
+    FROM uwz_jobs INDEXED BY uwz_jobs_active_ticks WHERE state IN ('queued','leased');
+CREATE TRIGGER uwz_tick_added AFTER INSERT ON uwz_jobs WHEN NEW.schedule_name IS NOT NULL
+BEGIN
+    UPDATE uwz_job_schedules SET (head_id, due_ms) = (
+        SELECT id, due_ms FROM uwz_active_ticks WHERE schedule_name=NEW.schedule_name
+        ORDER BY scheduled_at LIMIT 1
+    ) WHERE name=NEW.schedule_name;
+END;
+CREATE TRIGGER uwz_tick_removed AFTER DELETE ON uwz_jobs WHEN OLD.schedule_name IS NOT NULL
+BEGIN
+    UPDATE uwz_job_schedules SET (head_id, due_ms) = (
+        SELECT id, due_ms FROM uwz_active_ticks WHERE schedule_name=OLD.schedule_name
+        ORDER BY scheduled_at LIMIT 1
+    ) WHERE name=OLD.schedule_name;
+END;
+CREATE TRIGGER uwz_tick_moved AFTER UPDATE OF state, run_at, schedule_name, scheduled_at ON uwz_jobs
+WHEN OLD.schedule_name IS NOT NULL OR NEW.schedule_name IS NOT NULL
+BEGIN
+    UPDATE uwz_job_schedules SET (head_id, due_ms) = (
+        SELECT id, due_ms FROM uwz_active_ticks WHERE schedule_name=uwz_job_schedules.name
+        ORDER BY scheduled_at LIMIT 1
+    ) WHERE name IN (OLD.schedule_name, NEW.schedule_name);
+END;
 
 -- SQLite already serializes writes. Keep the count in that transaction so
 -- a metrics poll cannot exhaust the VM budget scanning a large queue.

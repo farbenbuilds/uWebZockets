@@ -165,7 +165,7 @@ a crash or shutdown interrupts it.
 | Lease and heartbeat | 30 s and 10 s by default. Heartbeat must be at least 5 ms and at most half the lease. |
 | Handler and startup deadlines | 60 s and 30 s by default |
 | Claim and schedule polling | 100 ms by default |
-| Recovery and metric sampling | Each defaults to 1 s. Recovery handles at most eight rows per pass. |
+| Recovery and metric sampling | Each defaults to 1 s. Recovery handles at most eight rows per pass. SQLite also caps the batch at one row per 1,000 VM steps of configured budget. |
 
 The [PostgreSQL](../src/jobs/postgres.sql) and [SQLite](../src/jobs/sqlite.sql)
 migrations create `uwz_jobs` and `uwz_job_schedules`. Inspect `state = 'dead'`
@@ -226,7 +226,11 @@ to stop services and drain the SQL pool. `Jobs.last_error` retains a bounded cat
 dead letters and expired leases. Pool occupancy is local. Queue depth includes
 delayed rows. Oldest age measures time since the oldest queued row was
 created. SQLite maintains `uwz_job_depth` through triggers in the writer's
-transaction. Preserve those triggers when maintaining the queue. PostgreSQL
+transaction. It also indexes the first active job of each schedule. Preserve
+these triggers and indexes when maintaining the queue. For manual imports use
+`INSERT`, `UPDATE` or `ON CONFLICT DO UPDATE`. SQLite's `INSERT OR REPLACE`
+can skip delete triggers and leave the depth or schedule index out of sync.
+The scheduler's `.replace` policy uses explicit updates. PostgreSQL
 counts visible queued rows on each sample, so tune `sample_ms` for the backlog.
 [Tracing](tracing.md) records `job.enqueue` and `job.execute` without
 including the kind, payload, key or SQL parameters. The enqueue metric counts

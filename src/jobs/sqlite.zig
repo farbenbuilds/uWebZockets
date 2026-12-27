@@ -225,11 +225,14 @@ pub const Store = struct {
     }
 
     fn recover(self: Store, limit: u8) DbError!types.Outcome {
-        var rows = try self.db.query(self.index(.recover), &.{integer(limit)});
+        // Leave one progress-handler interval per update, including index
+        // maintenance and triggers. A small VM budget still makes progress.
+        const batch = @min(limit, self.db.max_vm_steps / sqlite.progress_interval);
+        var rows = try self.db.query(self.index(.recover), &.{integer(batch)});
         defer rows.deinit();
         var result = types.Recovery{ .expired = 0, .dead = 0 };
         while (try rows.next()) |row| {
-            if (result.expired == limit) return error.InvalidRow;
+            if (result.expired == batch) return error.InvalidRow;
             result.expired += 1;
             result.dead += @intFromBool(try row.get(bool, 0));
         }
@@ -339,18 +342,15 @@ const now_ms = "CAST(unixepoch('subsec') * 1000 + 0.5 AS INTEGER)";
 const lease_guard = " WHERE id=?1 AND lease_owner=?2 AND attempts=?3 " ++
     "AND state='leased' AND leased_until>" ++ now_ms;
 
-// A delayed retry can block thousands of later occurrences. Compare the
-// earliest ordinary job with one indexed head per schedule, in writer scope.
+// Compare one eligible ordinary job and one scheduled head under the writer lock.
 const claim_candidates =
     "WITH ordinary AS (" ++
     "SELECT id,run_at FROM uwz_jobs INDEXED BY uwz_jobs_claim " ++
     "WHERE state='queued' AND schedule_name IS NULL " ++
     "AND run_at<=" ++ now_ms ++ " ORDER BY run_at,id LIMIT 1), " ++
-    "candidates AS (SELECT id,run_at FROM ordinary UNION ALL " ++
-    "SELECT j.id,j.run_at FROM uwz_job_schedules s CROSS JOIN uwz_jobs j " ++
-    "WHERE j.id=(SELECT id FROM uwz_jobs INDEXED BY uwz_jobs_active_ticks WHERE schedule_name=s.name " ++
-    "AND state IN ('queued','leased') ORDER BY scheduled_at LIMIT 1) " ++
-    "AND j.state='queued' AND j.run_at<=" ++ now_ms ++ ") ";
+    "scheduled AS (SELECT head_id,due_ms FROM uwz_job_schedules INDEXED BY uwz_schedules_due " ++
+    "WHERE due_ms<=" ++ now_ms ++ " ORDER BY due_ms,head_id LIMIT 1), " ++
+    "candidates AS (SELECT id,run_at FROM ordinary UNION ALL SELECT head_id,due_ms FROM scheduled) ";
 
 fn source(statement: Statement) []const u8 {
     return switch (statement) {
@@ -368,7 +368,7 @@ fn source(statement: Statement) []const u8 {
             "FROM uwz_job_depth WHERE id=1",
         .claim => claim_candidates ++ "UPDATE uwz_jobs SET state='leased',attempts=attempts+1,lease_owner=?1," ++
             "leased_until=" ++ now_ms ++ "+?2,updated_at=" ++ now_ms ++
-            " WHERE id=(SELECT id FROM candidates ORDER BY run_at,id LIMIT 1) " ++
+            " WHERE id=(SELECT id FROM candidates ORDER BY run_at,id LIMIT 1) AND state='queued' " ++
             "RETURNING id,lease_owner,attempts,max_attempts,kind,payload,idempotency_key",
         .quarantine => "UPDATE uwz_jobs SET state='dead',last_error='invalid_row'," ++
             "lease_owner=NULL,leased_until=NULL,updated_at=" ++ now_ms ++
