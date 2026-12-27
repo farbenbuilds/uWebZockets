@@ -22,6 +22,9 @@ checkouts need:
 - [Durable jobs](jobs.md) defines delivery, lease, schedule and handler
   lifetimes for PostgreSQL and SQLite. [ADR 0021](adr/0021-durable-jobs.md)
   records the transaction and shutdown decisions.
+- [Memory cache](cache.md) defines key and value ownership, expiry, storage
+  limits and statistics. [ADR 0022](adr/0022-memory-cache.md) records the
+  worker isolation and CLOCK eviction decisions.
 
 Narrative guides, protocol descriptions, deployment instructions, and
 operational runbooks live in the GitHub wiki:

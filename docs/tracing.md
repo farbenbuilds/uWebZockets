@@ -123,6 +123,11 @@ creation of a span. HTTP processing continues.
   `.job_execute`. Pass the returned `activity.span` to nested calls and
   call `finish(&activity, .ok, end_ns)` or use `.failed`. `cache` accepts
   `.hit`, `.miss` and `.eviction`. Omit disabled bindings.
+- With [`uz.memory_cache`](cache.md), set `Config.diagnostics.tracer` and
+  `Config.trace_io`. The worker records zero-duration `cache.hit`,
+  `cache.miss` and `cache.eviction` spans at the time of each outcome.
+  The spans contain no keys or payloads. The caller's monotonic expiry
+  clock stays separate from trace timestamps.
 - With [`uz.jobs`](jobs.md), set `Config.diagnostics.tracer` to the
   worker's tracer. Explicit enqueues emit `job.enqueue` producer spans.
   Each dispatched attempt emits a `job.execute` consumer span. A pending

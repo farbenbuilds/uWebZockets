@@ -22,6 +22,11 @@ comptime {
     if (@hasDecl(uz.jwt, "verify") != consumer.jwt) @compileError("JWT feature mismatch");
     if (@hasDecl(uz.s3, "S3") != consumer.s3) @compileError("S3 feature mismatch");
     if (@hasDecl(uz.s3, "presign") != consumer.s3) @compileError("S3 signing feature mismatch");
+    for (.{ "Key", "cache" }) |name| {
+        if (@hasDecl(uz.memory_cache, name) != consumer.cache) {
+            @compileError("memory cache feature mismatch: " ++ name);
+        }
+    }
     const jobs_api = [_][]const u8{
         "Jobs",     "JobHandler",  "JobContext", "Enqueue",
         "Schedule", "RetryPolicy", "postgres",   "sqlite",
@@ -430,6 +435,15 @@ pub fn main(init: std.process.Init) !void {
     var template_writer = std.Io.Writer.fixed(&template_storage);
     try uz.template.render(&template_writer, "<p>{{ greeting }}</p>", .{ .greeting = "hello" });
 
+    if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_CACHE") != null) {
+        var buffer: uz.cache.EtagBuffer = undefined;
+        const tag = uz.cache.etag("worker", &buffer);
+        if (tag.len != buffer.len) return error.InvalidEtag;
+        if (tag[0] != '"' or tag[tag.len - 1] != '"') return error.InvalidEtag;
+        if (consumer.cache and consumer.exercise_cache) try memory_cache_surface();
+        return;
+    }
+
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_JOBS") != null) {
         if (consumer.jobs and consumer.exercise_jobs) {
             try jobs_surface(init.gpa);
@@ -669,6 +683,40 @@ fn session_postgres_surface(allocator: std.mem.Allocator) !void {
 fn complete_session_probe(context: *anyopaque, _: uz.sessions.postgres.Outcome) void {
     const completed: *bool = @ptrCast(@alignCast(context));
     completed.* = true;
+}
+
+fn memory_cache_surface() !void {
+    const Numbers = uz.memory_cache.cache(u64, .{ .capacity = 2 });
+    var numbers: Numbers = undefined;
+    try numbers.init(.{ .default_ttl_ms = 10 });
+    defer numbers.deinit();
+    const key = uz.memory_cache.Key{ .integer = 42 };
+    try numbers.put(key, 9, .default, 10);
+    if (try numbers.get(key, 11) != 9) return error.IncorrectCacheValue;
+    if (!try numbers.contains(key, 11)) return error.MissingCacheEntry;
+    if (!try numbers.remove(key, 11)) return error.MissingCacheEntry;
+    if (try numbers.get(key, 11) != null) return error.UnexpectedCacheHit;
+    const hooks: uz.modules.ServiceHooks = numbers.hooks();
+    _ = hooks;
+
+    const Bytes = uz.memory_cache.cache([]const u8, .{
+        .capacity = 2,
+        .blocks = 4,
+        .block_bytes = 16,
+    });
+    var bytes: Bytes = undefined;
+    try bytes.init(.{});
+    defer bytes.deinit();
+    const name = uz.memory_cache.Key{ .bytes = "k" };
+    try bytes.put(name, "payload", .{ .after_ms = 5 }, 10);
+    var output: [16]u8 = undefined;
+    const value = try bytes.get(name, &output, 11) orelse return error.MissingCacheEntry;
+    if (!std.mem.eql(u8, value, "payload")) return error.IncorrectCacheValue;
+    if (bytes.sweep(15, 2) != 1) return error.UnexpectedCacheExpiration;
+    if (bytes.stats(15).entries != 0) return error.UnexpectedCacheHit;
+    try bytes.put(name, "next", .forever, 15);
+    bytes.clear();
+    if (try bytes.contains(name, 15)) return error.UnexpectedCacheHit;
 }
 
 fn jobs_surface(allocator: std.mem.Allocator) !void {

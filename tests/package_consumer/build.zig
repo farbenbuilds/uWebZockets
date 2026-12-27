@@ -10,6 +10,9 @@ pub fn build(b: *std.Build) void {
     const jobs_enabled = b.option(bool, "jobs", "Compile the optional jobs consumer") orelse false;
     const jobs_guide = b.option(std.Build.LazyPath, "jobs-guide", "Compile the extracted jobs guide snippets");
     const exercise_jobs = b.option(bool, "exercise-jobs", "Exercise the jobs API") orelse true;
+    const cache_enabled = b.option(bool, "cache", "Compile the memory cache consumer") orelse false;
+    const cache_guide = b.option(std.Build.LazyPath, "cache-guide", "Compile the cache guide");
+    const exercise_cache = b.option(bool, "exercise-cache", "Exercise the cache API") orelse true;
     const sessions_enabled = b.option(bool, "sessions", "Compile the optional sealed-session consumer") orelse false;
     const jwt_enabled = b.option(bool, "jwt", "Compile the optional JWT consumer") orelse false;
     const s3_enabled = b.option(bool, "s3", "Compile the optional S3 consumer") orelse false;
@@ -26,6 +29,7 @@ pub fn build(b: *std.Build) void {
         .sql = sql_enabled,
         .sqlite = sqlite_enabled,
         .jobs = jobs_enabled,
+        .cache = cache_enabled,
         .sessions = sessions_enabled,
         .jwt = jwt_enabled,
         .s3 = s3_enabled,
@@ -38,7 +42,8 @@ pub fn build(b: *std.Build) void {
     const executable = b.addExecutable(.{
         .name = "package_consumer",
         .root_module = b.createModule(.{
-            .root_source_file = jobs_guide orelse b.path(if (proto_only) "proto_only.zig" else "main.zig"),
+            .root_source_file = jobs_guide orelse cache_guide orelse
+                b.path(if (proto_only) "proto_only.zig" else "main.zig"),
             .target = target,
             .optimize = optimize,
         }),
@@ -61,6 +66,8 @@ pub fn build(b: *std.Build) void {
         options.addOption(bool, "sqlite", sqlite_enabled);
         options.addOption(bool, "jobs", jobs_enabled);
         options.addOption(bool, "exercise_jobs", exercise_jobs);
+        options.addOption(bool, "cache", cache_enabled);
+        options.addOption(bool, "exercise_cache", exercise_cache);
         executable.root_module.addOptions("consumer_options", options);
     }
     b.installArtifact(executable);

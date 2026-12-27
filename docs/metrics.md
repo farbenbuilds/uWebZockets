@@ -93,7 +93,7 @@ names. No route, address, SQL text, object key or trace ID becomes a label.
 | `jobs_enqueued_total`, `jobs_completed_total`, `jobs_failed_total` | Successful admissions, successful executions and failed operations. |
 | `jobs_claimed_total`, `jobs_retried_total`, `jobs_dead_total`, `jobs_lease_expired_total` | Successful claims, scheduled retries, dead letters and expired rows recovered by this worker. |
 | `jobs_queue_depth`, `jobs_oldest_age_ms` | Queued rows including delayed jobs, and age since the oldest queued row was created. |
-| `cache_hits_total`, `cache_misses_total`, `cache_evictions_total` | Application-reported cache outcomes. |
+| `cache_hits_total`, `cache_misses_total`, `cache_evictions_total` | Cache lookups and live entries evicted under pressure. |
 | `trace_export_drops_total`, `access_log_drops_total` | Lost spans and access records. |
 
 Set `sql.db.diagnostics.metrics`, `sql.sqlite.Options.metrics`,
@@ -105,6 +105,11 @@ another query before admission.
 object stores, job queues and caches. The registry accepts explicit
 `set_pool` readings for `.sql`, `.s3` and `.jobs`. Set capacity to zero to
 disable a module's pool series.
+
+[`uz.memory_cache`](cache.md) reports each hit, miss and eviction when
+`Config.diagnostics.metrics` points to the worker registry. A write can
+evict multiple entries. Expirations and explicit removals are excluded
+from evictions. Use `store.stats(now_ms)` for per-cache counts and size.
 
 [`uz.jobs`](jobs.md) updates execution counters and pool occupancy through
 `Config.diagnostics.metrics`. Duplicate insertions leave the enqueue counter
