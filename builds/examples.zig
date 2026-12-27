@@ -8,6 +8,7 @@ const Example = struct {
     source: []const u8,
     description: []const u8,
     passthru_args: bool = false,
+    requires_sqlite: bool = false,
 };
 
 const examples = [_]Example{
@@ -28,6 +29,26 @@ const sql_examples = [_]Example{
     .{ .name = "sql_httparena", .source = "examples/sql_httparena.zig", .description = "Run the HttpArena async-db, fortunes and delay routes" },
     .{ .name = "sql_postgres", .source = "examples/sql_postgres.zig", .description = "Run the bounded PostgreSQL World routes" },
     .{ .name = "sql_transactions", .source = "examples/sql_transactions.zig", .description = "Run the transaction and outbox example" },
+};
+
+const jobs_examples = [_]Example{
+    .{
+        .name = "jobs_postgres",
+        .source = "examples/jobs_postgres.zig",
+        .description = "Run a detached PostgreSQL job in a dedicated example database",
+    },
+    .{
+        .name = "jobs_sqlite",
+        .source = "examples/jobs_sqlite.zig",
+        .description = "Commit an order and its receipt job together in SQLite",
+        .requires_sqlite = true,
+    },
+    .{
+        .name = "jobs_scheduled",
+        .source = "examples/jobs_scheduled.zig",
+        .description = "Run two occurrences of an interval job in SQLite",
+        .requires_sqlite = true,
+    },
 };
 
 /// Native examples that require one or more optional modules.
@@ -95,6 +116,15 @@ pub fn inject(
     }
     const sql_compile = b.step("sql-examples", "Compile enabled SQL examples without starting their servers");
     if (!sql_config.enabled) return;
+    if (sql_config.jobs_enabled) {
+        const compile = b.step("jobs-examples", "Install the enabled SQL-backed job examples");
+        for (jobs_examples) |example| {
+            if (example.requires_sqlite and !sql_config.sqlite_enabled) continue;
+            const executable = add_example(b, target, optimize, module, sanitizer, example);
+            executable.root_module.addImport("xev", xev);
+            compile.dependOn(&b.addInstallArtifact(executable, .{}).step);
+        }
+    }
     for (sql_examples) |example| {
         const executable = add_example(b, target, optimize, module, sanitizer, example);
         sql_compile.dependOn(&executable.step);

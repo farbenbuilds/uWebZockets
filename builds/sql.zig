@@ -6,6 +6,7 @@ pub const Config = struct {
     options_module: *std.Build.Module,
     enabled: bool,
     sqlite_enabled: bool,
+    jobs_enabled: bool,
     sqlite_library: ?*std.Build.Step.Compile = null,
     sqlite_c: ?*std.Build.Module = null,
 
@@ -33,7 +34,12 @@ pub fn configure(
     options.addOption(bool, "sql", sql_enabled);
     options.addOption(bool, "sqlite", sqlite_enabled);
     options.addOption(bool, "jobs", jobs_enabled);
-    var config = Config{ .options_module = options.createModule(), .enabled = sql_enabled, .sqlite_enabled = sqlite_enabled };
+    var config = Config{
+        .options_module = options.createModule(),
+        .enabled = sql_enabled,
+        .sqlite_enabled = sqlite_enabled,
+        .jobs_enabled = jobs_enabled,
+    };
     if (!sqlite_enabled) return config;
 
     const module = b.createModule(.{
