@@ -105,6 +105,14 @@ pub fn inject(
             .description = "Cache a rendered fragment and generate an HTTP ETag",
         });
         compile.dependOn(&b.addInstallArtifact(fragments, .{}).step);
+        if (sql_config.sqlite_enabled) {
+            const idempotency = add_example(b, target, optimize, module, sanitizer, .{
+                .name = "cache_idempotency",
+                .source = "examples/cache_idempotency.zig",
+                .description = "Replay SQLite receipts through a bounded worker cache",
+            });
+            compile.dependOn(&b.addInstallArtifact(idempotency, .{}).step);
+        }
         if (features.sessions) {
             const sessions = add_example(b, target, optimize, module, sanitizer, .{
                 .name = "cache_sessions",
