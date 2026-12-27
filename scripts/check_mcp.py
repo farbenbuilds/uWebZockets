@@ -347,9 +347,30 @@ def check_pipeline(server, headers):
         check_result(unpack(event_body, number), {"done": True})
 
 
+def check_guide(binary):
+    with running(binary) as server:
+        check_admission(server)
+        headers = initialize(server, VERSION)
+        check_session(server, headers)
+        tools = rpc(server, headers, message("tools/list", 2))["tools"]
+        require([t["name"] for t in tools] == ["say_hello"], "unexpected guide catalog")
+        result = rpc(server, headers, message("tools/call", 3, name="say_hello", arguments={}))
+        require(result["content"] == [{"type": "text", "text": "Hello"}], "guide call failed")
+        require(result["structuredContent"] == {"text": "Hello"}, "wrong guide result")
+        request(server, {}, method="GET", path="/hello", status=401)
+        with exchange(server, {"Authorization": headers["Authorization"]},
+                      method="GET", path="/hello") as response:
+            require(response.read(MAX_BYTES + 1) == b"Hello", "guide HTTP/tool results differ")
+        request(server, headers, method="DELETE", status=204)
+        request(server, headers, message("ping", 4), status=404)
+    print("MCP guide passed authentication, discovery, invocation and session checks")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--guide":
+        return check_guide(Path(sys.argv[2]).resolve())
     if len(sys.argv) > 2:
-        raise SystemExit("usage: python3 -B scripts/check_mcp.py [path/to/mcp_server]")
+        raise SystemExit("usage: python3 -B scripts/check_mcp.py [[--guide] path/to/server]")
     binary = Path(sys.argv[1] if len(sys.argv) == 2 else "zig-out/bin/mcp_server").resolve()
     if not binary.is_file():
         raise SystemExit(f"missing MCP example {binary}")
