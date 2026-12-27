@@ -37,6 +37,12 @@ occurrence. Require both policies explicitly. A serial queue must account
 for an older delayed retry. A replacement can fence a previous lease but
 cannot recall an external effect.
 
+On SQLite, use a UTF-8 database so the schema can check text byte limits.
+Triggers maintain queue depth and the first active job of each schedule in
+the writer's transaction. Indexed lookups keep claims and depth samples
+within the statement budget as the backlog and schedule history grow.
+Recovery caps each batch according to the connection's VM step limit.
+
 ## Lifecycle and limits
 
 Extend [service hooks](0012-worker-module-lifecycle.md) with optional

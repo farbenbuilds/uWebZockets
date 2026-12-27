@@ -24,6 +24,10 @@ uses Semantic Versioning.
 
 - Live SQL tests run against each new fixture even when the same binary
   previously skipped PostgreSQL tests offline.
+- SQLite resets the VM step counter on each prepared query. Repeated short
+  queries no longer consume the next query's budget.
+- A terminal timing wheel failure after startup wakes the App so it can stop
+  services and drain the SQL pool.
 
 ## [2.10.0] - Unreleased
 
