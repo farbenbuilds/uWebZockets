@@ -3736,9 +3736,9 @@ pub fn close_server(server: *TcpServer, loop: *Loop) void {
         );
     }
 
-    // kqueue and IOCP defer an armed accept until submit. Flush first so the
-    // cancel observes an active target instead of dropping its callback.
-    if (builtin.os.tag == .windows or xev.submit_before_cancel()) {
+    // IOCP needs an active target. On kqueue a queued accept can be
+    // dropped because listener drain checks the completion states.
+    if (builtin.os.tag == .windows) {
         xev.submit(loop.get_xev_loop()) catch |err| {
             log.err("accept submit before close failed: {}", .{err});
         };
@@ -3753,13 +3753,22 @@ pub fn close_server(server: *TcpServer, loop: *Loop) void {
             server,
             on_accept_cancel_complete,
         );
+        // An explicit submit before kqueue's first tick can dispatch another
+        // listener's close before the worker completion queue exists.
+        if (xev.is_kqueue()) return;
     }
     if (builtin.os.tag == .windows) {
         finish_iocp_listener_close(server);
         return;
     }
+    submit_listener_close(server, loop.get_xev_loop());
+}
+
+fn submit_listener_close(server: *TcpServer, loop: *xev.Loop) void {
+    std.debug.assert(server.closing);
+    std.debug.assert(server.close_completion.state() == .dead);
     server.listener.close(
-        loop.get_xev_loop(),
+        loop,
         &server.close_completion,
         TcpServer,
         server,
@@ -3784,7 +3793,7 @@ fn finish_iocp_listener_close(server: *TcpServer) void {
 
 fn on_accept_cancel_complete(
     user_data: ?*TcpServer,
-    _: *xev.Loop,
+    loop: *xev.Loop,
     _: *xev.Completion,
     result: xev.CancelError!void,
 ) xev.CallbackAction {
@@ -3792,6 +3801,7 @@ fn on_accept_cancel_complete(
         if (err != error.NotFound) log.debug("accept cancel error: {}", .{err});
     };
     if (builtin.os.tag == .windows) finish_iocp_listener_close(user_data.?);
+    if (xev.is_kqueue()) submit_listener_close(user_data.?, loop);
     return .disarm;
 }
 

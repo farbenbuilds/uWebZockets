@@ -460,6 +460,35 @@ test "core: timer scheduler rearms an earlier deadline" {
     try event_loop.xev_loop.run(.until_done);
 }
 
+test "tcp: paired listeners drain before and after the first loop tick" {
+    const xev = @import("xev");
+    for ([_]bool{ false, true }) |started| {
+        var event_loop = try loop.init();
+        defer loop.deinit(&event_loop);
+        var first = try tcp.init_server("127.0.0.1", 0, dummy_accept, null);
+        defer tcp.deinit_server(&first);
+        var second = tcp.init_server("127.0.0.1", 0, dummy_accept, null) catch |err| {
+            tcp.close_socket(xev.tcp_fd(first.listener));
+            return err;
+        };
+        defer tcp.deinit_server(&second);
+        const listeners = [_]*tcp.TcpServer{ &first, &second };
+        for (listeners) |server| tcp.accept_start(server, &event_loop);
+        if (started) try event_loop.xev_loop.run(.no_wait);
+
+        for (listeners) |server| {
+            tcp.close_server(server, &event_loop);
+            tcp.close_server(server, &event_loop);
+            if (xev.is_kqueue()) {
+                try std.testing.expect(server.accept_cancel_completion.state() == .active);
+                try std.testing.expect(server.close_completion.state() == .dead);
+            }
+        }
+        try loop.run(&event_loop);
+        for (listeners) |server| try std.testing.expect(server.is_drained());
+    }
+}
+
 test "tcp: accept retry delay backs off to a bounded ceiling" {
     try std.testing.expectEqual(@as(u64, 0), tcp.accept_retry_delay_ms(0));
     try std.testing.expectEqual(@as(u64, 0), tcp.accept_retry_delay_ms(1));
