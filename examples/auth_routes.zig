@@ -196,5 +196,6 @@ pub fn main(init: std.process.Init) !void {
     defer app.deinit();
     try routes.configure(&app, .{ .active_key = &session_key, .clock = clock, .nonce_source = epochs.source(), .audience = audience });
     try app.listen("127.0.0.1", port);
+    try app.catch_shutdown_signals();
     try app.run();
 }
