@@ -7,6 +7,8 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const sql_enabled = b.option(bool, "sql", "Compile the optional SQL consumer") orelse false;
     const sqlite_enabled = b.option(bool, "sqlite", "Compile the optional SQLite consumer") orelse false;
+    const jobs_enabled = b.option(bool, "jobs", "Compile the optional jobs consumer") orelse false;
+    const exercise_jobs = b.option(bool, "exercise-jobs", "Exercise the jobs API") orelse true;
     const sessions_enabled = b.option(bool, "sessions", "Compile the optional sealed-session consumer") orelse false;
     const jwt_enabled = b.option(bool, "jwt", "Compile the optional JWT consumer") orelse false;
     const s3_enabled = b.option(bool, "s3", "Compile the optional S3 consumer") orelse false;
@@ -22,6 +24,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .sql = sql_enabled,
         .sqlite = sqlite_enabled,
+        .jobs = jobs_enabled,
         .sessions = sessions_enabled,
         .jwt = jwt_enabled,
         .s3 = s3_enabled,
@@ -54,6 +57,9 @@ pub fn build(b: *std.Build) void {
         options.addOption(bool, "trace", trace orelse false);
         options.addOption(Observability, "exercise_observability", exercise_observability);
         options.addOption(bool, "sql", sql_enabled);
+        options.addOption(bool, "sqlite", sqlite_enabled);
+        options.addOption(bool, "jobs", jobs_enabled);
+        options.addOption(bool, "exercise_jobs", exercise_jobs);
         executable.root_module.addOptions("consumer_options", options);
     }
     b.installArtifact(executable);

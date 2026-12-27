@@ -22,6 +22,23 @@ comptime {
     if (@hasDecl(uz.jwt, "verify") != consumer.jwt) @compileError("JWT feature mismatch");
     if (@hasDecl(uz.s3, "S3") != consumer.s3) @compileError("S3 feature mismatch");
     if (@hasDecl(uz.s3, "presign") != consumer.s3) @compileError("S3 signing feature mismatch");
+    const jobs_api = [_][]const u8{
+        "Jobs",     "JobHandler",  "JobContext", "Enqueue",
+        "Schedule", "RetryPolicy", "postgres",   "sqlite",
+    };
+    for (jobs_api) |name| {
+        if (@hasDecl(uz.jobs, name) != consumer.jobs) {
+            @compileError("jobs feature mismatch: " ++ name);
+        }
+    }
+    if (consumer.jobs) {
+        if (@hasDecl(uz.jobs.sqlite, "Store") != consumer.sqlite) {
+            @compileError("jobs SQLite mismatch");
+        }
+        const Diagnostics = @FieldType(uz.jobs.Config, "diagnostics");
+        if (@FieldType(Diagnostics, "metrics") != Metrics) @compileError("jobs metrics mismatch");
+        if (@FieldType(uz.jobs.JobContext, "span") != Parent) @compileError("jobs span mismatch");
+    }
     for (.{ "rs384_key", "rs512_key", "es384_key" }) |constructor| {
         if (@hasDecl(uz.jwt, constructor) != consumer.jwt) @compileError("JWT key feature mismatch");
     }
@@ -413,6 +430,15 @@ pub fn main(init: std.process.Init) !void {
     var template_writer = std.Io.Writer.fixed(&template_storage);
     try uz.template.render(&template_writer, "<p>{{ greeting }}</p>", .{ .greeting = "hello" });
 
+    if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_JOBS") != null) {
+        if (consumer.jobs and consumer.exercise_jobs) {
+            try jobs_surface(init.gpa);
+        } else if (consumer.sql and consumer.exercise_sql) {
+            try sql_surface(init.gpa);
+        }
+        return;
+    }
+
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_OBSERVABILITY") != null) {
         if (consumer.exercise_observability == .unused) return;
         if (consumer.metrics) try metrics_surface();
@@ -643,6 +669,73 @@ fn session_postgres_surface(allocator: std.mem.Allocator) !void {
 fn complete_session_probe(context: *anyopaque, _: uz.sessions.postgres.Outcome) void {
     const completed: *bool = @ptrCast(@alignCast(context));
     completed.* = true;
+}
+
+fn jobs_surface(allocator: std.mem.Allocator) !void {
+    const migration = uz.jobs.postgres.migration(1);
+    if (migration.sql.len == 0) return error.MissingJobsMigration;
+    var module = try uz.sql.Sql.init(allocator, .{
+        .user = "consumer",
+        .database = "consumer",
+        .allow_plaintext = true,
+    });
+    defer module.db.deinit();
+    var postgres: uz.jobs.postgres.Store = .{ .db = &module.db };
+    try check_jobs_backend(.{ .postgres = &postgres });
+    if (!consumer.sqlite) return;
+
+    var statements: [uz.jobs.sqlite.statement_count]uz.sql.sqlite.Prepared = undefined;
+    var lookaside: [8192]u8 align(8) = undefined;
+    var db = try uz.sql.sqlite.Db.init(.{ .path = ":memory:" }, &statements, &lookaside);
+    defer db.deinit();
+    var failure: uz.sql.migrate_sqlite.Failure = .{};
+    const migrations = [_]uz.sql.migrate.Migration{uz.jobs.sqlite.migration(1)};
+    if (try uz.sql.migrate_sqlite.run(&db, &migrations, &failure) != 1) {
+        return error.MissingJobsMigration;
+    }
+    var sqlite = try uz.jobs.sqlite.Store.prepare(&db, 0);
+    db.seal();
+    try check_jobs_backend(.{ .sqlite = &sqlite });
+}
+
+fn check_jobs_backend(backend: uz.jobs.Backend) !void {
+    var called = false;
+    const job: uz.jobs.Enqueue = .{ .kind = "consumer" };
+    const handlers = [_]uz.jobs.Handler{.{ .kind = job.kind, .context = &called, .run = run_job }};
+    const schedules = [_]uz.jobs.Schedule{.{
+        .name = "every_minute",
+        .job = job,
+        .first_run_at_ms = 0,
+        .interval_ms = 60_000,
+        .overlap = .skip,
+        .missed = .coalesce,
+    }};
+    var queue = try uz.jobs.Jobs.init(backend, .{
+        .owner = 1,
+        .handlers = &handlers,
+        .schedules = &schedules,
+    });
+    var registry: uz.modules.Registry = .{};
+    try registry.provide(queue.hooks());
+    defer registry.deinit();
+
+    // Registering hooks alone must never start a worker or accept jobs.
+    var op: uz.jobs.EnqueueOperation = .{};
+    if (queue.enqueue_detached(&op, job, &called, complete_enqueue)) {
+        return error.UnstartedQueueAcceptedJob;
+    } else |err| if (err != error.NotReady) return err;
+    if (called) return error.UnexpectedJobCallback;
+}
+
+fn run_job(context: *anyopaque, _: *const uz.jobs.JobContext) uz.jobs.HandlerError!uz.jobs.Result {
+    const called: *bool = @ptrCast(@alignCast(context));
+    called.* = true;
+    return .completed;
+}
+
+fn complete_enqueue(context: *anyopaque, _: uz.jobs.Error!bool) void {
+    const called: *bool = @ptrCast(@alignCast(context));
+    called.* = true;
 }
 
 fn sql_surface(allocator: std.mem.Allocator) !void {
