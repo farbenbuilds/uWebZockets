@@ -48,6 +48,6 @@ pub fn observe(binding: ops.Binding, outcome: types.Outcome) void {
         },
         .stats => |stats| metrics.set_jobs_queue(registry, .{ .depth = stats.depth, .oldest_age_ms = stats.oldest_age_ms }),
         .scheduled => |result| if (result == .enqueued) metrics.add(registry, .jobs_enqueued, 1),
-        .enqueued, .renewed, .failure, .cursor => {},
+        .ready, .enqueued, .renewed, .failure, .cursor => {},
     }
 }

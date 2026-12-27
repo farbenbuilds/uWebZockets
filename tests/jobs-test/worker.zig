@@ -11,7 +11,8 @@ pub const commit = 1;
 pub const rollback = 2;
 const inspect = 3;
 pub const expire = 4;
-const offset = 5;
+pub const backlog = 5;
+const offset = 6;
 
 pub const Worker = struct {
     statements: [offset + jobs.sqlite.statement_count]sql.sqlite.Prepared = undefined,
@@ -36,6 +37,10 @@ pub const Worker = struct {
         try self.db.prepare(rollback, "ROLLBACK");
         try self.db.prepare(inspect, "SELECT count(*) FROM uwz_jobs WHERE state=?");
         try self.db.prepare(expire, "UPDATE uwz_jobs SET leased_until=1 WHERE state='leased'");
+        try self.db.prepare(backlog,
+            \\INSERT INTO uwz_jobs(kind,payload,max_attempts,run_at,created_at,updated_at)
+            \\VALUES('report',X'',1,1,1,1)
+        );
         self.store = try jobs.sqlite.Store.prepare(&self.db, offset);
         self.db.seal();
         self.loop = try support.loop.init();

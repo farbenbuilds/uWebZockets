@@ -306,8 +306,7 @@ pub const Jobs = struct {
         if (self.config.migrations) |migrations| {
             if (migrations.state != .ready) return;
         }
-        // Fail startup on a missing queue schema, before leasing any work.
-        self.maintain(.stats);
+        self.maintain(.probe);
     }
 
     fn maintain(self: *Jobs, action: types.Action) void {
@@ -328,13 +327,13 @@ pub const Jobs = struct {
                 if (self.state != .waiting or err == error.Busy or err == error.NotReady) return;
                 self.fail(error.ConnectionFailed);
             },
-            .stats => if (self.state == .waiting) {
+            .ready => if (self.state == .waiting) {
                 self.state = .running;
             },
             .cursor => |cursor| self.control.on_cursor(&self.config, cursor) catch |err| {
                 self.last_error = err;
             },
-            .recovered, .scheduled => {},
+            .stats, .recovered, .scheduled => {},
             else => self.last_error = error.InvalidRow,
         }
     }

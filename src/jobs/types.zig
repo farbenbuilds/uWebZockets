@@ -177,6 +177,7 @@ pub const Finish = struct {
 
 /// Bounded SQL actions. Only the explicit detached operation bypasses a caller transaction.
 pub const Action = union(enum) {
+    probe,
     enqueue_detached: Enqueue,
     claim: Claim,
     renew: Renew,
@@ -196,7 +197,7 @@ pub const Action = union(enum) {
             },
             .finish => |f| try f.validate(),
             .recover => |limit| if (limit == 0 or limit > max_concurrency) return error.InvalidConfiguration,
-            .stats => {},
+            .probe, .stats => {},
             .cursor => |name| if (!valid_text(name, max_kind_bytes)) return error.InvalidConfiguration,
             .schedule => |tick| try tick.validate(),
         }
@@ -213,6 +214,7 @@ pub const Scheduled = enum { enqueued, skipped, stale };
 /// A successful finish reports the actual disposition after the attempt limit.
 pub const Outcome = union(enum) {
     failure: Error,
+    ready,
     enqueued: bool,
     claimed: bool,
     renewed,

@@ -2,6 +2,7 @@
 const std = @import("std");
 const sql = @import("../sql/root.zig");
 const types = @import("types.zig");
+const probe_sql = @import("schema.zig").probe("public.");
 
 const max_parameters = 8;
 const claim_columns = 7;
@@ -134,6 +135,7 @@ fn request(op: *Operation, comptime text: []const u8, values: []const sql.Value)
 
 fn bind(op: *Operation, action: types.Action) sql.Query {
     return switch (action) {
+        .probe => request(op, probe_sql, &.{}),
         .enqueue_detached => |job| request(op, enqueue_sql, &.{
             .{ .text = job.kind },
             .{ .bytea = job.payload },
@@ -181,7 +183,7 @@ fn decode(op: *const Operation, result: sql.QueryResult) sql.SqlError!types.Outc
     const expected_status: u8 = if (op.query.auto_release) 'I' else 'T';
     if (result.transaction_status != expected_status) return .{ .failure = error.Storage };
     const columns: usize = switch (op.action) {
-        .enqueue_detached, .renew, .finish => 1,
+        .probe, .enqueue_detached, .renew, .finish => 1,
         .claim => claim_columns,
         .recover, .stats, .cursor, .schedule => 2,
     };
@@ -195,6 +197,7 @@ fn decode(op: *const Operation, result: sql.QueryResult) sql.SqlError!types.Outc
     };
     if ((try rows.next()) != null) return error.TooManyRows;
     return switch (op.action) {
+        .probe => if (try row.get(bool, 0)) .ready else error.InvalidValue,
         .enqueue_detached => if (try row.get(i64, 0) > 0)
             .{ .enqueued = true }
         else
@@ -405,6 +408,7 @@ const claim_description = 5 + 2 + 19 * claim_columns + claim_names;
 const claim_response = 5 + 5 + claim_description + claim_message + 5 + "UPDATE 1\x00".len + 6;
 
 const longest_statement = @max(
+    probe_sql.len,
     enqueue_sql.len,
     claim_sql.len,
     renew_sql.len,

@@ -140,6 +140,18 @@ fn claim(dest: *jobs.Job, owner: i64) jobs.Action {
     return .{ .claim = .{ .dest = dest, .owner = owner, .lease_ms = 60_000 } };
 }
 
+test "jobs: postgres readiness requires the cursor table and claim columns" {
+    var db: Database = undefined;
+    try db.start();
+    defer db.deinit();
+    try testing.expect((try db.run(.probe)) == .ready);
+    _ = try statement(&db.live, "ALTER TABLE public.uwz_job_schedules RENAME TO hidden_cursors");
+    try testing.expectEqual(error.Storage, (try db.run(.probe)).failure);
+    _ = try statement(&db.live, "ALTER TABLE public.hidden_cursors RENAME TO uwz_job_schedules");
+    _ = try statement(&db.live, "ALTER TABLE public.uwz_jobs RENAME COLUMN payload TO hidden_payload");
+    try testing.expectEqual(error.Storage, (try db.run(.probe)).failure);
+}
+
 test "jobs: postgres committed enqueue has one concurrent claimant and fences stale owners" {
     var db: Database = undefined;
     try db.start();

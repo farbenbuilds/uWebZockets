@@ -47,6 +47,22 @@ const Recorder = struct {
 
 const report = jobs.Enqueue{ .kind = "report", .payload = "private\x00payload", .idempotency_key = "private-key" };
 
+test "jobs: worker startup and dispatch avoid scanning the queued backlog" {
+    var handler = Recorder{};
+    const handlers = [_]jobs.Handler{handler.binding()};
+    var app = Worker{};
+    try app.start(.{ .owner = 8, .handlers = &handlers });
+    defer app.deinit();
+    // Seed the queue before the event loop performs its first readiness check.
+    for (0..512) |_| try app.db.exec(worker.backlog, &.{});
+    app.db.max_vm_steps = 1000;
+    try app.ready();
+    while (handler.calls == 0) try app.step();
+    try app.drain(500);
+    try testing.expect(handler.calls > 0);
+    try testing.expectEqual(null, app.queue.last_error);
+}
+
 test "jobs: worker transaction remains provisional until commit and detached enqueue is explicit" {
     var handler = Recorder{};
     var app = Worker{};

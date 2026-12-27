@@ -127,7 +127,7 @@ pub const Store = struct {
         // copied and validated. Never roll back a caller-owned transaction.
         const exclusive = switch (action) {
             .claim, .finish, .recover, .schedule => true,
-            .enqueue_detached, .stats, .renew, .cursor => false,
+            .probe, .enqueue_detached, .stats, .renew, .cursor => false,
         };
         if (exclusive) try self.db.exec(self.index(.begin), &.{});
         errdefer {
@@ -137,6 +137,10 @@ pub const Store = struct {
             }
         }
         const outcome = try switch (action) {
+            .probe => blk: {
+                try self.db.exec(self.index(.probe), &.{});
+                break :blk types.Outcome.ready;
+            },
             .enqueue_detached => |job| self.insert(job),
             .stats => self.stats(),
             .claim => |request| self.claim(request),
@@ -303,6 +307,7 @@ fn integer(value: i64) sql.Param {
 }
 
 const Statement = enum {
+    probe,
     begin,
     commit,
     rollback,
@@ -327,6 +332,7 @@ const lease_guard = " WHERE id=?1 AND lease_owner=?2 AND attempts=?3 " ++
 
 fn source(statement: Statement) []const u8 {
     return switch (statement) {
+        .probe => @import("schema.zig").probe("main."),
         .begin => "BEGIN IMMEDIATE",
         .commit => "COMMIT",
         .rollback => "ROLLBACK",
