@@ -29,3 +29,6 @@ pub const Cursor = types.Cursor;
 pub const Scheduled = types.Scheduled;
 pub const Outcome = types.Outcome;
 pub const Callback = types.Callback;
+
+pub const RetryPolicy = @import("policy.zig").RetryPolicy;
+pub const due = @import("policy.zig").due;
