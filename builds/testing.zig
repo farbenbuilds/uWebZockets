@@ -154,6 +154,11 @@ pub fn inject(
         .filters = test_filters,
     });
     const run_tests = sanitizers.add_run_artifact(b, centralized_tests, sanitizer.run);
+    // Each disposable database needs its own run, even if the same test
+    // binary previously skipped PostgreSQL because no fixture was present.
+    if (sql_config.enabled and b.graph.environ_map.get("UWZ_SQL_TEST_PASSWORD") != null) {
+        run_tests.has_side_effects = true;
+    }
     const unit_test_step = b.step("test-unit", "Run centralized Zig tests");
     unit_test_step.dependOn(&run_tests.step);
     if (archive_check) |check| unit_test_step.dependOn(&check.step);
