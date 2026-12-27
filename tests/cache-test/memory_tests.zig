@@ -146,3 +146,30 @@ test "memory cache: default and explicit TTL expire at equality without deadline
     try testing.expect(try worker.contains(first, end));
     try testing.expect(try worker.contains(third, end));
 }
+
+test "memory cache: null and error payloads remain distinct from misses and operation errors" {
+    var optional: memory.cache(?u32, .{ .capacity = 1 }) = undefined;
+    try optional.init(.{});
+    defer optional.deinit();
+    try optional.put(first, null, .default, 0);
+    const hit = try optional.get(first, 0);
+    try testing.expect(hit != null);
+    try testing.expectEqual(null, hit.?);
+    try testing.expectEqual(null, try optional.get(second, 0));
+
+    const Result = error{Unavailable}!u32;
+    var results: memory.cache(Result, .{ .capacity = 1 }) = undefined;
+    try results.init(.{});
+    defer results.deinit();
+    try results.put(first, error.Unavailable, .default, 1);
+    try testing.expectError(error.Unavailable, (try results.get(first, 1)).?);
+    try results.put(first, 12, .default, 2);
+    try testing.expectEqual(12, try (try results.get(first, 2)).?);
+
+    var codes: memory.cache(memory.Error, .{ .capacity = 1 }) = undefined;
+    try codes.init(.{});
+    defer codes.deinit();
+    try codes.put(first, error.Stopped, .default, 1);
+    try testing.expectEqual(error.Stopped, (try codes.get(first, 1)).?);
+    try testing.expectEqual(1, codes.stats(1).hits);
+}

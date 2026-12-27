@@ -245,7 +245,8 @@ pub fn cache(comptime Value: type, comptime limits: Limits) type {
 
         fn get_record(self: *Self, key: Key, now_ms: u64) Error!?Value {
             const index = try self.read_index(&key, now_ms) orelse return null;
-            const value = self.payloads[index];
+            // An error set can itself be the payload. Wrap it before returning Error!?Value.
+            const value: ?Value = self.payloads[index];
             self.hit(index);
             return value;
         }
