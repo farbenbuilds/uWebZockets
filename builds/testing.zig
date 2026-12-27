@@ -10,6 +10,15 @@ pub const Steps = struct {
     test_compile: *std.Build.Step,
 };
 
+/// Optional native test and object probes.
+pub const Features = struct {
+    auth: bool,
+    trace: bool,
+    s3: bool,
+    cache: bool,
+    mcp: bool,
+};
+
 pub fn inject(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -23,6 +32,7 @@ pub fn inject(
     xev: *std.Build.Module,
     sql_config: sql.Config,
     protocol_packages: protocol_modules.Modules,
+    features: Features,
 ) Steps {
     add_compliance_server(
         b,
@@ -63,9 +73,35 @@ pub fn inject(
     test_support.addImport("c", dependencies.c_module);
     test_support.addImport("xev", xev);
     test_support.addImport("tachyon", tachyon);
+    test_support.addImport("uz.proto", protocol_packages.proto);
     sql_config.attach(test_support);
     test_support.linkLibrary(library);
     dependencies.link(test_support);
+    if (features.cache) add_allocation_probe(b, target, sql_config.options_module, "cache");
+    if (features.mcp) add_allocation_probe(b, target, sql_config.options_module, "mcp");
+    if (features.s3) {
+        // Keep application startup, TLS allocation and the test runner out of
+        // the object inspected for accidental request-path allocator references.
+        const codecs = b.createModule(.{
+            .root_source_file = b.path("src/fuzz_support.zig"),
+            .target = target,
+            .optimize = .fast,
+        });
+        codecs.addImport("c", dependencies.c_module);
+        sql_config.attach(codecs);
+        const probe = b.createModule(.{
+            .root_source_file = b.path("tests/s3-test/codec_probe.zig"),
+            .target = target,
+            .optimize = .fast,
+            .strip = false,
+        });
+        probe.addImport("codecs", codecs);
+        const object = b.addObject(.{ .name = "s3_codecs", .root_module = probe });
+        const check = b.addSystemCommand(&.{"sh"});
+        check.addFileArg(b.path("scripts/check_s3_allocations.sh"));
+        check.addFileArg(object.getEmittedBin());
+        b.step("s3-allocations", "Inspect the S3 codec object for allocation paths").dependOn(&check.step);
+    }
 
     const test_module = b.createModule(.{
         .root_source_file = b.path("tests/main.zig"),
@@ -89,6 +125,16 @@ pub fn inject(
     test_module.addImport("http2", http2_module);
     test_module.addImport("http2_hpack", http2_hpack_module);
     test_module.addImport("test_support", test_support);
+    test_module.addImport("uz.proto", protocol_packages.proto);
+    if (features.auth) {
+        const auth_routes = b.createModule(.{
+            .root_source_file = b.path("examples/auth_routes.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        auth_routes.addImport("uWebZockets", test_support);
+        test_module.addImport("auth_routes", auth_routes);
+    }
     if (sql_config.enabled) {
         const arena_module = b.createModule(.{
             .root_source_file = b.path("examples/sql_httparena.zig"),
@@ -117,9 +163,26 @@ pub fn inject(
         .filters = test_filters,
     });
     const run_tests = sanitizers.add_run_artifact(b, centralized_tests, sanitizer.run);
+    // Each disposable database needs its own run, even if the same test
+    // binary previously skipped PostgreSQL because no fixture was present.
+    if (sql_config.enabled and b.graph.environ_map.get("UWZ_SQL_TEST_PASSWORD") != null) {
+        run_tests.has_side_effects = true;
+    }
     const unit_test_step = b.step("test-unit", "Run centralized Zig tests");
     unit_test_step.dependOn(&run_tests.step);
     if (archive_check) |check| unit_test_step.dependOn(&check.step);
+    if (features.trace) {
+        const step = b.step("observability-fuzz", "Fuzz W3C context, attribute encoding and OTLP responses");
+        // Give each boundary its own full Smith iteration budget.
+        for ([_][]const u8{ "fuzz: trace context", "fuzz: OTLP" }, 0..) |filter, index| {
+            const tests = b.addTest(.{
+                .name = if (index == 0) "trace_smith" else "otlp_smith",
+                .root_module = test_module,
+                .filters = &.{filter},
+            });
+            step.dependOn(&sanitizers.add_run_artifact(b, tests, sanitizer.run).step);
+        }
+    }
     if (sql_config.sqlite_enabled) {
         const sqlite_fuzz_tests = b.addTest(.{
             .root_module = test_module,
@@ -400,4 +463,30 @@ fn add_msan_smoke(
         .shared_object = "",
     });
     msan_step.dependOn(&run.step);
+}
+
+fn add_allocation_probe(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    options: *std.Build.Module,
+    comptime feature: []const u8,
+) void {
+    const support = b.createModule(.{
+        .root_source_file = b.path("src/test_support.zig"),
+        .target = target,
+        .optimize = .fast,
+    });
+    support.addImport("module_options", options);
+    const probe = b.createModule(.{
+        .root_source_file = b.path("tests/" ++ feature ++ "-test/allocation_probe.zig"),
+        .target = target,
+        .optimize = .fast,
+        .strip = false,
+    });
+    probe.addImport("support", support);
+    const object = b.addObject(.{ .name = feature ++ "_operations", .root_module = probe });
+    const check = b.addSystemCommand(&.{"sh"});
+    check.addFileArg(b.path("scripts/check_" ++ feature ++ "_allocations.sh"));
+    check.addFileArg(object.getEmittedBin());
+    b.step(feature ++ "-allocations", "Inspect the " ++ feature ++ " object for allocation paths").dependOn(&check.step);
 }

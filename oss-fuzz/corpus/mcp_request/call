@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"\u0031","method":"tools/call","params":{"name":"lookup","arguments":{"id":1},"_meta":{"progressToken":"p"}}}

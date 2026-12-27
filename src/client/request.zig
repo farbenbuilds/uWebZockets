@@ -6,6 +6,8 @@
 const std = @import("std");
 const simd = @import("../core/simd.zig");
 const types = @import("types.zig");
+const trace_enabled = @import("module_options").trace;
+const trace = @import("../observability/trace.zig");
 
 const Method = types.Method;
 const Header = types.Header;
@@ -17,6 +19,8 @@ pub const HeadOptions = struct {
     tls: bool,
     /// Sends `Connection: close` so one socket carries exactly one request.
     connection_close: bool = true,
+    /// A tracing attempt owns both fields even when entropy was unavailable.
+    reserve_trace_headers: bool = false,
 };
 
 /// Failure modes of the request head builder.
@@ -25,6 +29,7 @@ pub const HeadError = error{
     InvalidHost,
     InvalidHeaderName,
     InvalidHeaderValue,
+    ConflictingBody,
     ReservedHeader,
     HeadTooLarge,
 };
@@ -50,8 +55,11 @@ pub fn method_name(method: Method) []const u8 {
 /// caller-supplied header with a name this builder emits is rejected instead
 /// of producing a duplicate field.
 pub fn write_head(request: Request, options: HeadOptions, out: []u8) HeadError![]const u8 {
+    if (request.source != null and request.body.len != 0) return error.ConflictingBody;
     if (!valid_path(request.path)) return error.InvalidPath;
     if (!valid_host(request.host)) return error.InvalidHost;
+    const host = request.authority orelse request.host;
+    if (request.authority != null and !valid_authority(host)) return error.InvalidHost;
 
     var writer = std.Io.Writer.fixed(out);
 
@@ -59,20 +67,29 @@ pub fn write_head(request: Request, options: HeadOptions, out: []u8) HeadError![
     writer.writeAll(" ") catch return error.HeadTooLarge;
     writer.writeAll(request.path) catch return error.HeadTooLarge;
     writer.writeAll(" HTTP/1.1\r\nHost: ") catch return error.HeadTooLarge;
-    write_host(&writer, request.host, options.port, options.tls) catch return error.HeadTooLarge;
+    write_host(&writer, host, options.port, options.tls) catch return error.HeadTooLarge;
     writer.writeAll("\r\n") catch return error.HeadTooLarge;
 
-    if (request.body.len > 0) {
-        writer.print("Content-Length: {d}\r\n", .{request.body.len}) catch return error.HeadTooLarge;
+    // RFC 9110 §8.6 includes a zero length when the method expects content.
+    if (request.source != null or request.body.len > 0 or
+        request.method == .put or request.method == .post)
+    {
+        const length = if (request.source) |source| source.length else request.body.len;
+        writer.print("Content-Length: {d}\r\n", .{length}) catch return error.HeadTooLarge;
     }
     if (options.connection_close) {
         writer.writeAll("Connection: close\r\n") catch return error.HeadTooLarge;
     }
 
+    const propagate = trace_enabled and request.trace_parent != null;
+    const reserved = trace_enabled and (propagate or options.reserve_trace_headers);
+    if (propagate) try write_context(&writer, trace.parent(request.trace_parent.?));
     for (request.headers) |header| {
         if (!valid_header_name(header.name)) return error.InvalidHeaderName;
         if (!simd.valid_http_field_value(header.value)) return error.InvalidHeaderValue;
         if (is_reserved_header(header.name)) return error.ReservedHeader;
+        if (reserved and (std.ascii.eqlIgnoreCase(header.name, "traceparent") or
+            std.ascii.eqlIgnoreCase(header.name, "tracestate"))) return error.ReservedHeader;
 
         writer.writeAll(header.name) catch return error.HeadTooLarge;
         writer.writeAll(": ") catch return error.HeadTooLarge;
@@ -81,6 +98,15 @@ pub fn write_head(request: Request, options: HeadOptions, out: []u8) HeadError![
     }
     writer.writeAll("\r\n") catch return error.HeadTooLarge;
     return writer.buffered();
+}
+
+/// W3C Trace Context 4.3 requires the current operation's parent-id on the next hop.
+fn write_context(writer: *std.Io.Writer, parent: trace.Parent) HeadError!void {
+    const id = trace.format_traceparent(parent.context) catch return error.InvalidHeaderValue;
+    writer.print("traceparent: {s}\r\n", .{&id}) catch return error.HeadTooLarge;
+    if (parent.tracestate.len == 0) return;
+    const state = trace.parse_tracestate(parent.tracestate) catch return error.InvalidHeaderValue;
+    writer.print("tracestate: {s}\r\n", .{state}) catch return error.HeadTooLarge;
 }
 
 /// Appends the authority form of `host`, bracketing IPv6 literals and
@@ -117,6 +143,20 @@ pub fn valid_host(host: []const u8) bool {
     if (host.len == 0) return false;
     for (host) |byte| {
         if (byte <= 0x20 or byte == 0x7f or byte == '/') return false;
+    }
+    return true;
+}
+
+/// Accepts bounded ASCII DNS names, including configured single-label names.
+pub fn valid_authority(name: []const u8) bool {
+    if (name.len == 0 or name.len > 253) return false;
+    var labels = std.mem.splitScalar(u8, name, '.');
+    while (labels.next()) |label| {
+        if (label.len == 0 or label.len > 63) return false;
+        if (!std.ascii.isAlphanumeric(label[0]) or !std.ascii.isAlphanumeric(label[label.len - 1])) return false;
+        for (label) |byte| {
+            if (!std.ascii.isAlphanumeric(byte) and byte != '-') return false;
+        }
     }
     return true;
 }

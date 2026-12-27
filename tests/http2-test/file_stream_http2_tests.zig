@@ -906,7 +906,8 @@ test "http2 file: immediate completion logs once across drain reset and slot reu
         try std.testing.expect(fault.accepted);
         try drain(&fixture, &scratch);
         try std.testing.expectEqual(@as(usize, 3), effects.closes);
-        try std.testing.expectEqual(@as(u64, 3), registry.get(.http_requests));
+        const expected_requests: u64 = if (@import("module_options").metrics) 3 else 0;
+        try std.testing.expectEqual(expected_requests, registry.get(.http_requests));
         try expect_request_log(log_file, if (head) "HEAD" else "GET", "/file");
         const refused_file = try create_file(tmp.dir, "refused", "file");
         var caller_owns = true;

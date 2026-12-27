@@ -60,6 +60,146 @@ test "fuzz: HTTP body decoding preserves bounded progress" {
     } });
 }
 
+test "fuzz: JWT compact and claims parsers preserve bounds" {
+    try std.testing.fuzz({}, fuzz_jwt_compact, .{ .corpus = &.{
+        "eyJhbGciOiJIUzI1NiJ9.e30.AA",
+        "{\"exp\":10,\"sub\":\"reader\"}",
+        "{\"aud\":[\"alpha\",\"beta\"],\"iss\":\"example.test\"}",
+        "{\"exp\":10,",
+    } });
+}
+
+test "fuzz: sealed session envelope decoding preserves bounds" {
+    try std.testing.fuzz({}, fuzz_session_envelope, .{ .corpus = &.{
+        &support.fuzz_session_envelope.minimum_envelope,
+        "AQ",
+        "AgAAAAAAAA",
+    } });
+}
+
+test "fuzz: MCP requests and declared arguments preserve bounds" {
+    const corpus = comptime smith_slices(&support.fuzz_mcp.seeds);
+    try std.testing.fuzz({}, fuzz_mcp, .{ .corpus = &corpus });
+}
+
+test "fuzz: S3 canonical paths and queries round trip" {
+    const corpus = comptime smith_slices(&support.fuzz_s3.canonical_seeds);
+    try std.testing.fuzz({}, fuzz_s3_canonical, .{ .corpus = &corpus });
+}
+
+test "fuzz: S3 XML preserves bounded response fields" {
+    const corpus = comptime smith_slices(&support.fuzz_s3.xml_seeds);
+    try std.testing.fuzz({}, fuzz_s3_xml, .{ .corpus = &corpus });
+}
+
+test "s3 response harness compares streamed data, buffered errors and premature EOF" {
+    const compare = support.fuzz_s3.http_response.compare;
+    const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n";
+    const body = "<Error><Code>SlowDown</Code></Error>";
+    const failure = "HTTP/1.1 503 Busy\r\nRetry-After: 3\r\n\r\n" ++ body;
+    const date = "HTTP/1.1 429 Busy\r\nRetry-After: Thu, 01 Jan 1970 00:00:07 GMT\r\n\r\n";
+    const fixed = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc";
+    const limit = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;x=" ++ @as([1022]u8, @splat('a'));
+    const tail = "\r\nz\r\n0\r\n\r\n";
+    try std.testing.expectEqual(1, compare(limit ++ tail, 1).?.streamed);
+    try std.testing.expect(compare(limit ++ "x" ++ tail, 1) == null);
+    try std.testing.expect(compare("HTTP/1.1 429 Busy\r\nRetry-After: 1x\r\n\r\n", 1).?.retry_ms == null);
+    for ([_]usize{ 1, 2, 5, 31 }) |width| {
+        try std.testing.expectEqual(3, compare(chunked, width).?.streamed);
+        try std.testing.expectEqual(3, compare(fixed, width).?.streamed);
+        try std.testing.expectEqual(3, compare("HTTP/1.1 200 OK\r\n\r\nabc", width).?.streamed);
+        try std.testing.expect(compare(fixed[0 .. fixed.len - 1], width) == null);
+        try std.testing.expect(compare(chunked[0 .. chunked.len - 1], width) == null);
+        const rejected = compare(failure, width).?;
+        try std.testing.expectEqual(0, rejected.streamed);
+        try std.testing.expectEqual(body.len, rejected.buffered);
+        try std.testing.expectEqual(3000, rejected.retry_ms.?);
+        try std.testing.expectEqual(7000, compare(date, width).?.retry_ms.?);
+    }
+}
+
+/// Smith replays a slice as a little-endian length followed by the raw bytes.
+fn smith_slices(comptime seeds: []const []const u8) [seeds.len][]const u8 {
+    var result: [seeds.len][]const u8 = undefined;
+    for (seeds, &result) |seed, *encoded| {
+        const size = std.mem.nativeToLittle(u32, @intCast(seed.len));
+        const bytes = std.mem.toBytes(size) ++ seed;
+        encoded.* = bytes;
+    }
+    return result;
+}
+
+fn fuzz_mcp(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [support.fuzz_mcp.max_input_bytes]u8 = undefined;
+    const length = smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 0, 255, 1),
+        .rangeAtMost(u8, 32, 126, 8),
+        .value(u8, '"', 5),
+        .value(u8, ':', 3),
+        .value(u8, ',', 2),
+        .value(u8, '{', 2),
+        .value(u8, '}', 2),
+        .value(u8, '\\', 2),
+    });
+    support.fuzz_mcp.fuzz_one(input[0..length]);
+}
+
+fn fuzz_s3_canonical(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [8193]u8 = undefined;
+    const length = smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 0, 255, 2),
+        .rangeAtMost(u8, 32, 126, 8),
+        .value(u8, '/', 3),
+        .value(u8, '?', 2),
+        .value(u8, '=', 2),
+        .value(u8, '&', 2),
+    });
+    support.fuzz_s3.check_target(input[0..length]);
+}
+
+fn fuzz_s3_xml(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [4096]u8 = undefined;
+    const length = smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 0, 255, 1),
+        .rangeAtMost(u8, 32, 126, 8),
+        .value(u8, '<', 3),
+        .value(u8, '>', 3),
+        .value(u8, '&', 2),
+        .value(u8, ';', 2),
+    });
+    support.fuzz_s3.check_xml(input[0..length]);
+}
+
+fn fuzz_jwt_compact(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [8192]u8 = undefined;
+    const length: usize = @intCast(smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 0x20, 0x7e, 8),
+        .rangeAtMost(u8, 0x00, 0xff, 1),
+        .value(u8, '.', 4),
+        .value(u8, ':', 4),
+        .value(u8, '"', 4),
+    }));
+    support.fuzz_jwt.fuzz_one(input[0..length]);
+}
+
+fn fuzz_session_envelope(_: void, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+    var input: [1024]u8 = undefined;
+    const length: usize = @intCast(smith.sliceWeightedBytes(&input, &.{
+        .rangeAtMost(u8, 'a', 'z', 4),
+        .rangeAtMost(u8, 'A', 'Z', 4),
+        .rangeAtMost(u8, '0', '9', 4),
+        .rangeAtMost(u8, 0x00, 0xff, 1),
+        .value(u8, '-', 3),
+        .value(u8, '_', 3),
+    }));
+    support.fuzz_session_envelope.fuzz_one(input[0..length]);
+}
+
 fn fuzz_http_body(_: void, smith: *std.testing.Smith) !void {
     @disableInstrumentation();
     var storage: [4096]u8 = undefined;

@@ -33,10 +33,16 @@ pub const WorkerContext = struct {
     loop: *anyopaque,
     config: *const anyopaque,
     scheduler: ?*anyopaque = null,
+    /// True at startup only if every bound endpoint uses a loopback address.
+    loopback_only: bool = false,
 };
 
 /// Starts one owner on its worker after every listener has bound.
 pub const StartCallback = *const fn (context: *anyopaque, worker: *const WorkerContext) ServiceError!void;
+/// Stops admission on the owning loop. The deadline is absolute in .awake milliseconds.
+pub const QuiesceCallback = *const fn (context: *anyopaque, deadline_ms: u64) void;
+/// Returns true once the owner no longer needs its dependencies or the worker wheel.
+pub const DrainedCallback = *const fn (context: *anyopaque) bool;
 /// Initiates cancellation; storage remains live until the loop has drained.
 pub const StopCallback = *const fn (context: *anyopaque, worker: *const WorkerContext) void;
 /// Returns null when ready, otherwise a static, credential-free reason.
@@ -55,6 +61,8 @@ pub const ServiceHooks = struct {
     ready: ?ReadyCallback = null,
     failed: ?FailedCallback = null,
     deinit: ?DeinitCallback = null,
+    quiesce: ?QuiesceCallback = null,
+    drained: ?DrainedCallback = null,
 };
 
 /// First startup error, preserved after rollback and shutdown.
@@ -79,6 +87,7 @@ pub const Registry = struct {
     started: usize = 0,
     state: State = .configured,
     failure: ?Failure = null,
+    quiesced: bool = false,
 
     /// Registers an owner before startup; name and context stay live through deinit.
     pub fn provide(self: *Registry, hooks: ServiceHooks) ServiceError!void {
@@ -105,6 +114,27 @@ pub const Registry = struct {
             };
         }
         self.state = .running;
+    }
+
+    /// Notify dependents before their providers. Startup rollback goes straight to stop.
+    pub fn quiesce(self: *Registry, deadline_ms: u64) void {
+        if (self.state != .running or self.failure != null or self.quiesced) return;
+        self.quiesced = true;
+        var index = self.started;
+        while (index != 0) {
+            index -= 1;
+            const hooks = self.hooks[index];
+            if (hooks.quiesce) |callback| callback(hooks.context, deadline_ms);
+        }
+    }
+
+    /// Owners without a drain predicate never delay teardown.
+    pub fn drained(self: *const Registry) bool {
+        for (self.hooks[0..self.started]) |hooks| {
+            const callback = hooks.drained orelse continue;
+            if (!callback(hooks.context)) return false;
+        }
+        return true;
     }
 
     /// Initiates reverse-order cancellation once; the caller then drains its loop.

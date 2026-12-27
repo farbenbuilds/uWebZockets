@@ -229,7 +229,10 @@ test "config: with merges request limit overrides" {
 test "config: default slab carries the router region at the end" {
     const config = ServerConfig{};
     const router_bytes = try config.router_storage_bytes();
-    try std.testing.expectEqual(@as(usize, 874_112), router_bytes);
+    // One declaration per route and one invocation context per HTTP request.
+    const mcp_binding = if (@import("module_options").mcp) @sizeOf(usize) else 0;
+    const metadata_bytes = 320 * mcp_binding;
+    try std.testing.expectEqual(@as(usize, 874_112 + metadata_bytes), router_bytes);
 
     const total = comptime config.slab_bytes() catch @compileError("default slab layout overflow");
     // Per-connection file slots, stream ids, HTTP/1 streaming state, and the
@@ -239,11 +242,25 @@ test "config: default slab carries the router region at the end" {
     // Five kqueue completions save 80 bytes per connection versus Linux.
     // The parking action union saves eight bytes in each of nine slots.
     // Tachyon's negotiated RSV1 flag grows each inline Conn by eight bytes.
-    const expected_total: usize = switch (builtin.os.tag) {
+    const baseline_total: usize = switch (builtin.os.tag) {
         .macos => 689_739_392,
         .windows => 690_321_024,
         else => 689_829_504,
     };
+    // Nine requests own an observation. Only HTTP/1 is inline. The TCP peer
+    // and pending HTTP/2 statuses add 72 bytes once per connection.
+    const session_binding = if (@import("module_options").sessions) @sizeOf(usize) else 0;
+    const span_bytes: usize = if (@import("module_options").trace) 56 else 0;
+    const observation_bytes = 32 + span_bytes;
+    comptime std.debug.assert(@sizeOf(support.observe_http.Exchange) == observation_bytes);
+    const request_bytes = session_binding + mcp_binding + observation_bytes;
+    // Each streaming body also keeps its own generation-checked handle.
+    // GOAWAY and deferred receive credit need 16 bytes, and eight retained
+    // PING or SETTINGS acknowledgements need 72 bytes per connection.
+    // Replacing three unused zslay slots with the pending Pong saves 40 bytes.
+    const transport_bytes = 72 + 16 + 72 - 40 + 9 * span_bytes;
+    const expected_total = baseline_total + metadata_bytes +
+        config.max_connections * (transport_bytes + 9 * request_bytes);
     if (comptime support.tcp.max_http2_streams == 8) {
         comptime std.debug.assert(total == expected_total);
         const expected_conn_stride: usize = switch (builtin.os.tag) {
@@ -251,7 +268,7 @@ test "config: default slab carries the router region at the end" {
             .windows => 31_640,
             else => 31_160,
         };
-        comptime std.debug.assert(@sizeOf(support.tcp.TcpConnection) == expected_conn_stride);
+        comptime std.debug.assert(@sizeOf(support.tcp.TcpConnection) == expected_conn_stride + request_bytes + transport_bytes);
         try std.testing.expectEqual(expected_total, total);
     } else {
         // A deliberately enlarged build must reserve additional stream slots.
@@ -937,8 +954,9 @@ test "config: app dispatch copies datagrams into the persistent ring" {
     try std.testing.expect(server.next_datagram(0) == null);
     try std.testing.expect(!server.dispatch_datagram(0, 7, 2, "/missing", "x"));
 
-    const registry = server.metrics() orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.datagrams_received));
+    const registry = server.metrics();
+    try std.testing.expectEqual(@import("module_options").metrics, registry != null);
+    if (registry) |counters| try std.testing.expectEqual(@as(u64, 1), counters.get(.datagrams_received));
 
     for (0..4) |index| {
         try std.testing.expect(server.dispatch_datagram(
@@ -950,7 +968,7 @@ test "config: app dispatch copies datagrams into the persistent ring" {
         ));
     }
     try std.testing.expect(!server.dispatch_datagram(0, 7, 99, "/chat", "overflow"));
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.datagrams_dropped));
+    if (registry) |counters| try std.testing.expectEqual(@as(u64, 1), counters.get(.datagrams_dropped));
 }
 
 test "config: kernel bypass request reports the unwired data path" {
@@ -964,7 +982,6 @@ test "config: kernel bypass request reports the unwired data path" {
     var server = try TestApp.init_configured(std.testing.io, std.testing.allocator, config);
     defer server.deinit();
 
-    const registry = server.metrics() orelse return error.TestUnexpectedResult;
     // The server never dispatches through AF_XDP, so it must neither claim the
     // bypass nor leave a transport behind.
     try std.testing.expect(server.xdp_transport == null);
@@ -976,8 +993,11 @@ test "config: kernel bypass request reports the unwired data path" {
         support.xdp_transport.FallbackReason.data_path_unwired,
         server.transport_availability.reason,
     );
-    try std.testing.expectEqual(@as(u64, 1), registry.get(.xdp_kernel_bypass_fallbacks));
-    try std.testing.expectEqual(@as(u64, 0), registry.get(.kernel_bypass_active));
+    try std.testing.expectEqual(@import("module_options").metrics, server.metrics() != null);
+    if (server.metrics()) |registry| {
+        try std.testing.expectEqual(@as(u64, 1), registry.get(.xdp_kernel_bypass_fallbacks));
+        try std.testing.expectEqual(@as(u64, 0), registry.get(.kernel_bypass_active));
+    }
 }
 
 test "config: builder exposes datagram, bypass, and observability knobs" {
@@ -999,7 +1019,7 @@ test "config: builder exposes datagram, bypass, and observability knobs" {
 
     var server = try builder.build(std.testing.allocator);
     defer server.deinit();
-    try std.testing.expect(server.metrics() != null);
+    try std.testing.expectEqual(@import("module_options").metrics, server.metrics() != null);
     try std.testing.expectEqual(@as(usize, 2), server.datagram_rings.len);
     try std.testing.expectEqual(@as(usize, 2 * 4), server.datagram_session_ids.len);
     try std.testing.expectEqual(@as(usize, 4 * 128), server.datagram_stride);

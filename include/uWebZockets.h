@@ -10,8 +10,8 @@ extern "C" {
 #endif
 
 #define UWZ_VERSION_MAJOR 2
-#define UWZ_VERSION_MINOR 5
-#define UWZ_VERSION_PATCH 5
+#define UWZ_VERSION_MINOR 14
+#define UWZ_VERSION_PATCH 0
 
 /* Versioned fixed capacities of the C ABI. */
 #define UWZ_MAX_ROUTES 64
@@ -29,8 +29,8 @@ typedef struct uwz_async_response uwz_async_response;
 
 /*
  * This header exposes the high-level fixed-capacity server ABI. Compile-time
- * Zig configuration and low-level protocol-helper modules have no C entry
- * points in ABI version 1.0.
+ * Zig configuration, optional application modules and low-level protocol
+ * helpers have no C entry points in ABI version 1.0.
  */
 
 typedef struct uwz_slice {
@@ -212,6 +212,8 @@ uwz_error uwz_app_shutdown(uwz_app *app);
  * Shuts down, releases the app, and writes NULL through app on success. Calling
  * this from an application callback returns UWZ_ERROR_INVALID_STATE and leaves
  * the handle unchanged; destroy it after uwz_app_run returns.
+ * A scheduler failure reported by shutdown still permits destroy once all
+ * pending work has drained.
  */
 uwz_error uwz_app_destroy(uwz_app **app);
 

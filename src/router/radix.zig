@@ -1,12 +1,14 @@
 const std = @import("std");
 const request_module = @import("../http/request.zig");
 const Request = request_module.Request;
+const AbortSignal = @import("../http/abort.zig").AbortSignal;
 const Response = @import("../http/response.zig").Response;
 const AsyncResponse = @import("../http/response.zig").AsyncResponse;
 const WebSocket = @import("../ws/socket.zig").WebSocket;
 const tachyon = @import("tachyon");
 const openapi = @import("../http/openapi.zig");
 const radix_pattern = @import("radix_pattern.zig");
+const mcp_enabled = @import("module_options").mcp;
 
 /// Existing synchronous route callback ABI.
 pub const Handler = *const fn (req: *Request, res: *Response) void;
@@ -195,6 +197,8 @@ const all_method_mask: u16 = ((@as(u16, 1) << method_count) - 1) &
 pub const RouteMatch = struct {
     /// Borrowed request path used for this lookup.
     path: []const u8,
+    /// Matched literal or registered pattern, with captures left unexpanded.
+    template: []const u8,
     /// Selected callback for the requested method, when registered.
     handler: ?RouteHandler,
     /// Legacy synchronous callback when `handler` is synchronous.
@@ -251,6 +255,8 @@ pub const PatternRoute = struct {
 
 /// One route retained for introspection.
 pub const RouteRecord = struct {
+    /// Immutable, caller-owned declaration borrowed for the worker lifetime.
+    metadata: if (mcp_enabled) ?*const openapi.Metadata else void = if (mcp_enabled) null else {},
     // u32 keeps the 64 KiB registry representable; u16 overflowed at 65536.
     offset: u32,
     length: u16,
@@ -591,6 +597,10 @@ pub const DefaultBundle = Bundle(default_capacities);
 
 /// Allocation-free radix router over caller-provided storage.
 pub const Router = struct {
+    /// The worker owns this binding for the entire listener lifetime.
+    observer: ?*const @import("../observability/http.zig").Worker = null,
+    /// Shared worker resource bound when the TCP listener is armed.
+    sse_pool: ?*@import("../http/sse.zig").Pool = null,
     route_storage: []u8 = &.{},
     /// Largest accepted route path length, copied from `Storage`.
     max_route_path_size: usize = radix_pattern.max_route_path_size,
@@ -938,9 +948,12 @@ pub const Router = struct {
         request: *Request,
         response: *Response,
     ) MiddlewareResult {
+        // A callback can quiesce the worker and retire the synthetic request.
+        const signal: ?AbortSignal = if (mcp_enabled and request.mcp != null) request.mcp.?.signal else null;
         for (self.middleware[0..self.middleware_count]) |entry| {
             const result = entry.callback(entry.context, request, response);
             if (result == .stop or response.is_started()) return .stop;
+            if (signal) |pending| if (pending.aborted()) return .stop;
         }
         return .continue_dispatch;
     }
@@ -970,7 +983,53 @@ pub const Router = struct {
         self.record_route(path, .get, true);
     }
 
-    /// Writes OpenAPI 3.1 JSON for all successfully registered routes.
+    /// Describes one exact HTTP registration without method or path fallback.
+    /// The declaration and all nested storage must outlive the router.
+    pub fn describe(
+        self: *Router,
+        method: HttpMethod,
+        path: []const u8,
+        metadata: *const openapi.Metadata,
+    ) !void {
+        if (!mcp_enabled) return error.McpDisabled;
+        for (self.route_records[0..self.route_record_count]) |*record| {
+            if (record.websocket or record.method != method) continue;
+            if (!std.mem.eql(u8, self.openapi_route(record.*).path, path)) continue;
+            if (record.metadata != null) return error.RouteAlreadyDescribed;
+            try metadata.validate();
+            if (metadata.tool()) |mcp_options| {
+                try self.validate_tool_route(method, path, mcp_options.procedure != null);
+                try @import("../mcp/schema.zig").validate_parameters(metadata.input_schema, path);
+            }
+            record.metadata = metadata;
+            return;
+        }
+        return error.RouteNotFound;
+    }
+
+    fn validate_tool_route(
+        self: *const Router,
+        method: HttpMethod,
+        path: []const u8,
+        procedure: bool,
+    ) !void {
+        switch (method) {
+            .get, .head, .query, .post, .put, .patch, .delete => {},
+            else => return error.InvalidToolRoute,
+        }
+        if (procedure and method != .post) return error.InvalidToolProcedure;
+        // A literal lookup against a template could select a more specific route.
+        const handlers = if (self.find_node(path)) |node|
+            &self.http_handlers[node]
+        else for (0..self.pattern_count) |index| {
+            if (!std.mem.eql(u8, self.pattern_path(@intCast(index)), path)) continue;
+            break &self.pattern_routes[index].handlers;
+        } else return error.RouteNotFound;
+        const handler = handlers[@backingInt(method)] orelse return error.RouteNotFound;
+        if (handler == .streaming) return error.InvalidToolRoute;
+    }
+
+    /// Writes OpenAPI 3.1 JSON for all public registered routes.
     ///
     /// The document is generated into the tail of `buffer`; the leading bytes
     /// hold the bounded route snapshot and are not part of the result. Returns
@@ -1014,12 +1073,14 @@ pub const Router = struct {
         );
     }
 
-    fn openapi_route(self: *const Router, record: RouteRecord) openapi.Route {
+    /// Both the path and declaration borrow the lifetime of this router.
+    pub fn openapi_route(self: *const Router, record: RouteRecord) openapi.Route {
         const start: usize = record.offset;
         return .{
             .method = if (record.method == .any) "x-any" else lower_method(record.method),
             .path = self.registry_storage[start .. start + record.length],
             .websocket = record.websocket,
+            .metadata = record.metadata,
         };
     }
 
@@ -1228,6 +1289,7 @@ pub const Router = struct {
         const handler = select_handler(&self.http_handlers[node], method, selection);
         return .{
             .path = path,
+            .template = path,
             .handler = handler,
             .http_handler = legacy_handler(handler),
             .ws_behavior = self.ws_behaviors[node],
@@ -1247,6 +1309,7 @@ pub const Router = struct {
         const handler = select_handler(&route.handlers, method, selection);
         return .{
             .path = path,
+            .template = self.pattern_path(pattern_index),
             .handler = handler,
             .http_handler = legacy_handler(handler),
             .ws_behavior = route.ws_behavior,

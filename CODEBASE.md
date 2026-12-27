@@ -2,8 +2,9 @@
 
 ## Scope
 
-µWebZockets 2.5.5 is a Zig 0.17.1 HTTP/1.1, HTTP/2, WebSocket, and HTTP/3
-server library with bounded HPACK protocol storage. It combines an
+µWebZockets 2.14.0 is a Zig 0.17.1 server framework with optional application
+modules. It supports HTTP/1.1, HTTP/2, WebSocket and HTTP/3 with bounded
+HPACK protocol storage. It combines an
 event-driven cross-platform transport (POSIX and Windows IOCP), fixed-capacity
 protocol state, a data-oriented router, and C libraries for TLS, compression, and QUIC.
 
@@ -48,6 +49,13 @@ worker-owned asynchronous pool, transactions, and migration runners.
 SQL dependency. The optional SQLite amalgamation links only with
 `-Dsqlite=true`. See [SQL](https://github.com/farbenbuilds/uWebZockets/wiki/sql), [module lifecycle](https://github.com/farbenbuilds/uWebZockets/wiki/modules),
 and [ADR 0013](docs/adr/0013-worker-local-sql.md) for ownership and acceptance limits.
+
+`src/sessions/` owns the sealed-cookie format, keyring, durable nonce source,
+bounded JSON codec, and optional PostgreSQL revocation adapter. `src/jwt/`
+owns prepared verification keys, compact parsing, claims policy and HTTPS
+key refresh. Both modules use the worker lifecycle in `src/modules/service.zig`.
+See [ADR 0023](docs/adr/0023-sealed-sessions.md) and
+[ADR 0024](docs/adr/0024-jwt-verification.md).
 
 `src/template/` validates HTML templates at compile time and performs
 allocation-free HTML escaping at render time; it writes escaped text to a
@@ -116,7 +124,9 @@ uWebZockets/
 │   ├── c_api.zig             # exported C ABI facade (handlers in c_api/)
 │   ├── client/               # bounded HTTP/1.1 client (request builder, parser, transport)
 │   ├── core/                 # libxev I/O plus transport-neutral protocol core
+│   │   ├── activation.zig    # Linux socket activation and rolling listener selection
 │   │   ├── affinity.zig      # physical-core selection and thread pinning
+│   │   ├── drain.zig         # pure graceful shutdown deadline transitions
 │   │   ├── ktls.zig          # Linux kTLS and zero-copy file transfer
 │   │   ├── signal.zig        # graceful-shutdown signal watcher
 │   │   └── udp.zig           # completion-owned UDP/QUIC transport
@@ -128,10 +138,14 @@ uWebZockets/
 │   ├── modules/              # fixed-capacity worker lifecycle hooks
 │   ├── router/               # slab-carved radix router, App API, config, builder, worker group
 │   ├── rpc/                  # bounded JSON-RPC registry and dispatcher
+│   ├── s3/                   # optional SigV4, XML and worker-owned object storage
+│   ├── jobs/                 # optional SQL-backed queues, leases and intervals
+│   ├── cache/                # worker-local records and copied bytes
 │   ├── sql/                  # optional worker-local PostgreSQL/SQLite codecs, pool, and migrations
 │   ├── template/             # compile-time HTML validation and allocation-free escaping
 │   ├── ws/                   # streams, pure backpressure, framing, pub/sub
-│   ├── observability/        # Prometheus registry, terminal dev log, and eBPF reader
+│   ├── observability/        # metrics, access logs, request spans, W3C context, eBPF
+│   ├── trace/                # OTLP/HTTP codec and background export
 │   ├── xdp/                  # AF_XDP UMEM rings, TX path, and bypass policy
 │   ├── quic/                 # lsquic HTTP/3, WebTransport, and datagram ring
 │   └── tests/                # centralized ordinary Zig unit tests
@@ -145,7 +159,10 @@ uWebZockets/
 │   ├── ws-test/              # RFC 6455 framing and integration suites
 │   ├── quic-test/            # QUIC, UDP, HTTP/3, and WebTransport suites
 │   ├── sql-test/             # PostgreSQL, SQLite, wire codecs, migrations
-│   ├── observability-test/   # metrics, terminal dev log, watchers
+│   ├── s3-test/              # SigV4, XML, HTTPS peer and MinIO fixtures
+│   ├── jobs-test/            # durable worker, migration, lease and recovery fixtures
+│   ├── cache-test/           # storage, eviction, expiry and worker isolation
+│   ├── observability-test/   # scrapes, access logs, trace chains, OTLP, dev log
 │   ├── app-test/             # framework, router, RPC, config, module services
 │   ├── transport-test/       # client, TLS, and TLS echo suites
 │   ├── ffi-test/             # C ABI and C consumer suites
@@ -265,7 +282,8 @@ storage, and fails closed on missing, duplicate, or malformed fields.
 is pure and clamped, a full table evicts the oldest key and starts it empty so
 key rotation cannot reset a budget, and the handler reads the monotonic clock at
 the middleware boundary. The dedicated module owns the bucket table, index, and
-LRU; the public `middleware` names remain re-exports.
+LRU. `middleware.RateLimitWorker(capacity)` combines this storage for a single
+worker. Initialize each instance in place before registering the middleware.
 
 2.2.0 adds the streaming and static-asset modules. `src/http/body_decoder.zig`
 is the pure HTTP/1 head/body framing state machine; `src/http/streaming_request.zig`
@@ -293,7 +311,67 @@ Storage lives entirely in the `client(N)` slab; the plaintext steady state
 allocates nothing, and a TLS fetch allocates its session once per connection.
 A terminal loop failure abandons in-flight slots so `deinit` stays valid.
 
-## Shutdown signals
+`Request.source` reuses the request head after the header write drains.
+`FetchOptions.sink` consumes decoded HTTP 200 prefixes before the parser
+compacts the response buffer. The client enforces phase deadlines and an
+optional total deadline. Canceled timers drain before a slot can be reused.
+
+## S3
+
+`-Ds3=true` exposes [`uz.s3`](docs/s3.md) on native builds.
+`src/s3/service.zig` binds one client slot and retry timer to a worker.
+`request.zig` and `response.zig` translate the ten typed operations.
+`signing.zig` and `canonical.zig` produce the exact signed target and
+headers. `xml.zig` and `xml_reader.zig` handle bounded response shapes
+and multipart completion. Configuration, endpoint policy and retry
+eligibility are checked independently of I/O. Each attempt opens a
+verified TLS connection. [ADR 0020](docs/adr/0020-s3-worker-storage.md)
+records ownership and BoringSSL allocations.
+
+## Durable jobs
+
+`-Djobs=true -Dsql=true` exposes [`uz.jobs`](docs/jobs.md). PostgreSQL
+and the optional SQLite store each own their embedded schema and atomic
+transitions. `src/jobs/types.zig` bounds the borrowed inputs and owned
+rows. `policy.zig` resolves retry delays and missed intervals.
+`control.zig` rotates maintenance work and `execution.zig` owns each
+handler's completion and cancellation lifetime. `service.zig` schedules
+the worker on one timer and uses the optional service drain hooks to
+release leases before SQL stops. [ADR 0021](docs/adr/0021-durable-jobs.md)
+records the at-least-once contract.
+
+## Worker-local memory cache
+
+`-Dcache=true` exposes [`uz.memory_cache`](docs/cache.md). The HTTP
+validator API remains `uz.cache`. `src/cache/memory.zig` keeps slot metadata
+separate from keys and payloads, probes a bounded window and selects victims
+with CLOCK. `values.zig` checks fixed records for pointers. `arena.zig`
+copies byte values into chains of fixed-size blocks. The caller supplies
+monotonic time, storage and optional worker diagnostics.
+[ADR 0022](docs/adr/0022-memory-cache.md) explains the isolation and
+eviction tradeoffs.
+
+## MCP tools
+
+`-Dmcp=true` enables the [native tools profile](docs/mcp.md). The radix
+route record borrows one immutable OpenAPI declaration. The worker builds a
+fixed `src/mcp/registry.zig` catalog before `app.mcp` mounts the endpoint.
+`schema.zig` validates declarations and actual JSON values. `wire.zig`
+reuses the JSON-RPC parser. `security.zig` handles credential callbacks
+and browser policy. `sessions.zig` owns fixed windows and generation checks.
+
+`server.zig` drives one timer for the worker. `invocation.zig` matches a
+synthetic request back to its declared route, runs middleware and owns a
+deferred token until retirement. `capture.zig` translates handler output.
+`reply.zig` checks the event pool and HTTP transport before opening SSE.
+`observation.zig` borrows the worker registry and HTTP trace parent.
+The [lifetime decision](docs/adr/0029-mcp-tools.md) covers teardown.
+
+On 64-bit Linux the default 320 route records and nine request slots per
+connection add 76,288 bytes at 1,024 connections. The caller supplies a
+separate `uz.mcp.Server` per worker. An off build omits both bindings.
+
+## Shutdown signals and listener takeover
 
 `src/core/signal.zig` installs a process-wide graceful-shutdown watcher. On
 POSIX a self-pipe is written by an async-signal-safe handler and watched through
@@ -302,7 +380,21 @@ wakes the loop through a libxev async. The self-pipe write descriptor and the
 Windows handler state are documented OS singletons, since signal handlers
 cannot capture context. `App.catch_shutdown_signals` and
 `Cluster.catch_shutdown_signals` bridge the watcher into the normal shutdown
-path.
+path. `App.request_shutdown` wakes the owning loop from another thread.
+
+`src/core/drain.zig` computes a single monotonic grace window per running
+TCP worker. The worker stops listeners before draining its active pool.
+Parked responses and timers stay live until the worker is quiet or the
+deadline expires. The HTTP/1 writer filters persistence fields on drain.
+HTTP/2 freezes admission, retries GOAWAY and retains up to eight blocked
+acknowledgements. WebSockets retain pending control state through peer
+Close. Each loop waits for outstanding cancellation callbacks before
+returning storage to the pool.
+
+`src/core/activation.zig` validates Linux service-manager descriptors and
+installs the two-worker selector for `App.listen_rolling`. Cluster mode
+continues to distribute new connections across its workers. See
+[ADR 0027](docs/adr/0027-graceful-drain.md) for limits and failure behavior.
 
 ## JSON-RPC
 
@@ -436,6 +528,22 @@ fix are recorded in
 [ADR 0004](docs/adr/0004-windows-iocp-accept-and-queued-close.md); official
 support follows a green runtime job for the release commit.
 
+## Worker observability
+
+`src/observability/http.zig` owns one exchange per live HTTP request. HTTP/1
+dispatch, HTTP/2 streams and HTTP/3 streams supply the peer, matched template
+and body progress. Completion consumes the exchange once, including aborts.
+`App.metrics_snapshot` reads worker registries into independent storage.
+`src/observability/logging.zig` copies redacted lines into a bounded ring.
+`src/observability/trace.zig` owns active slots and a queue of completed spans.
+`src/trace/codec.zig` maps those records to `uz.proto`. The exporter in
+`src/trace/otlp.zig` drives its own client loop on a service-owned thread.
+
+The native build defaults to `-Dmetrics=true -Dtrace=false`. A registry is
+allocated only with `.observability = true`. Logging and tracing each require
+explicit worker bindings. See [metrics](docs/metrics.md),
+[tracing](docs/tracing.md) and [ADR 0026](docs/adr/0026-observability.md).
+
 ## Development log
 
 `src/observability/dev_log.zig` renders terminal diagnostics without
@@ -478,6 +586,14 @@ compacts its arena. Both skip `.git`, `.zig-cache`, `zig-out`, `zig-pkg`,
 `builder.with_watch_paths` enables them and requires `enable_dev_log`.
 
 ## Build graph
+
+The [module matrix](docs/modules.md) maps native feature switches to their
+Zig packages, prerequisites and worker storage. `builds/targets/native.zig`
+creates `module-examples` when the checkout includes examples.
+`builds/examples.zig` and `builds/protocol_modules.zig` attach the enabled
+install steps without running any server. The filtered downstream package
+omits examples. [ADR 0028](docs/adr/0028-module-integration.md) records the
+combined consumer and ABI checks.
 
 `src/version.zig` is the single Zig source of truth for the release version;
 the root `build.zig` derives its `std.SemanticVersion` from it and delegates
@@ -528,14 +644,17 @@ Unit tests live under `tests/`, grouped by subsystem in `*-test/` directories.
 `zig build test` runs the core suite from `main.zig` and the independent
 Protobuf and gRPC test roots. The core suite's
 `tests/fuzz-test/fuzz_main.zig` Smith corpus also serves as the root for
-extended `zig build fuzz` runs. Nine
+extended `zig build fuzz` runs. Sixteen
 `LLVMFuzzerTestOneInput` targets cover HTTP framing, WebSocket masking,
 QUIC/WebTransport packet boundaries, query parsing, cookie parsing,
 incremental multipart parsing, PostgreSQL framing, Protobuf wire decoding,
-and gRPC framing. `oss-fuzz/build.sh` links them with the
+gRPC framing, JWT compact tokens, session envelopes, W3C trace context,
+OTLP span encoding and response decoding, S3 canonicalization, S3 XML
+and MCP requests.
+`oss-fuzz/build.sh` links them with the
 Google-provided fuzzing engine, while `zig build oss-fuzz-smoke` exercises
 fixed local seeds. The reusable ClusterFuzzLite gate runs the OSS-Fuzz builder,
-bad-build validation, and bounded execution for all nine targets without
+bad-build validation, and bounded execution for all sixteen targets without
 assuming hosted-service enrollment. It advertises address builds only: Zig
 objects carry sanitizer coverage and `safe` checks, while the separate
 library sanitizer matrix instruments the C/C++ graph with ASan/UBSan/MSan.
@@ -557,6 +676,15 @@ shared memory, kTLS, AF_XDP, the allocation-free terminal `dev_log` sink, and
 the transport-independent protocol core.
 It also exposes `init_http3` and `listen_udp` through the application type. Live lsquic
 engine, stream, packet, and QPACK callbacks remain internal.
+
+`-Dsessions=true` exposes `uz.sessions`, `App.sessions` and `Request.session`.
+Only the active dispatch borrows the request handle. The PostgreSQL
+`RouteOperation` retains authenticated session data through admission and
+checks the original expiry before refreshing idle time on its worker.
+`-Djwt=true` independently exposes `uz.jwt.verify` and `uz.jwt.jwks.Cache`.
+Both verifiers clear caller-owned scratch on failure. Successful views
+borrow that scratch. `Claims.keep` copies registered claims into separate
+caller buffers before the scratch is reused.
 
 `webtransport_stream` names the App-affine child/session handles and borrowed
 receive callbacks. Stream and datagram registration share sixteen endpoint

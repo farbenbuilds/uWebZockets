@@ -55,8 +55,13 @@ test "iocp-retire: queued accept without a peer" {
     try std.testing.expect(server.accept_cancel_completion.state() == .dead);
 }
 
+const SlotPool = support.pool.freelist_pool(tcp.TcpConnection, 1);
+
 /// Record ownership at the exact point where the pool may reuse the slot.
 const Release = struct {
+    pool: *SlotPool,
+    reuse: bool,
+    reused: ?*tcp.TcpConnection = null,
     count: usize = 0,
     retired: bool = false,
 
@@ -67,12 +72,30 @@ const Release = struct {
             !conn.read_cancel_active and !conn.write_cancel_active and
             conn.read_completion.state() == .dead and conn.write_completion.state() == .dead and
             conn.read_cancel_completion.state() == .dead and conn.write_cancel_completion.state() == .dead;
+        if (!release.retired) return;
+        release.retired = release.pool.release(conn);
+        if (!release.retired or !release.reuse) return;
+
+        // A stale callback must not clear the next owner's partial request.
+        const next = release.pool.acquire() orelse return;
+        release.reused = next;
+        next.closing = false;
+        next.close_complete = false;
+        next.request_len = 1;
+        next.pool_ptr = context;
+        next.on_close_cb = record;
     }
 };
 
-const Operation = enum { read, write };
+const CloseCase = enum { active_read, queued_write, queued_read_write };
 
-fn check_connection(operation: Operation) !void {
+fn check_connection(operation: CloseCase) !void {
+    var slots: [1]tcp.TcpConnection = undefined;
+    var indices: [1]usize = undefined;
+    var pool = try SlotPool.from_slices(&slots, &indices);
+    defer pool.deinit();
+    const conn = pool.acquire() orelse return error.MissingSlot;
+    var release = Release{ .pool = &pool, .reuse = operation == .queued_read_write };
     var event_loop = try loop.init();
     defer loop.deinit(&event_loop);
     var server = try tcp.init_server("127.0.0.1", 0, unexpected_accept, null);
@@ -91,9 +114,8 @@ fn check_connection(operation: Operation) !void {
         tcp.close_socket(fd);
         return error.ConnectFailed;
     }
-    var release = Release{};
     var buffer = [_]u8{'x'};
-    var conn = tcp.TcpConnection{
+    conn.* = .{
         .socket = socket,
         .loop = event_loop.get_xev_loop(),
         .pool_ptr = &release,
@@ -101,21 +123,27 @@ fn check_connection(operation: Operation) !void {
         .write_queue = &buffer,
     };
     switch (operation) {
-        .read => {
-            tcp.read_start(&conn, &event_loop);
+        .active_read => {
+            tcp.read_start(conn, &event_loop);
             try xev.submit(conn.loop);
         },
-        .write => {
+        .queued_write, .queued_read_write => {
+            if (operation == .queued_read_write) tcp.read_start(conn, &event_loop);
             conn.write_len = buffer.len;
             conn.arm_write();
         },
     }
-    tcp.close_connection(&conn);
-    tcp.close_connection(&conn);
+    tcp.close_connection(conn);
+    tcp.close_connection(conn);
     const pending = expect_pending(fd, conn.close_complete);
-    const armed = release.count == 0 and switch (operation) {
-        .read => conn.read_active and conn.read_cancel_active,
-        .write => conn.is_writing and conn.write_cancel_active,
+    const reading = conn.read_active and conn.read_cancel_active and
+        conn.read_completion.state() == .active and conn.read_cancel_completion.state() == .active;
+    const writing = conn.is_writing and conn.write_cancel_active and
+        conn.write_completion.state() == .active and conn.write_cancel_completion.state() == .active;
+    const armed = release.count == 0 and pool.count_active() == 1 and switch (operation) {
+        .active_read => reading,
+        .queued_write => writing,
+        .queued_read_write => reading and writing,
     };
     try loop.run(&event_loop);
     try pending;
@@ -123,16 +151,26 @@ fn check_connection(operation: Operation) !void {
     try std.testing.expect(!try socket_open(fd));
     try std.testing.expect(release.retired);
     try std.testing.expectEqual(@as(usize, 1), release.count);
-    tcp.release_closed_connection(&conn);
+    tcp.release_closed_connection(conn);
     try std.testing.expectEqual(@as(usize, 1), release.count);
+    if (operation == .queued_read_write) {
+        try std.testing.expect(release.reused == conn);
+        try std.testing.expectEqual(@as(usize, 1), conn.request_len);
+        try std.testing.expect(pool.release(conn));
+    }
+    try std.testing.expectEqual(@as(usize, 0), pool.count_active());
 }
 
 test "iocp-retire: active TCP read" {
-    try check_connection(.read);
+    try check_connection(.active_read);
 }
 
 test "iocp-retire: queued TCP write" {
-    try check_connection(.write);
+    try check_connection(.queued_write);
+}
+
+test "iocp-retire: queued read and write retire before the same slot is reused" {
+    try check_connection(.queued_read_write);
 }
 
 /// The callback can synchronously return the slot to a new owner.
@@ -221,6 +259,8 @@ const InlineClose = struct {
         conn.ws.message_len = 1;
     }
 };
+
+const Operation = enum { read, write };
 
 fn check_inline_close(operation: Operation) !void {
     var event_loop = try loop.init();

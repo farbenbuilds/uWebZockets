@@ -69,6 +69,65 @@ test "quic: sockaddr conversion preserves address family and port" {
     try std.testing.expectEqual(@as(c.socklen_t, @sizeOf(std.posix.sockaddr.in)), address.length);
 }
 
+test "quic observability: native peer IP stays valid after IPv4 and IPv6 storage reuse" {
+    for ([_][]const u8{ "127.0.0.1", "2001:db8::1" }) |host| {
+        const input = try std.Io.net.IpAddress.parse(host, 8443);
+        var address = api.Sockaddr.init(input);
+        const decoded = api.decode_peer(address.ptr()).?;
+        address = .{};
+        var storage: [46]u8 = undefined;
+        const peer = support.observe_http.format_ip(decoded, &storage);
+        try std.testing.expectEqualStrings(host, peer);
+        try std.testing.expect(api.decode_peer(address.ptr()) == null);
+    }
+    try std.testing.expect(api.decode_peer(null) == null);
+}
+
+test "quic observability: peer addresses only require native sockaddr alignment" {
+    const input = try std.Io.net.IpAddress.parse("2001:db8::beef", 8443);
+    const address = api.Sockaddr.init(input);
+    // The peer is byte storage in a network path, with a sockaddr pointer
+    // exposed to callbacks. Its alignment can be smaller than sockaddr_in6.
+    const offset = @alignOf(c.struct_sockaddr);
+    var raw: [offset + @sizeOf(std.posix.sockaddr.in6)]u8 align(8) = undefined;
+    @memcpy(raw[offset..], std.mem.asBytes(&address.storage)[0..raw[offset..].len]);
+    const peer = api.decode_peer(@ptrCast(raw[offset..].ptr)).?;
+    try std.testing.expectEqualDeep(input, peer);
+}
+
+test "quic observability: only accepted packet vectors contribute wire bytes" {
+    var vectors = [_]c.struct_iovec{ .{ .iov_len = 7 }, .{ .iov_len = 29 } };
+    const batch = [_]c.lsquic_out_spec{
+        .{ .iov = &vectors, .iovlen = 2 },
+        .{ .iov = &vectors[0], .iovlen = 1 },
+        .{},
+    };
+    try std.testing.expectEqual(0, api.sent_packet_bytes(null, -1));
+    try std.testing.expectEqual(0, api.sent_packet_bytes(&batch, 0));
+    try std.testing.expectEqual(36, api.sent_packet_bytes(&batch, 1));
+    try std.testing.expectEqual(43, api.sent_packet_bytes(&batch, 2));
+}
+
+test "quic observability: received datagrams count before HTTP dispatch" {
+    const Engine = engine.quic_engine(2, 64, 0, stream.default_capacities);
+    const context = c.SSL_CTX_new(c.TLS_server_method()) orelse return error.TlsInitFailed;
+    defer c.SSL_CTX_free(context);
+    var registry = support.metrics.Registry{};
+    const observer: support.observe_http.Worker = .{ .io = std.testing.io, .registry = &registry };
+    const router: h3_radix.Router = .{ .observer = &observer };
+    var instance = try Engine.init();
+    defer instance.deinit();
+    const local = try std.Io.net.IpAddress.parse("127.0.0.1", 8443);
+    const remote = try std.Io.net.IpAddress.parse("127.0.0.1", 5555);
+    try instance.start(context, &router, api.invalid_socket, local);
+    instance.process_datagram("short", remote);
+    const enabled = @import("module_options").metrics;
+    const expected: u64 = if (enabled) 5 else 0;
+    try std.testing.expectEqual(expected, support.metrics.get(&registry, .bytes_received));
+    try std.testing.expectEqual(0, support.metrics.get(&registry, .quic_connections));
+    try std.testing.expectEqual(0, registry.get(.http_requests));
+}
+
 test "quic: engine policy pins BBR congestion control and pacing" {
     const TestEngine = engine.quic_engine(2, 1024, 0, stream.default_capacities);
     var settings: c.lsquic_engine_settings = std.mem.zeroes(c.lsquic_engine_settings);
@@ -371,7 +430,7 @@ test "quic: HTTP/3 trailer sets are released after one phase transition" {
     try std.testing.expect(add_test_header(&request_headers, ":path", "/upload"));
     try std.testing.expect(request_headers.process_header(null));
 
-    var quic_stream = stream.QuicStream{ .stream = undefined };
+    var quic_stream = stream.QuicStream{ .stream = undefined, .router = &.{} };
     quic_stream.attach_headers(&request_headers);
 
     var trailer_storage: [stream.header_capacity]u8 = undefined;
@@ -568,7 +627,7 @@ fn test_quic_stream(
         .owner = undefined,
         .release_fn = TestRelease.release,
         .stream = @ptrCast(fake),
-        .router = undefined,
+        .router = &.{},
         .body_storage = body_storage,
         .response_body_storage = body_storage,
         .response_header_storage = header_storage,

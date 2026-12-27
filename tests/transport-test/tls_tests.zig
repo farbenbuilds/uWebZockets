@@ -417,6 +417,180 @@ fn drive_handshake_pair(pair: MemoryPair) !HandshakePairOutcome {
     return outcome;
 }
 
+/// Handshake through the paired BIOs, then drain the server over a real socket.
+const DrainPair = struct {
+    loop: support.loop.Loop,
+    conn: tcp.TcpConnection,
+    peer: net.Socket.Handle,
+    endpoint: *c.SSL,
+    bio: *c.BIO,
+
+    fn init(pair: *DrainPair, queue: []u8, protocol: tcp.ProtocolState) !void {
+        var server = try tls.TlsContext.init_ephemeral(.{});
+        defer server.deinit();
+        const client = try create_socket_client_context();
+        defer c.SSL_CTX_free(client);
+        pair.loop = try support.loop.init();
+        errdefer support.loop.deinit(&pair.loop);
+        const sockets = try loopback.pair();
+        pair.peer = sockets.client;
+        errdefer loopback.close(pair.peer);
+        errdefer tcp.close_socket(sockets.peer);
+        try set_cluster_client_timeout(pair.peer);
+        pair.conn = .{
+            .socket = @import("xev").TCP.initFd(sockets.peer),
+            .io = std.testing.io,
+            .loop = pair.loop.get_xev_loop(),
+            .write_queue = queue,
+            .protocol_state = protocol,
+        };
+        try pair.conn.init_tls(server.ctx);
+        errdefer pair.conn.deinit_tls();
+        pair.endpoint = c.SSL_new(client) orelse return error.SslCreationFailed;
+        errdefer c.SSL_free(pair.endpoint);
+        c.SSL_set_connect_state(pair.endpoint);
+        if (protocol == .http2 and c.SSL_set_alpn_protos(pair.endpoint, "\x02h2", 3) != 0) {
+            return error.ClientAlpnConfigurationFailed;
+        }
+        pair.bio = try attach_client_bio(pair.endpoint);
+        errdefer _ = c.BIO_free(pair.bio);
+        const network = pair.conn.network_bio.?;
+        const outcome = try drive_handshake_pair(.{
+            .server = .{ .ssl = pair.conn.ssl.?, .incoming = network, .outgoing = network },
+            .client = .{ .ssl = pair.endpoint, .incoming = pair.bio, .outgoing = pair.bio },
+        });
+        try std.testing.expectEqual(HandshakeOutcome.complete, outcome.server);
+        try std.testing.expectEqual(HandshakeOutcome.complete, outcome.client);
+        pair.conn.is_tls_handshake_done = true;
+    }
+
+    fn deinit(pair: *DrainPair) void {
+        _ = c.BIO_free(pair.bio);
+        c.SSL_free(pair.endpoint);
+        tcp.close_connection(&pair.conn);
+        pair.loop.xev_loop.run(.until_done) catch @panic("TLS fixture failed to drain");
+        loopback.close(pair.peer);
+        support.loop.deinit(&pair.loop);
+    }
+
+    fn read_reply(pair: *DrainPair, buffer: []u8) ![]const u8 {
+        var record: [16 * 1024]u8 = undefined;
+        var used: usize = 0;
+        for (0..buffer.len + 1) |_| {
+            const count = try read_socket_application(
+                std.testing.io,
+                pair.peer,
+                pair.endpoint,
+                pair.bio,
+                &record,
+            );
+            if (count == 0) {
+                const shutdown = c.SSL_get_shutdown(pair.endpoint);
+                try std.testing.expect(shutdown & c.SSL_RECEIVED_SHUTDOWN != 0);
+                return buffer[0..used];
+            }
+            if (count > buffer.len - used) return error.ResponseFramesTooLarge;
+            @memcpy(buffer[used..][0..count], record[0..count]);
+            used += count;
+        }
+        return error.ResponseReadLimit;
+    }
+};
+
+test "tls: draining reserves every record before writing alternating HTTP1 fields" {
+    const headers = support.repeat_fixture("X: y\r\nKeep-Alive: timeout=1\r\n", 64);
+    const body = support.repeat_fixture("0123456789abcdef", 1024);
+    const expected = "HTTP/1.1 200 OK\r\nContent-Length: 16384\r\n" ++
+        support.repeat_fixture("X: y\r\n", 64) ++ "Connection: close\r\n\r\n" ++ body;
+    var queue: [expected.len + 256]u8 = undefined;
+    var pair: DrainPair = undefined;
+    try pair.init(queue[0..expected.len], .http);
+    defer pair.deinit();
+    const conn = &pair.conn;
+    const network = conn.network_bio.?;
+    conn.begin_write_batch();
+    conn.draining = true;
+    var output = support.Response{ .target = .{ .tcp = conn } };
+    // Only the first encrypted record would fit. A retry must start at byte zero.
+    try std.testing.expectError(error.WouldBlock, output.end_with_headers("200 OK", headers, body));
+    try std.testing.expectEqual(0, conn.write_len);
+    try std.testing.expectEqual(0, c.BIO_ctrl_pending(network));
+    try std.testing.expect(!output.is_started());
+
+    conn.write_queue = &queue;
+    try output.end_with_headers("200 OK", headers, body);
+    try std.testing.expect(conn.close_when_drained);
+    // BoringSSL defers session tickets to the first TCP write. The final
+    // ciphertext stays in the paired BIO until a write completion frees space.
+    try std.testing.expect(c.BIO_ctrl_pending(network) != 0);
+    conn.end_write_batch();
+    try pair.loop.xev_loop.run(.until_done);
+    try std.testing.expect(conn.close_complete);
+    var reply: [expected.len]u8 = undefined;
+    try std.testing.expectEqualStrings(expected, try pair.read_reply(&reply));
+}
+
+test "tls: peer close_notify preserves blocked HTTP2 ACKs" {
+    var queue: [192]u8 = undefined;
+    var bundle: tcp.Http2Session.Bundle(.{
+        .header_block_size = 1024,
+        .request_header_size = 1024,
+        .body_size = 128,
+    }) = .{};
+    var pair: DrainPair = undefined;
+    try pair.init(&queue, .http2);
+    defer pair.deinit();
+    const conn = &pair.conn;
+    conn.h2 = try tcp.Http2Session.init(bundle.storage());
+    const negotiated = tls.negotiated_protocol(pair.endpoint);
+    try std.testing.expectEqual(tls.ApplicationProtocol.http2, negotiated);
+
+    // SETTINGS fits but its write completion has not freed room for GOAWAY.
+    tcp.drain_connection(conn);
+    try std.testing.expect(conn.is_writing);
+    try std.testing.expectEqual(.pending, conn.h2.connection.drain_state);
+    var request: [64]u8 = undefined;
+    @memcpy(request[0..http2.client_preface.len], http2.client_preface);
+    var length: usize = http2.client_preface.len;
+    try append_frame(&request, &length, .settings, 0, 0, "");
+    try append_frame(&request, &length, .ping, 0, 0, "draining");
+    const size: c_int = @intCast(length);
+    try std.testing.expectEqual(size, c.SSL_write(pair.endpoint, &request, size));
+    try std.testing.expectEqual(0, c.SSL_shutdown(pair.endpoint));
+    var records: [256]u8 = undefined;
+    const read = c.BIO_read(pair.bio, &records, records.len);
+    try std.testing.expect(read > 0);
+    try std.testing.expectEqual(0, c.BIO_ctrl_pending(pair.bio));
+    conn.process_tls_data(conn.ssl.?, records[0..@intCast(read)]);
+    try std.testing.expectEqual(2, conn.h2.pending_ack_count);
+    try std.testing.expect(!conn.close_when_drained);
+    try std.testing.expect(!conn.tls_shutdown_started);
+
+    try pair.loop.xev_loop.run(.until_done);
+    try std.testing.expect(conn.h2.drain_complete());
+    tcp.drain_connection(conn);
+    try pair.loop.xev_loop.run(.until_done);
+    try std.testing.expect(conn.close_complete);
+
+    // The peer closes only its writes (RFC 8446 section 6.1). Both ACKs
+    // remain due under RFC 9113 sections 6.5.3 and 6.7.
+    var reply: [128]u8 = undefined;
+    const output = try pair.read_reply(&reply);
+    try std.testing.expect(output.len >= 9);
+    const settings = try http2.FrameHeader.parse(output[0..9]);
+    try std.testing.expectEqual(@backingInt(http2.FrameType.settings), settings.frame_type);
+    try std.testing.expectEqual(0, settings.flags);
+    try std.testing.expectEqual(0, settings.stream_id);
+    var expected: [64]u8 = undefined;
+    var expected_len: usize = 0;
+    try append_frame(&expected, &expected_len, .goaway, 0, 0, &@as([8]u8, @splat(0)));
+    try append_frame(&expected, &expected_len, .settings, 1, 0, "");
+    try append_frame(&expected, &expected_len, .ping, 1, 0, "draining");
+    const start = 9 + settings.payload_length;
+    try std.testing.expect(start <= output.len);
+    try std.testing.expectEqualSlices(u8, expected[0..expected_len], output[start..]);
+}
+
 test "tls: HTTP1 streaming pattern matrix encrypts bounded chunks through memory BIOs" {
     var server_context = try tls.TlsContext.init_ephemeral(.{});
     defer server_context.deinit();

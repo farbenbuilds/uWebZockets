@@ -22,6 +22,7 @@ pub fn inject(
     test_support.addImport("c", dependencies.c_module);
     test_support.addImport("xev", xev);
     test_support.addImport("tachyon", tachyon);
+    test_support.addImport("uz.proto", proto);
     sql_config.attach(test_support);
 
     const legacy_module = b.createModule(.{
@@ -60,11 +61,38 @@ pub fn inject(
     const run_udp = sanitizers.add_run_artifact(b, udp_tests, sanitizer.run);
     b.step("udp-fuzz", "Fuzz ancillary metadata and bounded GRO datagrams").dependOn(&run_udp.step);
 
+    const auth_fuzz = b.step("auth-fuzz", "Fuzz bounded JWT and sealed-session parsers");
+    const mcp_fuzz = b.step("mcp-fuzz", "Fuzz MCP JSON-RPC requests and tool arguments");
+    const s3_fuzz = b.step("s3-fuzz", "Fuzz canonical S3 request targets and bounded XML responses");
+    const smith_targets = [_]SmithTarget{
+        .{ .step = auth_fuzz, .name = "jwt_smith", .filter = "fuzz: JWT compact and claims parsers preserve bounds" },
+        .{ .step = auth_fuzz, .name = "session_smith", .filter = "fuzz: sealed session envelope decoding preserves bounds" },
+        .{
+            .step = mcp_fuzz,
+            .name = "mcp_smith",
+            .filter = "fuzz: MCP requests and declared arguments preserve bounds",
+        },
+        .{ .step = s3_fuzz, .name = "s3_canonical_smith", .filter = "fuzz: S3 canonical paths and queries round trip" },
+        .{ .step = s3_fuzz, .name = "s3_xml_smith", .filter = "fuzz: S3 XML preserves bounded response fields" },
+    };
+    // Separate artifacts give each parser its own bounded fuzz iteration budget.
+    for (smith_targets) |entry| {
+        const tests = b.addTest(.{ .name = entry.name, .root_module = legacy_module, .filters = &.{entry.filter} });
+        entry.step.dependOn(&sanitizers.add_run_artifact(b, tests, sanitizer.run).step);
+    }
+
     const fuzz_support = b.createModule(.{
         .root_source_file = b.path("src/fuzz_support.zig"),
         .target = target,
         .optimize = optimize,
     });
+    const parser_options = b.addOptions();
+    parser_options.addOption(bool, "sessions", false);
+    parser_options.addOption(bool, "mcp", false);
+    parser_options.addOption(bool, "s3", false);
+    parser_options.addOption(bool, "metrics", false);
+    parser_options.addOption(bool, "trace", false);
+    fuzz_support.addOptions("module_options", parser_options);
     fuzz_support.addImport("tachyon", tachyon);
     fuzz_support.addImport("uz.proto", proto);
     fuzz_support.addImport("grpc_frame", b.createModule(.{
@@ -83,6 +111,17 @@ pub fn inject(
         .{ .name = "sql_parse", .source = "fuzz/sql_parse.zig", .smoke = "fuzz/smoke_sql.zig" },
         .{ .name = "proto_wire", .source = "fuzz/proto_wire.zig", .smoke = "fuzz/smoke_proto.zig" },
         .{ .name = "grpc_frame", .source = "fuzz/grpc_frame.zig", .smoke = "fuzz/smoke_grpc.zig" },
+        .{ .name = "jwt_compact", .source = "fuzz/jwt_compact.zig", .smoke = "fuzz/smoke_jwt.zig" },
+        .{ .name = "session_envelope", .source = "fuzz/session_envelope.zig", .smoke = "fuzz/smoke_sessions.zig" },
+        .{ .name = "trace_context", .source = "fuzz/trace_context.zig", .smoke = "fuzz/smoke_trace.zig" },
+        .{ .name = "otlp_trace", .source = "fuzz/otlp_trace.zig", .smoke = "fuzz/smoke_otlp.zig" },
+        .{ .name = "s3_canonical", .source = "fuzz/s3_canonical.zig", .smoke = "fuzz/smoke_s3_canonical.zig" },
+        .{ .name = "s3_xml", .source = "fuzz/s3_xml.zig", .smoke = "fuzz/smoke_s3_xml.zig" },
+        .{
+            .name = "mcp_request",
+            .source = "fuzz/mcp_request.zig",
+            .smoke = "fuzz/smoke_mcp.zig",
+        },
     };
 
     const object_step = b.step("oss-fuzz-objects", "Build libFuzzer ABI objects with sanitizer coverage");
@@ -117,6 +156,12 @@ const Target = struct {
     name: []const u8,
     source: []const u8,
     smoke: []const u8,
+};
+
+const SmithTarget = struct {
+    step: *std.Build.Step,
+    name: []const u8,
+    filter: []const u8,
 };
 
 fn add_fuzz_object(
