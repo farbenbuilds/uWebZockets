@@ -22,7 +22,9 @@ pub fn build(b: *std.Build) void {
     const exercise_observability = b.option(Observability, "exercise-observability", "Select the observability consumer") orelse .unused;
     const exercise_sql = b.option(bool, "exercise-sql", "Reference SQL from the consumer") orelse true;
     const exercise_auth = b.option(bool, "exercise-auth", "Reference sessions and JWT from the consumer") orelse true;
-    const proto_only = b.option(bool, "proto", "Compile a standalone Protobuf consumer") orelse false;
+    const proto = b.option(bool, "proto", "Compile the Protobuf consumer") orelse false;
+    const grpc = b.option(bool, "grpc", "Import gRPC and Protobuf with the native server") orelse false;
+    const proto_only = proto and !grpc;
     const uwebzockets = b.dependency("uwebzockets", .{
         .target = target,
         .optimize = optimize,
@@ -36,7 +38,8 @@ pub fn build(b: *std.Build) void {
         .cache = cache,
         .metrics = metrics,
         .trace = trace,
-        .proto = proto_only,
+        .proto = proto,
+        .grpc = grpc,
     });
 
     const executable = b.addExecutable(.{
@@ -52,7 +55,12 @@ pub fn build(b: *std.Build) void {
         executable.root_module.addImport("uz.proto", uwebzockets.module("uz.proto"));
     } else {
         executable.root_module.addImport("uWebZockets", uwebzockets.module("uWebZockets"));
+        if (grpc) {
+            executable.root_module.addImport("uz.grpc", uwebzockets.module("uz.grpc"));
+            executable.root_module.addImport("uz.proto", uwebzockets.module("uz.proto"));
+        }
         const options = b.addOptions();
+        options.addOption(bool, "grpc", grpc);
         options.addOption(bool, "exercise_sql", exercise_sql);
         options.addOption(bool, "exercise_auth", exercise_auth);
         options.addOption(bool, "sessions", sessions_enabled);

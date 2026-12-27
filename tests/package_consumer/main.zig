@@ -12,6 +12,8 @@ comptime {
     if (@hasDecl(uz.metrics, "Registry") != consumer.metrics) @compileError("metrics feature mismatch");
     if (@hasDecl(uz.trace, "Worker") != consumer.trace) @compileError("trace feature mismatch");
     if (@hasDecl(uz.otlp, "Exporter") != consumer.trace) @compileError("OTLP feature mismatch");
+    if (@hasDecl(uz.sql, "Sql") != consumer.sql) @compileError("SQL feature mismatch");
+    if (consumer.sql and @hasDecl(uz.sql.sqlite, "Db") != consumer.sqlite) @compileError("SQLite feature mismatch");
     const Metrics = if (consumer.metrics) ?*uz.metrics.Registry else void;
     const Parent = if (consumer.trace) ?uz.trace.Handle else void;
     if (@FieldType(uz.client.Request, "metrics") != Metrics) @compileError("client metrics mismatch");
@@ -435,6 +437,24 @@ pub fn main(init: std.process.Init) !void {
     var template_writer = std.Io.Writer.fixed(&template_storage);
     try uz.template.render(&template_writer, "<p>{{ greeting }}</p>", .{ .greeting = "hello" });
 
+    if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_MODULES") != null) {
+        if (!consumer.grpc or !consumer.sql or !consumer.sqlite or !consumer.jobs or
+            !consumer.cache or !consumer.s3 or !consumer.jwt or !consumer.sessions or
+            !consumer.metrics or !consumer.trace or consumer.exercise_observability != .otlp)
+            return error.MissingModule;
+        try protocol_surface();
+        try sql_surface(init.gpa);
+        try jobs_surface(init.gpa);
+        try s3_surface();
+        try session_surface(init);
+        try session_postgres_surface(init.gpa);
+        try jwt_surface();
+        try memory_cache_surface();
+        try metrics_surface();
+        try trace_surface(init.io);
+        return;
+    }
+
     if (init.environ_map.get("UWZ_PACKAGE_CONSUMER_CACHE") != null) {
         var buffer: uz.cache.EtagBuffer = undefined;
         const tag = uz.cache.etag("worker", &buffer);
@@ -496,6 +516,29 @@ pub fn main(init: std.process.Init) !void {
     _ = try app.ws("/echo", .{ .message = echo, .compression = .permessage_deflate });
     try app.listen("0.0.0.0", 3000);
     try app.run();
+}
+
+fn protocol_surface() !void {
+    const proto = @import("uz.proto");
+    const frame = @import("uz.grpc").frame;
+    var wire: [64]u8 = undefined;
+    var encoder = proto.Encoder.init(wire[frame.header_size..], .{});
+    try encoder.write(1, .{ .bytes = "catalog" });
+    const size = encoder.written().len;
+    frame.write_header(wire[0..frame.header_size], false, @intCast(size));
+
+    var scratch: [64]u8 = undefined;
+    var reader = frame.Reader{};
+    const input = wire[0 .. frame.header_size + size];
+    const result = try reader.consume(input, &scratch, .{ .max_message_bytes = scratch.len, .max_messages = 1 });
+    try reader.finish();
+    const message = result.message orelse return error.MissingMessage;
+    if (message.compressed or result.consumed != input.len) return error.InvalidFrame;
+    var decoder = try proto.Decoder.init(message.bytes, .{});
+    const field = try decoder.next() orelse return error.MissingField;
+    if (field.number != 1 or field.value != .bytes) return error.InvalidField;
+    if (!std.mem.eql(u8, field.value.bytes, "catalog") or try decoder.next() != null)
+        return error.InvalidPayload;
 }
 
 fn on_storage(context: *anyopaque, _: uz.s3.Result) void {
