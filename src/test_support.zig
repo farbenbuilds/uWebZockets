@@ -6,6 +6,8 @@ pub const fuzz_mcp = @import("fuzz_support.zig").fuzz_mcp;
 pub const streaming_request = @import("http/streaming_request.zig");
 pub const request_body = @import("http/request_body.zig");
 pub const public_api = @import("root.zig");
+/// Standalone MCP data paths avoid pulling the C ABI into allocation checks.
+pub const mcp = if (@import("module_options").mcp) @import("mcp/root.zig") else struct {};
 /// The allocation probe excludes server startup and C ABI exports.
 pub const memory_cache = if (@import("module_options").cache) @import("cache/memory.zig") else struct {};
 pub const cache_values = if (@import("module_options").cache) @import("cache/values.zig") else struct {};

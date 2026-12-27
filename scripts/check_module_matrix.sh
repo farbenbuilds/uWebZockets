@@ -73,7 +73,7 @@ grep -Fq -- '-Dsqlite=true requires -Dsql=true' "$output/invalid.log" ||
 # gRPC must make both protocol modules available to native consumers.
 set -- "$@" -Dsql=true -Dsqlite=true -Djobs=true -Ds3=true -Dcache=true \
     -Dsessions=true -Djwt=true -Dgrpc=true -Dmcp=true -Dmetrics=true -Dtrace=true
-zig build lib module-examples test-unit cache-allocations s3-allocations \
+zig build lib module-examples test-unit cache-allocations s3-allocations mcp-allocations \
     "$@" --test-timeout 90s --prefix "$output/on" --summary all
 consumer on "$@" -Dexercise-observability=otlp
 exports on

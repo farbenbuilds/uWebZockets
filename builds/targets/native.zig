@@ -165,6 +165,7 @@ pub fn inject(
             protocol_packages,
             .{
                 .auth = sessions_enabled and jwt_enabled,
+                .mcp = mcp_enabled,
                 .trace = trace_enabled,
                 .s3 = s3_enabled,
                 .cache = cache_enabled,

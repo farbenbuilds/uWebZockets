@@ -16,6 +16,7 @@ pub const Features = struct {
     trace: bool,
     s3: bool,
     cache: bool,
+    mcp: bool,
 };
 
 pub fn inject(
@@ -76,7 +77,8 @@ pub fn inject(
     sql_config.attach(test_support);
     test_support.linkLibrary(library);
     dependencies.link(test_support);
-    if (features.cache) add_cache_probe(b, target, sql_config.options_module);
+    if (features.cache) add_allocation_probe(b, target, sql_config.options_module, "cache");
+    if (features.mcp) add_allocation_probe(b, target, sql_config.options_module, "mcp");
     if (features.s3) {
         // Keep application startup, TLS allocation and the test runner out of
         // the object inspected for accidental request-path allocator references.
@@ -463,7 +465,12 @@ fn add_msan_smoke(
     msan_step.dependOn(&run.step);
 }
 
-fn add_cache_probe(b: *std.Build, target: std.Build.ResolvedTarget, options: *std.Build.Module) void {
+fn add_allocation_probe(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    options: *std.Build.Module,
+    comptime feature: []const u8,
+) void {
     const support = b.createModule(.{
         .root_source_file = b.path("src/test_support.zig"),
         .target = target,
@@ -471,15 +478,15 @@ fn add_cache_probe(b: *std.Build, target: std.Build.ResolvedTarget, options: *st
     });
     support.addImport("module_options", options);
     const probe = b.createModule(.{
-        .root_source_file = b.path("tests/cache-test/allocation_probe.zig"),
+        .root_source_file = b.path("tests/" ++ feature ++ "-test/allocation_probe.zig"),
         .target = target,
         .optimize = .fast,
         .strip = false,
     });
     probe.addImport("support", support);
-    const object = b.addObject(.{ .name = "cache_operations", .root_module = probe });
+    const object = b.addObject(.{ .name = feature ++ "_operations", .root_module = probe });
     const check = b.addSystemCommand(&.{"sh"});
-    check.addFileArg(b.path("scripts/check_cache_allocations.sh"));
+    check.addFileArg(b.path("scripts/check_" ++ feature ++ "_allocations.sh"));
     check.addFileArg(object.getEmittedBin());
-    b.step("cache-allocations", "Inspect the worker cache object for allocation paths").dependOn(&check.step);
+    b.step(feature ++ "-allocations", "Inspect the " ++ feature ++ " object for allocation paths").dependOn(&check.step);
 }
