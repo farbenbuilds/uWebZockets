@@ -167,6 +167,26 @@ test "client parser: chunked body survives byte-at-a-time delivery" {
     return error.MissingFinalResponse;
 }
 
+test "client parser: chunk extension limit excludes both bytes of a split terminator" {
+    const first = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;x=" ++ @as([1022]u8, @splat('a'));
+    const last = "\r\nz\r\n0\r\n\r\n";
+    for (0..2) |split| {
+        var harness: ResponseHarness = .{ .parser = http1.Parser.init(1, false) };
+        try std.testing.expect(harness.feed(first) == .need_more);
+        if (split == 1) try std.testing.expect(harness.feed("\r") == .need_more);
+        const result = harness.feed(last[split..]);
+        try std.testing.expect(result == .complete);
+        try std.testing.expectEqualStrings("z", result.complete.body);
+    }
+}
+
+test "client parser: chunk extension limit applies to a complete line" {
+    const first = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;x=" ++ @as([1023]u8, @splat('a'));
+    const wire = first ++ "\r\nz\r\n0\r\n\r\n";
+    try std.testing.expectEqual(http1.ParseFailure.malformed, parse_failure(1, wire));
+    try std.testing.expectEqual(http1.ParseFailure.malformed, parse_failure(1, first));
+}
+
 test "client parser: chunked body survives every two-part split" {
     const wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n";
     var split: usize = 1;

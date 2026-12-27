@@ -390,6 +390,7 @@ pub const Parser = struct {
     }
 
     fn parse_chunk_ext(self: *Parser, buffer: []u8, raw_len: usize) ?Progress {
+        const limit = 1024;
         const start = @min(@max(self.mark, self.scan), raw_len);
         const search = buffer[start..raw_len];
         self.scan_work +|= search.len;
@@ -397,10 +398,12 @@ pub const Parser = struct {
             // Keep a one-byte overlap so a trailing CR is rechecked with the
             // next read instead of being skipped.
             self.scan = if (raw_len > start) raw_len - 1 else start;
-            if (raw_len - self.mark > 1024) return self.fail(.malformed);
+            const trailing_cr = raw_len > self.mark and buffer[raw_len - 1] == '\r';
+            if (raw_len - self.mark - @intFromBool(trailing_cr) > limit) return self.fail(.malformed);
             return .need_more;
         };
         const end = start + relative;
+        if (end - self.mark > limit) return self.fail(.malformed);
         for (buffer[self.mark..end]) |byte| {
             if ((byte < 32 and byte != '\t') or byte == 127) return self.fail(.malformed);
         }
