@@ -298,10 +298,11 @@ pub const Call = struct {
         };
         if (self.stream) |stream| {
             if (!reply.send(stream, data)) status = .dropped;
-        } else {
-            reply.json(response.?, data);
+            return self.finish(status);
         }
+        // Ending a response can synchronously export its parent HTTP span.
         self.finish(status);
+        reply.json(response.?, data);
     }
 
     pub fn cancel(self: *Call, reason: abort.AbortReason) void {
@@ -321,11 +322,11 @@ pub const Call = struct {
     fn finish(self: *Call, status: Outcome) void {
         self.active = false;
         self.wake = null;
-        if (self.stream) |stream| stream.close();
-        self.stream = null;
         self.last_progress = null;
         self.total = null;
         observation.finish(self.child, status != .ok);
+        if (self.stream) |stream| stream.close();
+        self.stream = null;
         if (status != .ok) observation.record(self.worker, .failed);
         if (status == .cancelled or status == .timeout) observation.record(self.worker, .cancelled);
         if (status == .dropped) observation.record(self.worker, .dropped);

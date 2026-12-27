@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import subprocess
 import time
@@ -14,6 +15,8 @@ from prometheus_client.parser import text_string_to_metric_families as prometheu
 
 
 TRACE = "11111111111111111111111111111111"
+HIT_TRACE = "33333333333333333333333333333333"
+MISS_TRACE = "44444444444444444444444444444444"
 SECRET = "never-expose-this-marker"
 HOST = "127.0.0.1"
 CLASSES = {"1xx", "2xx", "3xx", "4xx", "5xx", "other"}
@@ -55,15 +58,25 @@ def check_s3(samples, enabled):
     require(all(samples[key] == 0 for key in actual), "unexpected S3 activity")
 
 
-def check_scrape(text, parser, s3):
-    require(SECRET not in text, "secret in scrape")
+def check_mcp(samples, enabled):
+    events = {"session_opened": 1, "session_closed": 1, "call": 2, "failed": 1,
+              "cancelled": 0, "dropped": 0, "rate_limited": 0} if enabled else {}
+    expected = {("uwz_mcp_events_total", (("event", event),)): count
+                for event, count in events.items()}
+    actual = {key: value for key, value in samples.items() if key[0].startswith("uwz_mcp_")}
+    require(actual == expected, "wrong MCP event series, labels or counts")
+
+
+def check_scrape(text, parser, s3, mcp_secrets):
+    require(all(value not in text for value in (SECRET, *mcp_secrets)), "secret in scrape")
     samples = parse(text, parser)
     check_s3(samples, s3)
+    check_mcp(samples, bool(mcp_secrets))
     values = {key: value for (key, labels), value in samples.items() if not labels}
     counts = {}
     bounds = []
     for (name, labels), value in samples.items():
-        if not labels or name.startswith("uwz_s3_"):
+        if not labels or name.startswith(("uwz_s3_", "uwz_mcp_")):
             continue
         if name == "uwz_http_responses_total":
             require(len(labels) == 1 and labels[0][0] == "class", "unexpected status label")
@@ -75,14 +88,18 @@ def check_scrape(text, parser, s3):
             if name == "uwz_http_latency_microseconds_bucket":
                 bounds.append((float(labels[0][1]), value))
     require(set(counts) == CLASSES, "status classes")
-    require(counts["2xx"] >= 1 and counts["4xx"] == 1, "response accounting")
+    # One direct cache miss, plus both rejected credentials when MCP is enabled.
+    require(counts["2xx"] >= 1 and counts["4xx"] == (3 if mcp_secrets else 1),
+            "response accounting")
     total = values["uwz_http_latency_microseconds_count"]
     require(total == sum(counts.values()), "inconsistent response count")
     require(bounds[-1] == (math.inf, total), "missing terminal bucket")
     require(len(bounds) == 17, "unexpected histogram width")
     for (lower, first), (upper, second) in zip(bounds, bounds[1:]):
         require(lower < upper and first <= second, "histogram is not cumulative")
-    require(values["uwz_cache_hits_total"] == values["uwz_cache_misses_total"] == 1, "cache counters")
+    lookups = 2 if mcp_secrets else 1
+    require(values["uwz_cache_hits_total"] == values["uwz_cache_misses_total"] == lookups,
+            "cache counters")
     require(values["uwz_active_connections"] >= 1, "connection gauge")
     require(values["uwz_slab_capacity"] == 8, "slab capacity")
     require(values["uwz_trace_export_drops_total"] == 0, "unexpected trace loss")
@@ -94,14 +111,15 @@ def check_scrape(text, parser, s3):
     print(f"{parser.__module__} validated {len(samples)} series")
 
 
-def request(port, path, accept="*/*"):
+def request(port, path, accept="*/*", *, method="GET", fields=None, body=None, trace=TRACE):
+    if fields is None:
+        fields = {"Authorization": f"Bearer {SECRET}", "Cookie": f"session={SECRET}"}
     connection = http.client.HTTPConnection(HOST, port, timeout=4)
     try:
-        connection.request("GET", path, headers={
+        connection.request(method, path, body=body, headers={
+            **fields,
             "Accept": accept,
-            "Authorization": f"Bearer {SECRET}",
-            "Cookie": f"session={SECRET}",
-            "traceparent": f"00-{TRACE}-2222222222222222-01",
+            "traceparent": f"00-{trace}-2222222222222222-01",
         })
         response = connection.getresponse()
         return response.status, response.headers, response.read().decode()
@@ -109,7 +127,78 @@ def request(port, path, accept="*/*"):
         connection.close()
 
 
-def check_dashboard(port, requests, hits, misses):
+def exercise_mcp(port, token):
+    version = "2025-11-25"
+    fields = {"Content-Type": "application/json"}
+    expected = []
+
+    def send(method, request_id=None, params=None, *, status=200, trace=TRACE):
+        verb = "POST" if method else "DELETE"
+        message = {"jsonrpc": "2.0", "method": method}
+        if request_id is not None:
+            message["id"] = request_id
+        if params is not None:
+            message["params"] = params
+        body = json.dumps(message) if method else None
+        code, headers, data = request(port, "/mcp", "application/json, text/event-stream",
+                                      method=verb, fields=fields, body=body, trace=trace)
+        require(code == status, f"MCP {method or verb} returned {code}, expected {status}")
+        expected.append((verb, "/mcp", status, trace))
+        reply = str(headers) + data
+        require(token not in reply and SECRET not in reply, "credential or argument in MCP response")
+        if code != 200:
+            require(not data and "Mcp-Session-Id" not in headers, "unexpected MCP response")
+            return
+        require(headers.get_content_type() == "application/json", "MCP response is not JSON")
+        envelope = json.loads(data)
+        require(envelope["jsonrpc"] == "2.0" and envelope["id"] == request_id,
+                "MCP response correlation")
+        return headers, envelope["result"]
+
+    hello = {"protocolVersion": version, "capabilities": {},
+             "clientInfo": {"name": "observability", "version": "1"}}
+    send("initialize", 1, hello, status=401)
+    fields["Authorization"] = f"Bearer {SECRET}"
+    send("initialize", 1, hello, status=401)
+    fields["Authorization"] = f"Bearer {token}"
+    headers, result = send("initialize", 1, hello)
+    require(result["protocolVersion"] == version, "wrong MCP protocol version")
+    require(result["capabilities"] == {"tools": {"listChanged": True}}, "wrong MCP capabilities")
+    session = headers["Mcp-Session-Id"]
+    require(re.fullmatch("[0-9a-f]{32}", session or ""), "invalid MCP session ID")
+    fields.update({"Mcp-Session-Id": session, "MCP-Protocol-Version": version})
+    send("notifications/initialized", status=202)
+    _, result = send("tools/list", 2)
+    tool, = result["tools"]
+    require(tool["name"] == "item_lookup" and tool["annotations"]["readOnlyHint"] is True,
+            "wrong MCP tool")
+    require(tool["inputSchema"]["properties"]["id"]["type"] == "string", "wrong item schema")
+    _, hit = send("tools/call", 3, {"name": "item_lookup", "arguments": {"id": "greeting"}},
+                  trace=HIT_TRACE)
+    require(hit["structuredContent"] == {"text": "hello"} and not hit.get("isError"),
+            "MCP cache hit failed")
+    _, miss = send("tools/call", 4, {"name": "item_lookup", "arguments": {"id": SECRET}},
+                   trace=MISS_TRACE)
+    require(miss["isError"] is True and miss["structuredContent"] == {"error": "Not found"},
+            "MCP cache miss was not a tool error")
+    send(None, status=204)
+    return expected, (token, session)
+
+
+def check_mcp_spans(logs, trace, server_id):
+    # The development sink exports IDs and completion order, but omits parent IDs.
+    spans = re.findall(rf'trace_id={trace} span_id=([0-9a-f]{{16}}) name="([^"]+)" status=(\w+)',
+                       logs)
+    hit = trace == HIT_TRACE
+    expected = [("cache.hit" if hit else "cache.miss", "ok"),
+                ("mcp.tools.call", "ok" if hit else "failed"), ("POST", "ok")]
+    actual = [(name, status) for _, name, status in spans]
+    require(actual == expected, f"wrong MCP trace chain {actual}")
+    require(len({span[0] for span in spans}) == 3 and spans[-1][0] == server_id,
+            "MCP trace did not end with the correlated HTTP span")
+
+
+def check_dashboard(port, requests, hits, misses, tools=0):
     status, headers, page = request(port, f"/dashboard?secret={SECRET}", "text/html")
     require(status == 200, f"dashboard returned {status}")
     require(headers.get_content_type() == "text/html" and headers.get_content_charset() == "utf-8",
@@ -125,17 +214,17 @@ def check_dashboard(port, requests, hits, misses):
     require(values["cache-hits"] == hits and values["cache-misses"] == misses, "dashboard cache")
     require(values["dropped"] == 0, "dashboard trace loss")
     # The current request is active. Each item lookup adds a completed child span.
-    completed = requests - 1 + hits + misses
+    completed = requests - 1 + hits + misses + tools
     require(values["delivered"] + values["pending"] <= completed, "extra dashboard spans")
     return values["delivered"], values["pending"]
 
 
-def delivery_complete(delivered, pending, completed):
-    # Six requests and two lookups must reach the sink. Refreshes can still be queued.
-    return delivered >= 8 and delivered + pending == completed
+def delivery_complete(delivered, pending, completed, initial=8):
+    # All original spans must reach the sink. Refreshes can still be queued.
+    return delivered >= initial and delivered + pending == completed
 
 
-def exercise(server, port, s3):
+def exercise(server, port, s3, token):
     deadline = time.monotonic() + 10
     while True:
         try:
@@ -148,22 +237,27 @@ def exercise(server, port, s3):
     require((status, data) == (200, "hello"), "cache hit failed")
     check_dashboard(port, requests=2, hits=1, misses=0)
     require(request(port, "/items/missing")[0] == 404, "cache miss failed")
+    mcp_records, mcp_secrets = exercise_mcp(port, token) if token else ([], ())
     for mime, parser in (("text/plain", prometheus), ("application/openmetrics-text", openmetrics)):
         status, headers, text = request(port, "/metrics", mime)
         require(status == 200 and headers.get_content_type() == mime, "wrong scrape representation")
         require(headers.get("Vary") == "Accept", "missing Vary header")
         require(text.endswith("# EOF\n") == (parser is openmetrics), "invalid EOF marker")
-        check_scrape(text, parser, s3)
+        check_scrape(text, parser, s3, mcp_secrets)
     require(request(port, "/metrics", "application/json")[0] == 406, "unsupported scrape format")
     # A batch in transit appears in neither counter until the sink accepts it.
+    requests = 6 + len(mcp_records)
+    tools = 2 if token else 0
+    lookups = 2 if token else 1
+    initial = requests + tools + 2 * lookups
     for attempt in range(8):
-        delivered, pending = check_dashboard(port, requests=7 + attempt, hits=1, misses=1)
-        if delivery_complete(delivered, pending, 8 + attempt):
+        delivered, pending = check_dashboard(port, requests + 1 + attempt, lookups, lookups, tools)
+        if delivery_complete(delivered, pending, initial + attempt, initial):
             print(f"Dashboard validated {delivered} delivered and {pending} pending spans")
             status, headers, body = request(port, f"/ready?secret={SECRET}")
             require((status, body) == (200, "ready"), "registered services are not ready")
             require(headers.get("Cache-Control") == "no-store", "readiness can be cached")
-            return attempt + 1
+            return attempt + 1, mcp_records, mcp_secrets
         if attempt < 7:
             time.sleep(0.025 * 2 ** attempt)
     raise ValueError("dashboard did not account for delivered and pending spans")
@@ -173,6 +267,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("--s3", action="store_true", help="expect the S3 operation and latency series")
+    parser.add_argument("--mcp", action="store_true", help="exercise the authenticated item tool")
     args = parser.parse_args()
     require(delivery_complete(8, 0, 8), "drained queue rejected")
     require(delivery_complete(8, 1, 9), "queued refresh rejected")
@@ -190,6 +285,10 @@ def main():
         port = listener.getsockname()[1]
     env = {key: value for key, value in os.environ.items() if not key.startswith("UWZ_OTLP_")}
     env["UWZ_HTTP_PORT"] = str(port)
+    env.pop("UWZ_MCP_TOKEN", None)
+    token = secrets.token_hex(32) if args.mcp else None
+    if token:
+        env["UWZ_MCP_TOKEN"] = token
     command = [args.binary]
     loader = env.get("UWEBZOCKETS_RUNTIME_DYNAMIC_LINKER")
     if loader and "*" not in loader:
@@ -197,7 +296,7 @@ def main():
     server = subprocess.Popen(command, env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        refreshes = exercise(server, port, args.s3)
+        refreshes, mcp_records, mcp_secrets = exercise(server, port, args.s3, token)
     finally:
         server.terminate()
         try:
@@ -207,19 +306,22 @@ def main():
             server.communicate()
             raise
     require(server.returncode == 0, f"example exit code {server.returncode}")
-    require(SECRET not in access + logs, "secret in logs")
+    require(all(value not in access + logs for value in (SECRET, *mcp_secrets)), "secret in logs")
     records = [json.loads(line) for line in access.splitlines()]
-    statuses = [200, 200, 404, 200, 200, 406] + [200] * (refreshes + 1)
-    paths = ["/items/greeting", "/dashboard", "/items/missing"] + ["/metrics"] * 3
-    require([r["status"] for r in records] == statuses, "missing access record")
-    paths += ["/dashboard"] * refreshes + ["/ready"]
-    require([r["path"] for r in records] == paths, "access paths")
+    expected = [("GET", "/items/greeting", 200, TRACE), ("GET", "/dashboard", 200, TRACE),
+                ("GET", "/items/missing", 404, TRACE)] + mcp_records
+    expected += [("GET", "/metrics", code, TRACE) for code in (200, 200, 406)]
+    expected += [("GET", "/dashboard", 200, TRACE)] * refreshes + [("GET", "/ready", 200, TRACE)]
+    require([(r["method"], r["path"], r["status"], r["trace_id"]) for r in records] == expected,
+            "missing or misattributed access record")
     require(records[0]["path"] == "/items/greeting" and records[0]["bytes_sent"] == 5, "path or size")
     for record in records:
-        require(record["client_ip"] == HOST and record["method"] == "GET", "request attribution")
+        require(record["client_ip"] == HOST, "request attribution")
         require(record["timestamp"] > 0 and record["latency_us"] >= 0, "timing")
-        require(record["trace_id"] == TRACE, "parent context lost")
-        require(f"trace_id={TRACE} span_id={record['span_id']} " in logs, "missing server span")
+        trace = record["trace_id"]
+        require(f"trace_id={trace} span_id={record['span_id']} " in logs, "missing server span")
+        if trace in (HIT_TRACE, MISS_TRACE):
+            check_mcp_spans(logs, trace, record["span_id"])
     require('name="cache.hit"' in logs and 'name="cache.miss"' in logs, "missing cache spans")
     print("JSON access logs and exported spans agree after graceful shutdown")
 

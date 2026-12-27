@@ -1,9 +1,12 @@
 //! zig build observability -Dtrace=true
 //! Open http://127.0.0.1:3000/dashboard for sample lookups and raw metrics.
+//! Add -Dmcp=true and set UWZ_MCP_TOKEN to 64 random hex digits to enable /mcp.
 const std = @import("std");
 const uz = @import("uWebZockets");
 const App = uz.App(8);
 const CsPrng = std.Random.DefaultCsprng;
+const mcp_enabled = @hasDecl(uz.mcp, "Server");
+const item_path = "/items/:id";
 pub const std_options: std.Options = .{ .log_level = .info };
 
 fn entropy(ctx: ?*anyopaque, bytes: []u8) error{EntropyFailed}!void {
@@ -27,6 +30,41 @@ fn item(ctx: *anyopaque, request: *uz.Request, response: *uz.Response) void {
     }, if (hit) .hit else .miss, start, unix_ns(app.io));
     if (!hit) return response.end_best_effort("404 Not Found", "missing");
     response.end_best_effort("200 OK", "hello");
+}
+
+/// The server borrows the bearer credentials and callback context through shutdown.
+const ItemTool = struct {
+    server: uz.mcp.Server,
+    auth: uz.middleware.Auth,
+    credentials: [1]uz.middleware.BearerToken,
+};
+
+const item_metadata: uz.mcp.Metadata = .{
+    .operation_id = "item_lookup",
+    .summary = "Look up one catalog item",
+    .input_schema = .{ .object = &.{.{
+        .name = "id",
+        .schema = .{ .string = .{ .min_length = 1, .max_length = 64 } },
+    }} },
+    .mcp = .{},
+};
+
+fn authenticate(ctx: ?*anyopaque, request: *const uz.Request) ?uz.mcp.security.Identity {
+    const auth: *const uz.middleware.Auth = @ptrCast(@alignCast(ctx orelse return null));
+    if (!auth.accepts(request)) return null;
+    return .{ .principal = "catalog-reader", .scheme = .bearer };
+}
+
+fn register_tool(app: *App, tool: *ItemTool, token: []const u8) !void {
+    if (token.len != 64) return error.InvalidMcpToken;
+    for (token) |byte| if (!std.ascii.isHex(byte)) return error.InvalidMcpToken;
+    tool.credentials = .{.{ .token = token }};
+    tool.auth = uz.middleware.auth(.{ .bearer = &tool.credentials });
+    tool.server = .{ .config = .{
+        .auth = .{ .context = &tool.auth, .authenticate = authenticate },
+    } };
+    _ = try app.describe(.get, item_path, &item_metadata);
+    _ = try app.mcp(&tool.server);
 }
 
 fn ready(ctx: *anyopaque, _: *uz.Request, response: *uz.Response) void {
@@ -122,13 +160,17 @@ pub fn main(init: std.process.Init) !void {
     try app.provide(uz.logging.service_hooks(&access));
     try app.provide(uz.otlp.hooks(&exporter));
     _ = try app.get_context("/ready", &app, ready);
-    _ = try app.get_context("/items/:id", &app, item);
+    _ = try app.get_context(item_path, &app, item);
     var worker: Dashboard = .{
         .registry = app.metrics() orelse return error.MetricsUnavailable,
         .tracer = &tracer,
         .exporter = &exporter,
     };
     _ = try app.get_context("/dashboard", &worker, dashboard);
+    var tool: if (mcp_enabled) ItemTool else void = undefined;
+    if (mcp_enabled) {
+        if (init.environ_map.get("UWZ_MCP_TOKEN")) |token| try register_tool(&app, &tool, token);
+    }
     try app.listen("127.0.0.1", port);
     try app.catch_shutdown_signals();
     try app.run();
