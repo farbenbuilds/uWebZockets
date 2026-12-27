@@ -4,6 +4,7 @@ comptime {
     _ = @import("mcp-test/observation_tests.zig");
     if (module_options.mcp) _ = @import("mcp-test/transport_tests.zig");
     if (module_options.mcp) _ = @import("mcp-test/wire_tests.zig");
+    if (module_options.mcp) _ = @import("mcp-test/session_tests.zig");
     if (module_options.mcp) _ = @import("mcp-test/registry_tests.zig");
     _ = @import("cache-test/feature_tests.zig");
     if (module_options.cache) {
