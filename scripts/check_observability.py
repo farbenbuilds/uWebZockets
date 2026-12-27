@@ -130,6 +130,11 @@ def check_dashboard(port, requests, hits, misses):
     return values["delivered"], values["pending"]
 
 
+def delivery_complete(delivered, pending, completed):
+    # Six requests and two lookups must reach the sink. Refreshes can still be queued.
+    return delivered >= 8 and delivered + pending == completed
+
+
 def exercise(server, port, s3):
     deadline = time.monotonic() + 10
     while True:
@@ -150,17 +155,16 @@ def exercise(server, port, s3):
         require(text.endswith("# EOF\n") == (parser is openmetrics), "invalid EOF marker")
         check_scrape(text, parser, s3)
     require(request(port, "/metrics", "application/json")[0] == 406, "unsupported scrape format")
-    # Wait for six requests and both cache spans to reach the sink. A batch can
-    # be in transit. Sample again until queued and delivered spans account for all.
+    # A batch in transit appears in neither counter until the sink accepts it.
     for attempt in range(8):
         delivered, pending = check_dashboard(port, requests=7 + attempt, hits=1, misses=1)
-        if delivered >= 8 and pending > 0 and delivered + pending == 8 + attempt:
+        if delivery_complete(delivered, pending, 8 + attempt):
             print(f"Dashboard validated {delivered} delivered and {pending} pending spans")
             status, headers, body = request(port, f"/ready?secret={SECRET}")
             require((status, body) == (200, "ready"), "registered services are not ready")
             require(headers.get("Cache-Control") == "no-store", "readiness can be cached")
             return attempt + 1
-        if delivered < 8 and attempt < 7:
+        if attempt < 7:
             time.sleep(0.025 * 2 ** attempt)
     raise ValueError("dashboard did not account for delivered and pending spans")
 
@@ -170,6 +174,11 @@ def main():
     parser.add_argument("binary")
     parser.add_argument("--s3", action="store_true", help="expect the S3 operation and latency series")
     args = parser.parse_args()
+    require(delivery_complete(8, 0, 8), "drained queue rejected")
+    require(delivery_complete(8, 1, 9), "queued refresh rejected")
+    require(not delivery_complete(7, 1, 8), "incomplete initial delivery accepted")
+    require(not delivery_complete(8, 0, 9), "missing pending span accepted")
+    require(not delivery_complete(8, 2, 9), "extra pending span accepted")
     for text in ("x NaN\n", "x +Inf\n", "x -Inf\n", "x 1\nx 2\n"):
         try:
             parse(text, prometheus)
