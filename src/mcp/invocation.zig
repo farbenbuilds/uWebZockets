@@ -313,8 +313,9 @@ pub const Call = struct {
             return self.finish(status);
         }
         // Ending a response can synchronously export its parent HTTP span.
-        self.finish(status);
+        observation.finish(self.child, status != .ok);
         reply.json(response.?, data);
+        self.retire(if (response.?.is_complete()) status else .dropped);
     }
 
     pub fn cancel(self: *Call, reason: abort.AbortReason) void {
@@ -341,11 +342,15 @@ pub const Call = struct {
     }
 
     fn finish(self: *Call, status: Outcome) void {
+        observation.finish(self.child, status != .ok);
+        self.retire(status);
+    }
+
+    fn retire(self: *Call, status: Outcome) void {
         defer if (self.token.state != .completing) self.release();
         self.wake = null;
         self.last_progress = null;
         self.total = null;
-        observation.finish(self.child, status != .ok);
         if (status != .ok) observation.record(self.worker, .failed);
         if (status == .cancelled or status == .timeout) observation.record(self.worker, .cancelled);
         if (status == .dropped) observation.record(self.worker, .dropped);

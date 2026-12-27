@@ -32,6 +32,7 @@ const lookup: mcp.Metadata = .{
 };
 
 const Reply = struct {
+    reject: bool = false,
     status: []const u8 = "",
     fields: [1024]u8 = undefined,
     data: [mcp.transport.max_response_bytes]u8 = undefined,
@@ -42,6 +43,7 @@ const Reply = struct {
         const self: *Reply = @ptrCast(@alignCast(ctx));
         if (fields.len > self.fields.len or payload.len > self.data.len) return error.BufferOverflow;
         self.status = status;
+        if (self.reject) return error.WouldBlock;
         @memcpy(self.fields[0..fields.len], fields);
         @memcpy(self.data[0..payload.len], payload);
         self.fields_len = fields.len;
@@ -81,6 +83,15 @@ const Fixture = struct {
     calls: usize = 0,
     block: bool = false,
     confirmed: bool = false,
+    reject_output: bool = false,
+    observation: ?*const support.observe_http.Worker = null,
+    dropped: bool = false,
+
+    fn audit(ctx: ?*anyopaque, entry: mcp.Audit) void {
+        const self: *Fixture = @ptrCast(@alignCast(ctx.?));
+        self.dropped = entry.status == .dropped and entry.request_id == 1 and
+            std.mem.eql(u8, entry.tool, "planet_lookup") and std.mem.eql(u8, entry.principal, "test");
+    }
 
     fn init(self: *Fixture) !void {
         // Select libxev's worker backend before constructing its timer.
@@ -143,8 +154,9 @@ const Fixture = struct {
     }
 
     fn send(self: *Fixture, method: support.radix.HttpMethod, body: []const u8) !void {
-        self.reply = .{};
+        self.reply = .{ .reject = self.reject_output };
         var req = api.Request{ .method = method.name(), .path = "/mcp", .target = "/mcp", .body = body };
+        req.observation.worker = self.observation;
         if (self.auth.len > 0) try req.add_header("Authorization", self.auth);
         try req.add_header("Content-Type", "application/json");
         try req.add_header("Accept", "application/json, text/event-stream");
@@ -506,4 +518,23 @@ test "MCP server advertises GET notifications only on transports supporting SSE"
     try f.send(.get, "");
     try strings("405 Method Not Allowed", f.reply.status);
     try expect(contains(u8, f.reply.fields[0..f.reply.fields_len], "Allow: POST, DELETE") != null);
+}
+
+test "MCP server records dropped JSON output after a successful handler" {
+    var registry: support.metrics.Registry = .{};
+    const worker = support.observe_http.Worker{ .io = std.testing.io, .registry = &registry };
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    f.server.config.context = &f;
+    f.server.config.audit = Fixture.audit;
+    f.observation = &worker;
+    try f.ready();
+    f.reject_output = true;
+    try f.send(.post, call);
+    try equal(1, f.calls);
+    try expect(f.dropped);
+    if (@import("module_options").metrics) {
+        try equal(1, registry.mcp[@backingInt(support.metrics.McpEvent.dropped)]);
+    }
 }
