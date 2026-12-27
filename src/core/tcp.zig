@@ -3736,9 +3736,9 @@ pub fn close_server(server: *TcpServer, loop: *Loop) void {
         );
     }
 
-    // kqueue and IOCP defer an armed accept until submit. Flush first so the
-    // cancel observes an active target instead of dropping its callback.
-    if (builtin.os.tag == .windows or xev.submit_before_cancel()) {
+    // IOCP needs an active target. On kqueue a queued accept can be
+    // dropped because listener drain checks the completion states.
+    if (builtin.os.tag == .windows) {
         xev.submit(loop.get_xev_loop()) catch |err| {
             log.err("accept submit before close failed: {}", .{err});
         };
@@ -3753,13 +3753,22 @@ pub fn close_server(server: *TcpServer, loop: *Loop) void {
             server,
             on_accept_cancel_complete,
         );
+        // An explicit submit before kqueue's first tick can dispatch another
+        // listener's close before the worker completion queue exists.
+        if (xev.is_kqueue()) return;
     }
     if (builtin.os.tag == .windows) {
         finish_iocp_listener_close(server);
         return;
     }
+    submit_listener_close(server, loop.get_xev_loop());
+}
+
+fn submit_listener_close(server: *TcpServer, loop: *xev.Loop) void {
+    std.debug.assert(server.closing);
+    std.debug.assert(server.close_completion.state() == .dead);
     server.listener.close(
-        loop.get_xev_loop(),
+        loop,
         &server.close_completion,
         TcpServer,
         server,
@@ -3784,7 +3793,7 @@ fn finish_iocp_listener_close(server: *TcpServer) void {
 
 fn on_accept_cancel_complete(
     user_data: ?*TcpServer,
-    _: *xev.Loop,
+    loop: *xev.Loop,
     _: *xev.Completion,
     result: xev.CancelError!void,
 ) xev.CallbackAction {
@@ -3792,6 +3801,7 @@ fn on_accept_cancel_complete(
         if (err != error.NotFound) log.debug("accept cancel error: {}", .{err});
     };
     if (builtin.os.tag == .windows) finish_iocp_listener_close(user_data.?);
+    if (xev.is_kqueue()) submit_listener_close(user_data.?, loop);
     return .disarm;
 }
 
@@ -3810,12 +3820,7 @@ fn on_accept_complete(
     _ = completion;
 
     const server = user_data.?;
-    const accepted_socket = result catch |err| {
-        if (!server.closing) return accept_failed(server, loop, err);
-        return retire_accept(server);
-    };
-
-    server.accept_fail_streak = 0;
+    const accepted_socket = result catch |err| return accept_failed(server, loop, err);
 
     if (server.closing and !server.finish_accepted) {
         // AcceptEx can win cancellation and transfer a live socket.
@@ -3823,8 +3828,26 @@ fn on_accept_complete(
         return retire_accept(server);
     }
 
-    request_quickack(xev.tcp_fd(accepted_socket));
-    set_nodelay(xev.tcp_fd(accepted_socket));
+    const fd = xev.tcp_fd(accepted_socket);
+    if (builtin.os.tag == .windows) {
+        // AcceptEx sockets need the listener context before getpeername can read the peer.
+        const listener = @intFromPtr(xev.tcp_fd(server.listener));
+        const status = winsock_setsockopt(
+            @intFromPtr(fd),
+            std.os.windows.ws2_32.SOL.SOCKET,
+            std.os.windows.ws2_32.SO.UPDATE_ACCEPT_CONTEXT,
+            @ptrCast(&listener),
+            @sizeOf(usize),
+        );
+        if (status != 0) {
+            close_unregistered_socket(accepted_socket);
+            return accept_failed(server, loop, error.SocketOptionFailed);
+        }
+    }
+
+    server.accept_fail_streak = 0;
+    request_quickack(fd);
+    set_nodelay(fd);
     server.on_connection(accepted_socket, server.user_data);
     if (server.closing) return retire_accept(server);
     return .rearm;
@@ -3832,6 +3855,7 @@ fn on_accept_complete(
 
 /// Defers the next accept after a listener error without sleeping the loop.
 fn accept_failed(server: *TcpServer, loop: *xev.Loop, err: anyerror) xev.CallbackAction {
+    if (server.closing) return retire_accept(server);
     if (server.accept_retry_active) return .disarm;
     server.accept_fail_streak +|= 1;
     const delay_ms = accept_retry_delay_ms(server.accept_fail_streak);
