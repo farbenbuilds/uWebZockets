@@ -146,6 +146,23 @@ const S3Series = struct {
     retries: u64 = 0,
 };
 
+/// Worker events beyond the existing enqueue and execution outcomes.
+pub const JobEvent = enum(u8) { claimed, retried, dead, lease_expired };
+
+/// One worker's latest observation of the shared database queue.
+pub const JobQueue = struct {
+    depth: u64,
+    oldest_age_ms: u64,
+};
+
+const JobsStorage = if (options.metrics and options.jobs) JobsSeries else void;
+
+/// Fixed series keep job IDs, kinds and payloads out of the scrape.
+const JobsSeries = struct {
+    events: [std.meta.tags(JobEvent).len]u64 = @splat(0),
+    queue: JobQueue = .{ .depth = 0, .oldest_age_ms = 0 },
+};
+
 /// One writer per registry. After publishing its address, use the accessors
 /// below instead of copying live fields. Multiple scrapers can read in parallel.
 pub const Registry = struct {
@@ -155,6 +172,7 @@ pub const Registry = struct {
     latency: Histogram = .{},
     s3: S3Storage = if (S3Storage == void) {} else .{},
     pools: [std.meta.tags(Pool).len]Occupancy = @splat(.{}),
+    jobs: JobsStorage = if (JobsStorage == void) {} else .{},
 
     pub fn add(self: *Registry, comptime which: Slot, delta: u64) void {
         increment(&self.counters[@backingInt(which)], delta);
@@ -249,6 +267,20 @@ pub fn observe_s3(registry: *Registry, operation: S3Operation, stats: S3Stats) v
     observe_result(&s3.responses, &s3.latency, stats.status, latency_us, &s3_latency_bounds_us);
 }
 
+// Inline both updates to erase disabled calls even in debug builds.
+/// A single recovery batch can account for several expired leases.
+pub inline fn add_jobs(registry: *Registry, event: JobEvent, delta: u64) void {
+    if (JobsStorage == void) return;
+    increment(&registry.jobs.events[@backingInt(event)], delta);
+}
+
+/// Replace the last poll's gauges, clearing stale age when the queue drains.
+pub inline fn set_jobs_queue(registry: *Registry, queue: JobQueue) void {
+    if (JobsStorage == void) return;
+    store(&registry.jobs.queue.depth, queue.depth);
+    store(&registry.jobs.queue.oldest_age_ms, if (queue.depth == 0) 0 else queue.oldest_age_ms);
+}
+
 fn observe_result(
     responses: *ResponseCounts,
     latency: *Histogram,
@@ -328,6 +360,16 @@ pub fn merge(target: *Registry, worker: *const Registry) void {
         increment(&target.s3.bytes_received, load(&worker.s3.bytes_received));
         increment(&target.s3.retries, load(&worker.s3.retries));
     }
+    if (JobsStorage != void) {
+        merge_counts(&target.jobs.events, &worker.jobs.events);
+        // Workers observe the same database queue, so summing would count it once per worker.
+        const out = &target.jobs.queue;
+        const in = &worker.jobs.queue;
+        set_jobs_queue(target, .{
+            .depth = @max(load(&out.depth), load(&in.depth)),
+            .oldest_age_ms = @max(load(&out.oldest_age_ms), load(&in.oldest_age_ms)),
+        });
+    }
     for (pool_fields, &target.pools) |pool, *out| {
         const reading = diagnostics(worker, pool);
         increment(&out.capacity, reading.capacity);
@@ -390,6 +432,9 @@ pub fn render(
         &latency_bounds_us,
     ) catch return error.NoSpaceLeft;
     if (S3Storage != void) write_s3(&writer, format, &registry.s3) catch return error.NoSpaceLeft;
+    if (JobsStorage != void) {
+        write_jobs(&writer, format, &registry.jobs) catch return error.NoSpaceLeft;
+    }
     write_pools(&writer, registry) catch return error.NoSpaceLeft;
     if (histogram_buckets) |buckets| {
         writer.writeAll("# TYPE uwz_latency_packets histogram\n") catch return error.NoSpaceLeft;
@@ -421,6 +466,14 @@ fn write_counter_type(writer: *std.Io.Writer, format: Format, name: []const u8) 
 fn write_counter(writer: *std.Io.Writer, format: Format, name: []const u8, value: u64) !void {
     try write_counter_type(writer, format, name);
     try writer.print("{s}_total {d}\n", .{ name, value });
+}
+
+fn write_jobs(writer: *std.Io.Writer, format: Format, jobs: *const JobsSeries) !void {
+    inline for (comptime std.meta.tags(JobEvent), &jobs.events) |event, *value| {
+        try write_counter(writer, format, "uwz_jobs_" ++ @tagName(event), load(value));
+    }
+    try write_gauge(writer, "uwz_jobs_queue_depth", load(&jobs.queue.depth));
+    try write_gauge(writer, "uwz_jobs_oldest_age_ms", load(&jobs.queue.oldest_age_ms));
 }
 
 fn write_s3(writer: *std.Io.Writer, format: Format, s3: *const S3Series) !void {
