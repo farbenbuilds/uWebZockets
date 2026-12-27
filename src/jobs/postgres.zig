@@ -290,17 +290,27 @@ const enqueue_sql = stamp ++
     \\ ON CONFLICT (idempotency_key) DO NOTHING RETURNING id
 ;
 
+// Merge ordered ordinary work with the first active row of each schedule.
+// Lock each candidate only as it is visited, so a busy head blocks just its
+// own schedule and an unrelated job remains available to other workers.
 const claim_sql = stamp ++
-    \\, candidate AS (
-    \\    SELECT j.id FROM public.uwz_jobs j, stamp
-    \\    WHERE j.state = 'queued' AND j.run_at <= stamp.ms
-    \\      AND (j.schedule_name IS NULL OR NOT EXISTS (
-    \\          SELECT FROM public.uwz_jobs older
-    \\          WHERE older.schedule_name = j.schedule_name
-    \\            AND older.scheduled_at < j.scheduled_at
-    \\            AND older.state IN ('queued', 'leased')
-    \\      ))
-    \\    ORDER BY j.run_at, j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
+    \\, available AS (
+    \\    (SELECT id, run_at FROM public.uwz_jobs
+    \\     WHERE state = 'queued' AND schedule_name IS NULL AND run_at <= (SELECT ms FROM stamp)
+    \\     ORDER BY run_at, id)
+    \\    UNION ALL
+    \\    (SELECT h.id, h.run_at FROM public.uwz_job_schedules s CROSS JOIN LATERAL (
+    \\        SELECT id, state, run_at FROM public.uwz_jobs
+    \\        WHERE schedule_name = s.name AND state IN ('queued', 'leased')
+    \\        ORDER BY scheduled_at LIMIT 1
+    \\    ) h WHERE h.state = 'queued' AND h.run_at <= (SELECT ms FROM stamp)
+    \\     ORDER BY h.run_at, h.id)
+    \\), candidate AS (
+    \\    SELECT picked.id FROM available a CROSS JOIN LATERAL (
+    \\        SELECT j.id FROM public.uwz_jobs j
+    \\        WHERE j.id = a.id AND j.state = 'queued' AND j.run_at = a.run_at
+    \\        FOR UPDATE SKIP LOCKED
+    \\    ) picked ORDER BY a.run_at, a.id LIMIT 1
     \\)
     \\UPDATE public.uwz_jobs j
     \\SET state = 'leased', attempts = j.attempts + 1, lease_owner = $1,

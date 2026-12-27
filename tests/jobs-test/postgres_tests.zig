@@ -518,6 +518,33 @@ fn race_tick(db: *Database, action: jobs.Action) !void {
     try testing.expect(first == .stale or second == .stale);
 }
 
+test "jobs: postgres merges ordinary jobs with unlocked schedule heads in due order" {
+    var db: Database = undefined;
+    try db.start();
+    defer db.deinit();
+    try testing.expectEqual(.enqueued, (try db.run(tick(.queue, null, 10, 20))).scheduled);
+    try testing.expectEqual(.enqueued, (try db.run(tick(.queue, 20, 20, 30))).scheduled);
+    for ([_]i64{ 30, 10 }) |at| {
+        const job = jobs.Enqueue{ .kind = "ordinary", .run_at_ms = at };
+        try testing.expect((try db.run(.{ .enqueue_detached = job })).enqueued);
+    }
+    var dest: jobs.Job = undefined;
+    var tx: sql.Tx = undefined;
+    const first = try lock_first(&db.live, &tx);
+    try testing.expect((try db.run(claim(&dest, 1))).claimed);
+    try testing.expectEqualStrings("ordinary", dest.kind());
+    const earlier = dest.lease.id;
+    // A locked schedule head also blocks its later occurrences.
+    try testing.expect((try db.run(claim(&dest, 2))).claimed);
+    try testing.expectEqualStrings("ordinary", dest.kind());
+    try testing.expect(dest.lease.id < earlier);
+    try testing.expect(!(try db.run(claim(&dest, 3))).claimed);
+    try control(&db.live, &tx, .rollback);
+    try testing.expect((try db.run(claim(&dest, 3))).claimed);
+    try testing.expectEqual(first, dest.lease.id);
+    try testing.expect(!(try db.run(claim(&dest, 4))).claimed);
+}
+
 test "jobs: postgres races a schedule cursor and serializes delayed retries" {
     var db: Database = undefined;
     try db.start();
