@@ -331,6 +331,9 @@ pub const Jobs = struct {
         const self: *Jobs = @ptrCast(@alignCast(context));
         self.maintenance_active = false;
         if (self.state == .failed or self.state == .stopped) return;
+        // A probe can finish between its deadline and the next wheel tick.
+        if (self.state == .waiting and self.scheduler.?.current_time_ms() >= self.startup_deadline_ms)
+            return self.fail(error.DeadlineExceeded);
         observation.observe(self.config.diagnostics, outcome);
         switch (outcome) {
             .failure => |err| {

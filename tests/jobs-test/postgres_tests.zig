@@ -152,6 +152,47 @@ test "jobs: postgres readiness requires the cursor table and claim columns" {
     try testing.expectEqual(error.Storage, (try db.run(.probe)).failure);
 }
 
+fn unexpected_dispatch(_: *anyopaque, _: *const jobs.JobContext) jobs.HandlerError!jobs.Result {
+    return error.Failed;
+}
+
+test "jobs: postgres cannot report ready when the probe finishes past its deadline" {
+    var db: Database = undefined;
+    try db.start();
+    defer db.deinit();
+    var leases: [sql.pool.max_connections]sql.Lease = undefined;
+    const held = leases[0..db.live.db.config.connections];
+    for (held) |*lease| lease.* = try db.live.db.acquire();
+    const settings = support.public_api.ServerConfig{};
+    const worker = support.public_api.modules.WorkerContext{
+        .worker_index = db.live.db.pool.worker_index,
+        .io = testing.io,
+        .loop = &db.live.loop,
+        .config = &settings,
+        .scheduler = &db.live.scheduler,
+    };
+    const handlers = [_]jobs.Handler{.{ .kind = "report", .context = &db, .run = unexpected_dispatch }};
+    var queue = try jobs.Jobs.init(.{ .postgres = &db.store }, .{ .owner = 1, .handlers = &handlers });
+    const hooks = queue.hooks();
+    try hooks.start(hooks.context, &worker);
+    defer hooks.stop(hooks.context, &worker);
+    const limit = db.live.scheduler.current_time_ms() + 5000;
+    while (!queue.maintenance_active) {
+        if (db.live.scheduler.current_time_ms() >= limit) return error.ProbeTimeout;
+        try db.live.loop.xev_loop.run(.once);
+    }
+    // Deliver the result between deadline and next wheel tick deterministically.
+    try testing.expect(db.live.scheduler.cancel(&queue.poll));
+    queue.startup_deadline_ms = db.live.scheduler.current_time_ms();
+    for (held) |lease| try db.live.db.release(lease);
+    while (queue.maintenance_active) {
+        if (db.live.scheduler.current_time_ms() >= limit) return error.ProbeTimeout;
+        try db.live.loop.xev_loop.run(.once);
+    }
+    try testing.expectEqual(jobs.State.failed, queue.state);
+    try testing.expectEqual(error.DeadlineExceeded, queue.failure.?);
+}
+
 test "jobs: postgres committed enqueue has one concurrent claimant and fences stale owners" {
     var db: Database = undefined;
     try db.start();
