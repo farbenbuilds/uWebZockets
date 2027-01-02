@@ -6,6 +6,7 @@ See [CONTRACT.md](CONTRACT.md) for the guarantee and reproduction procedure.
 
 | Recorded UTC | Candidate | Candidate RPS | Baseline RPS | Ratio | Gate | Evidence |
 | --- | --- | ---: | ---: | ---: | --- | --- |
+| 2027-01-02T10:45:01Z | `9abc1db545ad` | 225052.23 | 224652.32 | 1.0018 | pass | [record](records/2027/53284958403-1-9abc1db545ad.json) |
 | 2027-01-01T11:33:10Z | `9abc1db545ad` | 126020.92 | 132345.94 | 0.9522 | pass | [record](records/2027/53130805765-1-9abc1db545ad.json) |
 | 2026-12-31T11:38:49Z | `9abc1db545ad` | 102567.39 | 108796.39 | 0.9427 | pass | [record](records/2026/52953905652-1-9abc1db545ad.json) |
 | 2026-12-30T11:10:53Z | `9abc1db545ad` | 98583.77 | 101247.51 | 0.9737 | pass | [record](records/2026/52734792667-1-9abc1db545ad.json) |
@@ -105,4 +106,3 @@ See [CONTRACT.md](CONTRACT.md) for the guarantee and reproduction procedure.
 | 2026-09-11T08:19:24Z | `7a8b5d3acd49` | 111509.84 | 114445.10 | 0.9744 | pass | [record](records/2026/34577626029-1-7a8b5d3acd49.json) |
 | 2026-09-10T08:24:50Z | `7a8b5d3acd49` | 117860.43 | 121453.59 | 0.9704 | pass | [record](records/2026/34453945064-1-7a8b5d3acd49.json) |
 | 2026-09-09T08:23:04Z | `7a8b5d3acd49` | 177024.21 | 173923.95 | 1.0178 | pass | [record](records/2026/34327909322-1-7a8b5d3acd49.json) |
-| 2026-09-08T08:20:36Z | `7a8b5d3acd49` | 114478.01 | 114419.04 | 1.0005 | pass | [record](records/2026/34202971961-1-7a8b5d3acd49.json) |
